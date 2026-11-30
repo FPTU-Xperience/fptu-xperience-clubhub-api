@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using AdminService.Data;
 using AdminService.Security;
+using AdminService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Experience;
@@ -81,8 +82,10 @@ public static class AcademicCalendarEndpoints
         CancellationToken ct, bool tracked = false)
     {
         var semesters = await db.Semesters.AsNoTracking().ToArrayAsync(ct);
-        var matches = semesters.Where(s => int.TryParse(configuration[$"Workspace:SemesterAliases:{s.Id:D}:Year"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var aliasYear) && aliasYear == year
-            && configuration[$"Workspace:SemesterAliases:{s.Id:D}:Term"] == term).ToArray();
+        var matches = semesters.Where(s =>
+            SemesterAliasResolver.TryResolve(s, configuration, out var aliasYear, out var aliasTerm)
+            && aliasYear == year
+            && string.Equals(aliasTerm, term, StringComparison.OrdinalIgnoreCase)).ToArray();
         Require(matches.Length != 0, 404, "SEMESTER_UNCONFIGURED", "This year/term has no canonical semester alias.");
         Require(matches.Length == 1, 409, "SEMESTER_ALIAS_AMBIGUOUS", "This year/term has multiple semester aliases.");
         var semester = matches[0];

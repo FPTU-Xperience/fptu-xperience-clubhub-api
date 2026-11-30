@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AdminService.Auditing;
 using AdminService.Contracts;
 using AdminService.Data;
@@ -164,6 +165,8 @@ public static class SettingsEndpoints
 
     private static async Task<IResult> GetHealthStatsAsync(
         AdminDbContext dbContext,
+        HttpContext httpContext,
+        IHttpClientFactory httpClientFactory,
         CancellationToken cancellationToken)
     {
         var settings = await EnsureSettingsSeededAsync(dbContext, cancellationToken);
@@ -171,9 +174,38 @@ public static class SettingsEndpoints
         var ledgerCount = await dbContext.XpLedgerEntries.CountAsync(cancellationToken);
         var auditCount = await dbContext.AuditRecords.CountAsync(cancellationToken);
 
-        // Active accounts & clubs estimates (or known records in db)
-        var accountsCount = Math.Max(24, await dbContext.QuestParticipants.Select(p => p.StudentUserId).Distinct().CountAsync(cancellationToken));
-        var clubsCount = Math.Max(6, await dbContext.SelfDeclarations.Select(d => d.CampusCode).Distinct().CountAsync(cancellationToken));
+        var authorizationHeader = httpContext.Request.Headers.TryGetValue("Authorization", out var headerValues)
+            ? headerValues.ToString()
+            : null;
+
+        var accountsTask = HealthStatsClient.TryFetchMetricAsync(
+            httpClientFactory,
+            "RecommendationAuth",
+            "api/users/stats",
+            authorizationHeader,
+            static doc => doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("totalUsers", out var totalUsers)
+                && totalUsers.TryGetInt32(out var count)
+                    ? count
+                    : null,
+            cancellationToken);
+
+        var clubsTask = HealthStatsClient.TryFetchMetricAsync(
+            httpClientFactory,
+            "ExperienceClub",
+            "api/clubs?active=true",
+            authorizationHeader,
+            static doc => doc.RootElement.ValueKind == JsonValueKind.Array
+                ? doc.RootElement.GetArrayLength()
+                : null,
+            cancellationToken);
+
+        await Task.WhenAll(accountsTask, clubsTask);
+
+        var accountsCount = accountsTask.Result
+            ?? Math.Max(24, await dbContext.QuestParticipants.Select(p => p.StudentUserId).Distinct().CountAsync(cancellationToken));
+        var clubsCount = clubsTask.Result
+            ?? Math.Max(6, await dbContext.SelfDeclarations.Select(d => d.CampusCode).Distinct().CountAsync(cancellationToken));
 
 
         var timetableStatus = string.IsNullOrWhiteSpace(settings.TimetableUrl)

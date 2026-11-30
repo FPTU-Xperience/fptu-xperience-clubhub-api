@@ -50,13 +50,87 @@ public sealed class EfAuditService(
         record.Id,
         record.ActorSubjectId,
         record.ActorEmail,
-        JsonSerializer.Deserialize<string[]>(record.ActorRolesJson, JsonOptions) ?? [],
+        DeserializeRoles(record.ActorRolesJson),
         record.Action,
         record.ResourceType,
         record.ResourceId,
         record.CorrelationId,
         record.TimestampUtc,
         record.Outcome,
-        JsonSerializer.Deserialize<Dictionary<string, string?>>(record.MetadataJson, JsonOptions)
-        ?? new Dictionary<string, string?>());
+        DeserializeMetadata(record.MetadataJson));
+
+    private static string[] DeserializeRoles(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var roles = new List<string>();
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                var value = item.ValueKind switch
+                {
+                    JsonValueKind.String => item.GetString(),
+                    JsonValueKind.Null or JsonValueKind.Undefined => null,
+                    _ => item.GetRawText()
+                };
+
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    roles.Add(value);
+                }
+            }
+
+            return [.. roles];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static Dictionary<string, string?> DeserializeMetadata(string? json)
+    {
+        var metadata = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return metadata;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return metadata;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                metadata[property.Name] = property.Value.ValueKind switch
+                {
+                    JsonValueKind.String => property.Value.GetString(),
+                    JsonValueKind.Null or JsonValueKind.Undefined => null,
+                    JsonValueKind.True => "true",
+                    JsonValueKind.False => "false",
+                    _ => property.Value.GetRawText()
+                };
+            }
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string?>(StringComparer.Ordinal);
+        }
+
+        return metadata;
+    }
 }

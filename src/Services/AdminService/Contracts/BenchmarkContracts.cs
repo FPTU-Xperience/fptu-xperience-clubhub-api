@@ -151,21 +151,28 @@ public sealed record BenchmarkConfigResponse(
 {
     public static BenchmarkConfigResponse From(SemesterBenchmarkConfig item)
     {
-        var tauSum = item.TauAcademic + item.TauResearch + item.TauGlobal +
-                     item.TauCultureSports + item.TauCommunity + item.TauEntrepreneurship;
-        if (tauSum <= 0m) tauSum = 6000m;
+        var weights = ComputePercentageWeights(
+        [
+            item.TauAcademic,
+            item.TauEntrepreneurship,
+            item.TauCommunity,
+            item.TauCultureSports,
+            item.TauGlobal,
+            item.TauResearch
+        ]);
 
         var caps = new List<CapabilityWeightItem>
         {
-            new("ACAD", Math.Round(item.TauAcademic / tauSum * 100m, 1), "Học thuật", "#5b8dd9"),
-            new("PROF", Math.Round(item.TauEntrepreneurship / tauSum * 100m, 1), "Kỹ năng nghề nghiệp", "#7c6fcd"),
-            new("COMM", Math.Round(item.TauCommunity / tauSum * 100m, 1), "Cộng đồng", "#3fa87b"),
-            new("PHYS", Math.Round(item.TauCultureSports / tauSum * 100m, 1), "Thể chất", "#d97b3e"),
-            new("GLOB", Math.Round(item.TauGlobal / tauSum * 100m, 1), "Công dân toàn cầu", "#c85fa8"),
-            new("ETHI", Math.Round(item.TauResearch / tauSum * 100m, 1), "Đạo đức & Kỹ năng sống", "#8a6f3f")
+            new("ACAD", weights[0], "Học thuật", "#5b8dd9"),
+            new("PROF", weights[1], "Kỹ năng nghề nghiệp", "#7c6fcd"),
+            new("COMM", weights[2], "Cộng đồng", "#3fa87b"),
+            new("PHYS", weights[3], "Thể chất", "#d97b3e"),
+            new("GLOB", weights[4], "Công dân toàn cầu", "#c85fa8"),
+            new("ETHI", weights[5], "Đạo đức & Kỹ năng sống", "#8a6f3f")
         };
 
-        var status = item.IsLocked ? "LOCKED" : (item.IsActive ? "ACTIVE" : "DRAFT");
+        var isLocked = item.IsLocked || string.Equals(item.ApprovalStatus, "APPROVED", StringComparison.OrdinalIgnoreCase);
+        var status = isLocked ? "LOCKED" : (item.IsActive ? "ACTIVE" : "DRAFT");
         var effectiveDate = item.CreatedAtUtc.ToString("yyyy-MM-dd");
 
         return new(
@@ -173,7 +180,7 @@ public sealed record BenchmarkConfigResponse(
             item.SemesterCode,
             item.AcademicYear,
             item.IsActive,
-            item.IsLocked,
+            isLocked,
             item.TauAcademic,
             item.TauResearch,
             item.TauGlobal,
@@ -194,6 +201,49 @@ public sealed record BenchmarkConfigResponse(
             500m,
             status,
             effectiveDate);
+    }
+
+    private static decimal[] ComputePercentageWeights(IReadOnlyList<decimal> taus)
+    {
+        var rawSum = taus.Sum();
+        if (rawSum <= 0m)
+        {
+            return new decimal[taus.Count];
+        }
+
+        const int totalTenths = 1000;
+        var floors = new int[taus.Count];
+        var remainders = new decimal[taus.Count];
+        var usedTenths = 0;
+
+        for (var i = 0; i < taus.Count; i++)
+        {
+            var exactTenths = taus[i] / rawSum * totalTenths;
+            var floor = (int)Math.Floor(exactTenths);
+            floors[i] = floor;
+            remainders[i] = exactTenths - floor;
+            usedTenths += floor;
+        }
+
+        var remaining = totalTenths - usedTenths;
+        if (remaining > 0)
+        {
+            foreach (var index in Enumerable.Range(0, taus.Count)
+                .OrderByDescending(i => remainders[i])
+                .ThenBy(i => i)
+                .Take(remaining))
+            {
+                floors[index]++;
+            }
+        }
+
+        var weights = new decimal[taus.Count];
+        for (var i = 0; i < taus.Count; i++)
+        {
+            weights[i] = floors[i] / 10m;
+        }
+
+        return weights;
     }
 }
 

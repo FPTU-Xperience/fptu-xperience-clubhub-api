@@ -137,11 +137,9 @@ public static class UserEndpoints
         }
 
         // Validate role
-        var requestedRoleNames = request.Roles.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (requestedRoleNames.Length != 1 ||
-            !ActorAccountPolicy.IsAllowedGoogleActorRole(requestedRoleNames[0]))
+        if (!ActorRoleNormalizer.TryValidateSingleActorRole(request.Roles, out var requestedRoleNames, out var roleError))
         {
-            return Results.BadRequest(new { message = "Each account must have exactly one Google-enabled actor role: ADMIN, CLUB_MANAGER, or CLUB_MEMBER." });
+            return Results.BadRequest(new { message = roleError });
         }
 
         // Only ADMIN can create another ADMIN
@@ -222,11 +220,9 @@ public static class UserEndpoints
         }
 
         // Validate role
-        var requestedRoleNames = request.Roles.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (requestedRoleNames.Length != 1 ||
-            !ActorAccountPolicy.IsAllowedGoogleActorRole(requestedRoleNames[0]))
+        if (!ActorRoleNormalizer.TryValidateSingleActorRole(request.Roles, out var requestedRoleNames, out var roleError))
         {
-            return Results.BadRequest(new { message = "Each account must have exactly one Google-enabled actor role: ADMIN, CLUB_MANAGER, or CLUB_MEMBER." });
+            return Results.BadRequest(new { message = roleError });
         }
 
         // Get role from DB
@@ -473,7 +469,7 @@ public static class UserEndpoints
 
         if (!ActorAccountPolicy.IsAllowedGoogleActorRole(desiredRole.Name))
         {
-            return Results.BadRequest(new { message = "Only ADMIN, CLUB_MANAGER, and CLUB_MEMBER actor roles can be assigned." });
+            return Results.BadRequest(new { message = "Only ADMIN, STUDENT_AFFAIRS_ADMIN, CLUB_MANAGER, and CLUB_MEMBER actor roles can be assigned." });
         }
 
         if (!actor.IsInRole(AuthRoles.Admin) &&
