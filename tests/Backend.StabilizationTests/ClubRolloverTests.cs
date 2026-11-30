@@ -103,8 +103,14 @@ public sealed class ClubRolloverTests
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync("/api/clubs/1/managers", new { managerUserId = 105, managerName = "Bypass" })).StatusCode);
         async Task<JsonElement> Offer(int id, string key)
         {
-            return await Read(await Write(staff, "/api/clubs/1/emergency-nominations", new { userId = id, semesterId = f.Pair.Current.SemesterId,
-                expectedClubVersion = await f.Version(), expectedRosterVersion = f.Pair.Current.Version, reason = "Independent emergency leadership nomination" }, key));
+            return await Read(await Write(staff, "/api/clubs/1/emergency-nominations", new
+            {
+                userId = id,
+                semesterId = f.Pair.Current.SemesterId,
+                expectedClubVersion = await f.Version(),
+                expectedRosterVersion = f.Pair.Current.Version,
+                reason = "Independent emergency leadership nomination"
+            }, key));
         }
         var offer = await Offer(106, "nominate-first"); var id = offer.GetProperty("nomination").GetProperty("id").GetGuid();
         var own = await candidate.GetFromJsonAsync<JsonElement>("/api/clubs/emergency-nominations/me"); Assert.Single(own.GetProperty("items").EnumerateArray());
@@ -119,7 +125,8 @@ public sealed class ClubRolloverTests
         var accepted = await Read(await Write(next, $"/api/clubs/1/emergency-nominations/{id}/decision", acceptBody, "accept"));
         Assert.Equal("ACTIVE", accepted.GetProperty("lifecycleStatus").GetString());
         Assert.Equal(HttpStatusCode.OK, (await Write(next, $"/api/clubs/1/emergency-nominations/{id}/decision", acceptBody, "accept")).StatusCode);
-        await f.Db(async db => {
+        await f.Db(async db =>
+        {
             Assert.Equal(105, (await db.ClubManagerAssignments.SingleAsync(x => x.IsActive)).ManagerUserId); Assert.True((await db.Clubs.SingleAsync()).IsActive); Assert.Null((await db.Clubs.SingleAsync()).PausedAtUtc);
             var member = await db.ClubMemberships.SingleAsync(x => x.UserId == 105); Assert.True(member.AcceptedClubRules && member.CommittedToParticipate); Assert.NotNull(member.ConsentedAtUtc);
             Assert.Single(await db.MembershipActions.Where(x => x.MembershipId == member.Id && x.Action == "EMERGENCY_OWNER_CONSENT").ToArrayAsync());
@@ -151,18 +158,24 @@ public sealed class ClubRolloverTests
             {
                 var ids = await request.Content!.ReadFromJsonAsync<int[]>();
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(ids!.Select(id => new InternalUserProfile(id, "Account " + id, id + "@example.test", id == 203 ? "HCM" : "HAN", true, false, null))) };
-            })) { BaseAddress = new("http://profiles/") }, builder.Configuration));
+            }))
+            { BaseAddress = new("http://profiles/") }, builder.Configuration));
             builder.Services.AddSingleton(new SemesterRosterClient(new(new Handler(async request =>
             {
                 if (!f.Available) return new(HttpStatusCode.ServiceUnavailable);
                 if (request.RequestUri!.AbsolutePath.EndsWith("/rollover-source")) return new(HttpStatusCode.OK) { Content = JsonContent.Create(f.Pair) };
                 var query = (await request.Content!.ReadFromJsonAsync<RosterLookupQuery>())!;
                 var ids = f.Pair.Current.ActiveUserIds.Where(id => query.UserId is null || id == query.UserId).Where(id => !((query.ExcludedUserIds ?? []).Contains(id))).ToArray();
-                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new RosterLookupResult(f.Pair.Current.SemesterKey, f.Pair.Current.SemesterId, "HAN", "AVAILABLE", f.Pair.Current.Version, f.Pair.Current.RevisionId,
-                    ids.Select(id => new EligibleRosterStudent(id, "Account " + id, "SE" + id, true, false, true)).ToArray(), 1, 20, ids.Length, 1)) };
-            })) { BaseAddress = new("http://roster/") }, builder.Configuration));
+                return new(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new RosterLookupResult(f.Pair.Current.SemesterKey, f.Pair.Current.SemesterId, "HAN", "AVAILABLE", f.Pair.Current.Version, f.Pair.Current.RevisionId,
+                    ids.Select(id => new EligibleRosterStudent(id, "Account " + id, "SE" + id, true, false, true)).ToArray(), 1, 20, ids.Length, 1))
+                };
+            }))
+            { BaseAddress = new("http://roster/") }, builder.Configuration));
             builder.Services.AddSingleton(new WorkspaceCatalogClient(new(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = JsonContent.Create(new WorkspaceCatalog([new(f.Pair.Current.SemesterKey, f.Pair.Current.SemesterId, "Current", true, true, f.Pair.Current.StartsAt, f.Pair.Current.EndsAt, f.Pair.Current.SemesterId, 2026, "FA", "AVAILABLE", "AVAILABLE")], [], "PROJECT", "AVAILABLE", f.Clock.Utc)) }))) { BaseAddress = new("http://catalog/") }, builder.Configuration));
+            { Content = JsonContent.Create(new WorkspaceCatalog([new(f.Pair.Current.SemesterKey, f.Pair.Current.SemesterId, "Current", true, true, f.Pair.Current.StartsAt, f.Pair.Current.EndsAt, f.Pair.Current.SemesterId, 2026, "FA", "AVAILABLE", "AVAILABLE")], [], "PROJECT", "AVAILABLE", f.Clock.Utc)) })))
+            { BaseAddress = new("http://catalog/") }, builder.Configuration));
             var app = builder.Build(); f = new(sqlite, app, sqlConnection);
             f.Pair = new(new(Guid.NewGuid(), "SU2026", "HAN", f.Clock.Utc.AddMonths(-5), f.Clock.Utc.AddMonths(-2), false, Guid.NewGuid(), Guid.NewGuid(), "IMPORT", [104, 105, 106, 200]),
                 new(Guid.NewGuid(), "FA2026", "HAN", f.Clock.Utc.AddMonths(-1), f.Clock.Utc.AddMonths(2), true, Guid.NewGuid(), Guid.NewGuid(), "IMPORT", [105, 106]));
@@ -170,7 +183,9 @@ public sealed class ClubRolloverTests
             await f.Db(async db =>
             {
                 if (sqlite is null) await db.Database.MigrateAsync(); else await db.Database.EnsureCreatedAsync();
-                db.Clubs.Add(new Club { Id = 1, Name = "Club One", Code = "CLUB-ONE", CampusCode = "HAN" });
+                var club = new Club { Name = "Club One", Code = "CLUB-ONE", CampusCode = "HAN" };
+                db.Clubs.Add(club); await db.SaveChangesAsync();
+                Assert.Equal(1, club.Id);
                 db.ClubManagerAssignments.Add(new ClubManagerAssignment { ClubId = 1, ManagerUserId = 200, ManagerName = "Owner", AssignedAtUtc = f.Clock.Utc.AddMonths(-3) });
                 db.ClubMemberships.AddRange(new[] { 100, 104, 105, 106, 200 }.Select(id => new ClubMembership { ClubId = 1, UserId = id, FullName = "Member " + id, Email = id + "@example.test", Status = ClubMembershipStatuses.Approved, RequestedAtUtc = f.Clock.Utc.AddMonths(-4), ReviewedAtUtc = f.Clock.Utc.AddMonths(-4) }));
                 await db.SaveChangesAsync();
