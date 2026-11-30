@@ -261,10 +261,22 @@ jobs:
             else
               # Keep live SQL Server responsive on a small VPC; BuildKit can otherwise build every service at once.
               for service in "${production_services[@]}"; do
+                # Reuse common SDK/restore layers between services. Pruning after every
+                # service forces a cold build repeatedly and can exceed the rollout timeout.
+                available_kb="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
+                if [ "${available_kb}" -lt 1572864 ]; then
+                  docker builder prune --all --force
+                  available_kb="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
+                fi
+                if [ "${available_kb}" -lt 1572864 ]; then
+                  echo "Insufficient free space for another build; application containers remain unchanged." >&2
+                  exit 1
+                fi
                 docker compose -p "${COMPOSE_PROJECT_NAME}" build "${service}"
-                # Keep intermediates from multiple service builds from filling the VPC disk.
-                docker builder prune --all --force
               done
+              # All selected application images exist now; release intermediate storage
+              # before migrations/startup without deleting any database volume or backup.
+              docker builder prune --all --force
             fi
 
             # Builds can leave the SQL healthcheck temporarily unhealthy from resource contention.
