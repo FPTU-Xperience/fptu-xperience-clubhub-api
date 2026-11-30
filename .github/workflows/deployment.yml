@@ -6,9 +6,24 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     environment: production
     steps:
+      - uses: actions/checkout@v4
+      - name: Verify backup archival on temporary files
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ops -p test_archive_sql_backups.py -v
+      - name: Copy verified lossless backup archive utility
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          source: ops/archive_sql_backups.py
+          strip_components: 1
+          target: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}
+          rm: false
       - name: Read capacity and service image progress
         uses: appleboy/ssh-action@v1.0.3
         with:
@@ -34,3 +49,24 @@ jobs:
             docker image ls --format='{{.Repository}}:{{.Tag}} CREATED={{.CreatedSince}} SIZE={{.Size}}' | head -30
             docker ps --format='{{.Names}} STATUS={{.Status}}'
             docker stats --no-stream --format='{{.Name}} CPU={{.CPUPerc}} MEMORY={{.MemUsage}}'
+      - name: Archive older SQL backups without changing database contents
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          ARCHIVE_SCRIPT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}/archive_sql_backups.py
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          envs: ARCHIVE_SCRIPT
+          command_timeout: 10m
+          script: |
+            set -eu
+            umask 077
+            sql_root="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}' clubreporthub-sqlserver)"
+            case "$sql_root" in /var/lib/docker/volumes/*/_data) ;; *) echo 'Unexpected SQL volume mount'; exit 1 ;; esac
+            python3 "$ARCHIVE_SCRIPT" "$sql_root"
+            df -h /var/lib/docker
+            test "$(docker inspect --format='{{.State.Status}}' clubreporthub-sqlserver)" = running
+            test "$(docker inspect --format='{{.State.Health.Status}}' fptux-recommendation-recommendation-mongo-1)" = healthy
