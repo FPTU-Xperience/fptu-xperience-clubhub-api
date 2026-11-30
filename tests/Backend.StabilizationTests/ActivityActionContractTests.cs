@@ -31,7 +31,7 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Backend.StabilizationTests;
 
-public sealed class ActivityActionContractTests
+public sealed partial class ActivityActionContractTests
 {
     private const string SigningKey = "ActivityActionTests-Only-Long-Signing-Key-2026-Not-Production";
     private const string TransparentPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
@@ -1210,6 +1210,8 @@ public sealed class ActivityActionContractTests
         internal bool SemesterActive { get; set; } = true;
         internal bool AttendanceVerification { get; set; } = true;
         internal bool ApplicantEligible { get; set; } = true;
+        internal bool ClubActive { get; set; } = true;
+        internal ClubPauseProof? PauseProof { get; set; }
         internal TestClock Clock { get; } = new();
         internal static async Task<Fixture> Create(bool sql = false, bool upgrade = false, string clubCampus = "HN")
         {
@@ -1250,10 +1252,11 @@ public sealed class ActivityActionContractTests
                     Assert.Equal(Instant.AddDays(1), membership!.AtUtc);
                     result = new[] { 100 };
                 }
+                else if (path.Contains("/pauses/", StringComparison.Ordinal)) result = f.PauseProof;
                 else if (path.StartsWith("/api/internal/experience/clubs/", StringComparison.Ordinal))
                 {
                     var subject = int.Parse(r.RequestUri.Query.Split('=').Last());
-                    result = new ClubExperienceAuthority(1, "Club One", clubCampus, true, subject is 100 or 200, Instant.AddDays(-10));
+                    result = new ClubExperienceAuthority(1, "Club One", clubCampus, f.ClubActive, subject is 100 or 200, Instant.AddDays(-10));
                 }
                 else if (path == "/api/clubs/me/access")
                     result = actor == 200 && f.ManagerEnabled ? new[] { new ClubAccessSnapshot(1, "Club One", true, false, true, [200], [100, 200]) } : Array.Empty<ClubAccessSnapshot>();
@@ -1345,6 +1348,13 @@ public sealed class ActivityActionContractTests
         }
         internal async Task WithDb(Func<ActivityDbContext, Task> action)
         { await using var scope = app.Services.CreateAsyncScope(); await action(scope.ServiceProvider.GetRequiredService<ActivityDbContext>()); }
+        internal async Task Pause(ClubPausedEvent message)
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            await new ActivityService.Services.ActivityExperienceEventHandler(scope.ServiceProvider.GetRequiredService<ActivityDbContext>(),
+                scope.ServiceProvider.GetRequiredService<CurrentUserProfileClient>(), scope.ServiceProvider.GetRequiredService<ClubExperienceAuthorityClient>())
+                .ProcessAsync(message.EventId, ExperienceRoutingKeys.ClubPaused, JsonSerializer.SerializeToElement(message), default);
+        }
         public async ValueTask DisposeAsync()
         {
             if (sqlConnection is not null)

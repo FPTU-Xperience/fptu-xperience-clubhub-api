@@ -14,7 +14,7 @@ public sealed class ActivityExperienceEventHandler(ActivityDbContext db, Current
     ClubExperienceAuthorityClient clubs) : IExperienceEventHandler
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    public bool Handles(string route) => route is ExperienceRoutingKeys.ManualAttendanceDecision or ExperienceRoutingKeys.AttendanceRecognition;
+    public bool Handles(string route) => route is ExperienceRoutingKeys.ManualAttendanceDecision or ExperienceRoutingKeys.AttendanceRecognition or ExperienceRoutingKeys.ClubPaused;
 
     public async Task ProcessAsync(Guid eventId, string route, JsonElement payload, CancellationToken ct)
     {
@@ -23,7 +23,9 @@ public sealed class ActivityExperienceEventHandler(ActivityDbContext db, Current
             db.ChangeTracker.Clear();
             await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
             if (await db.ExperienceInbox.AnyAsync(x => x.EventId == eventId, ct)) return;
-            if (route == ExperienceRoutingKeys.ManualAttendanceDecision)
+            if (route == ExperienceRoutingKeys.ClubPaused)
+                await ActivityClubPause.ApplyAsync(payload.Deserialize<ClubPausedEvent>(JsonOptions)!, db, clubs, ct);
+            else if (route == ExperienceRoutingKeys.ManualAttendanceDecision)
                 await ManualAsync(payload.Deserialize<ManualAttendanceDecisionEvent>(JsonOptions)!, ct);
             else
             {

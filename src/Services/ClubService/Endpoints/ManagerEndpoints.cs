@@ -44,6 +44,8 @@ public static class ManagerEndpoints
             return Results.NotFound();
         }
 
+        if (!club.IsActive || club.PausedAtUtc.HasValue || club.DeletedAtUtc.HasValue)
+            return ClubReportHub.Shared.Data.ApiOperations.Error(409, "FORMAL_REACTIVATION_REQUIRED", "Use the paused-club nomination and acceptance workflow before assigning an owner.");
         var managesAnotherClub = await db.ClubManagerAssignments
             .AsNoTracking()
             .AnyAsync(x => x.ManagerUserId == request.ManagerUserId && x.ClubId != id && x.IsActive, cancellationToken);

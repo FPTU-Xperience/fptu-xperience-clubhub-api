@@ -5,6 +5,16 @@ namespace ClubReportHub.Shared.Rosters;
 
 public sealed class SemesterRosterClient(HttpClient client, IConfiguration configuration)
 {
+    public async Task<RolloverRosterPair> RolloverAsync(string previous, string current, string campus, CancellationToken ct)
+    {
+        using var request = Request(HttpMethod.Get, "api/internal/semester-roster/rollover-source?" +
+            "fromSemesterId=" + Uri.EscapeDataString(previous) + "&toSemesterId=" + Uri.EscapeDataString(current) + "&campusCode=" + Uri.EscapeDataString(campus));
+        using var response = await client.SendAsync(request, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            throw new RosterException(409, "ROLLOVER_ROSTERS_NOT_READY", "Use committed rosters for two consecutive semesters and an active target semester.");
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<RolloverRosterPair>(ct) ?? throw new HttpRequestException("Invalid rollover roster proof.");
+    }
     public async Task<RosterLookupResult> LookupAsync(RosterLookupQuery query, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Post, "api/internal/semester-roster/lookup");

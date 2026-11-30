@@ -23,11 +23,17 @@ public sealed record AttendanceRecognitionEvent(Guid EventId, DateTimeOffset Occ
 
 public sealed record ExperienceSourceCancelledEvent(Guid EventId, DateTimeOffset OccurredAtUtc, int ActivityId,
     int? SessionId, int ClubId, int ActorId, string Reason)
-    : IntegrationEvent(EventId, OccurredAtUtc);
+    : IntegrationEvent(EventId, OccurredAtUtc)
+{
+    public Guid? FundingReservationId { get; init; }
+}
 
 public sealed record ExperienceNotificationEvent(Guid EventId, DateTimeOffset OccurredAtUtc,
     int ClubId, IReadOnlyList<int> RecipientUserIds, string Kind, string Title, string TargetPath)
     : IntegrationEvent(EventId, OccurredAtUtc);
+
+public sealed record ClubPausedEvent(Guid EventId, DateTimeOffset OccurredAtUtc, int ClubId,
+    string CampusCode, int ActorId, string Reason) : IntegrationEvent(EventId, OccurredAtUtc);
 
 public static class ExperienceRoutingKeys
 {
@@ -37,4 +43,5 @@ public static class ExperienceRoutingKeys
     public const string AttendanceRecognition = "experience.attendance.recognition";
     public const string SourceCancelled = "experience.source.cancelled";
     public const string Notification = "experience.notification";
+    public const string ClubPaused = "club.lifecycle.paused";
 }

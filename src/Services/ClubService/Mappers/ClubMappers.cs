@@ -48,6 +48,9 @@ public static class ClubMappers
             members,
             club.CampusCode)
         {
+            LifecycleStatus = club.DeletedAtUtc.HasValue ? "DISBANDED" : club.PausedAtUtc.HasValue ? "PAUSED" : club.IsActive ? "ACTIVE" : "INACTIVE",
+            PausedAtUtc = club.PausedAtUtc,
+            PausedReason = club.PausedReason,
             Version = club.ConcurrencyToken,
             DiscoveryTags = DiscoveryTags.ForClub(club.TagSelectionJson, club.Category),
             TagSelection = DiscoveryTags.Read(club.TagSelectionJson),

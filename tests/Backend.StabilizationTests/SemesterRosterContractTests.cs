@@ -38,6 +38,34 @@ namespace Backend.StabilizationTests;
 public sealed class SemesterRosterContractTests
 {
     [Fact]
+    public async Task RolloverSourceRequiresTwoCommittedConsecutiveRostersAndNeverCreatesAnImplicitCarryForward()
+    {
+        await using var f = await Fixture.Create(); using var staff = f.Admin();
+        var previous = new Semester { SemesterCode = "SUMMER2025", StartDate = new(2025, 5, 1, 0, 0, 0, TimeSpan.Zero), EndDate = new(2025, 8, 31, 0, 0, 0, TimeSpan.Zero), IsActive = false };
+        var current = new Semester { SemesterCode = "FALL2025", StartDate = new(2025, 9, 1, 0, 0, 0, TimeSpan.Zero), EndDate = new(2025, 12, 31, 0, 0, 0, TimeSpan.Zero), IsActive = true };
+        async Task SeedRoster(AdminDbContext db, Semester semester, int activeUser)
+        {
+            var header = new SemesterRoster { SemesterId = semester.Id, CampusCode = "HAN" };
+            var revision = new SemesterRosterRevision { RosterId = header.Id, Source = "IMPORT", ActorId = 900, ImportedAt = f.Clock.Utc };
+            header.RevisionId = revision.Id; header.Version = revision.Version; db.AddRange(header, revision);
+            db.Add(new SemesterRosterRow { RevisionId = revision.Id, UserId = activeUser, Email = activeUser + "@fpt.edu.vn", StudentCode = "SE" + activeUser, CampusCode = "HAN", Active = true });
+            await db.SaveChangesAsync();
+        }
+        await f.AdminDb(async db => { db.Semesters.AddRange(previous, current); await db.SaveChangesAsync(); await SeedRoster(db, previous, 100); });
+        var path = $"/api/internal/semester-roster/rollover-source?fromSemesterId={previous.Id}&toSemesterId=FALL2025&campusCode=HAN";
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(path)).StatusCode);
+        staff.DefaultRequestHeaders.Add("X-Internal-Workflow-Token", Secret);
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.GetAsync(path)).StatusCode);
+        await f.AdminDb(async db => { Assert.False(await db.Set<SemesterRoster>().AnyAsync(x => x.SemesterId == current.Id)); await SeedRoster(db, current, 101); });
+        var proof = await staff.GetFromJsonAsync<RolloverRosterPair>(path);
+        Assert.Equal("SUMMER2025", proof!.Previous.SemesterId); Assert.Equal("FALL2025", proof.Current.SemesterId);
+        Assert.Equal(100, Assert.Single(proof.Previous.ActiveUserIds)); Assert.Equal(101, Assert.Single(proof.Current.ActiveUserIds));
+        await f.AdminDb(async db => { db.Semesters.Add(new Semester { SemesterCode = "INTERMEDIATE2025", StartDate = new(2025, 7, 1, 0, 0, 0, TimeSpan.Zero) }); await db.SaveChangesAsync(); });
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.GetAsync(path)).StatusCode);
+        await f.AdminDb(async db => Assert.Equal(2, await db.Set<SemesterRoster>().CountAsync(x => x.SemesterId == previous.Id || x.SemesterId == current.Id)));
+    }
+
+    [Fact]
     public async Task AcademicSelf_UsesCurrentRosterEmailIdentityAndDoesNotInventMajorOrYear()
     {
         await using var f = await Fixture.Create(); using var admin = f.Admin(); using var student = f.Client(f.AuthApp, 100, AuthRoles.ClubMember);

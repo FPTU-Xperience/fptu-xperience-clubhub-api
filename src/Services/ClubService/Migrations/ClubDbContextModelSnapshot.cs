@@ -222,6 +222,13 @@ namespace ClubService.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<DateTimeOffset?>("PausedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("PausedReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<string>("ScheduleJson")
                         .HasColumnType("nvarchar(max)");
 
@@ -525,6 +532,70 @@ namespace ClubService.Migrations
                     b.HasIndex("Status");
 
                     b.ToTable("ClubDisbandRequests");
+                });
+
+            modelBuilder.Entity("ClubService.Models.ClubEmergencyNomination", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("DecidedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("PauseTransitionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ProposedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("ProposedBy")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<Guid>("RosterVersion")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SemesterId")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("StudentName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClubId")
+                        .IsUnique()
+                        .HasFilter("[Status] = 'PENDING'");
+
+                    b.HasIndex("PauseTransitionId");
+
+                    b.HasIndex("UserId", "Status");
+
+                    b.ToTable("ClubEmergencyNomination");
                 });
 
             modelBuilder.Entity("ClubService.Models.ClubGovernanceAuditEvent", b =>
@@ -1174,6 +1245,50 @@ namespace ClubService.Migrations
                     b.ToTable("PlanRevisions");
                 });
 
+            modelBuilder.Entity("ClubService.Models.ClubRolloverPreview", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ActorId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("FromSemesterId")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SourceFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ToSemesterId")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClubId", "CreatedAtUtc");
+
+                    b.ToTable("ClubRolloverPreview");
+                });
+
             modelBuilder.Entity("ClubService.Models.ClubSemesterPlan", b =>
                 {
                     b.Property<int>("Id")
@@ -1227,6 +1342,51 @@ namespace ClubService.Migrations
                         .IsUnique();
 
                     b.ToTable("SemesterPlans");
+                });
+
+            modelBuilder.Entity("ClubService.Models.ClubSemesterTransition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ActorId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CommittedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("FromSemesterId")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("TargetSemesterKey")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ToSemesterId")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClubId", "TargetSemesterKey")
+                        .IsUnique();
+
+                    b.ToTable("ClubSemesterTransition");
                 });
 
             modelBuilder.Entity("ClubService.Models.ClubViceAppointment", b =>
@@ -1288,6 +1448,21 @@ namespace ClubService.Migrations
                         .IsRequired();
 
                     b.Navigation("Club");
+                });
+
+            modelBuilder.Entity("ClubService.Models.ClubEmergencyNomination", b =>
+                {
+                    b.HasOne("ClubService.Models.Club", null)
+                        .WithMany()
+                        .HasForeignKey("ClubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ClubService.Models.ClubSemesterTransition", null)
+                        .WithMany()
+                        .HasForeignKey("PauseTransitionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("ClubService.Models.ClubGovernanceAuditEvent", b =>
@@ -1411,7 +1586,25 @@ namespace ClubService.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("ClubService.Models.ClubRolloverPreview", b =>
+                {
+                    b.HasOne("ClubService.Models.Club", null)
+                        .WithMany()
+                        .HasForeignKey("ClubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("ClubService.Models.ClubSemesterPlan", b =>
+                {
+                    b.HasOne("ClubService.Models.Club", null)
+                        .WithMany()
+                        .HasForeignKey("ClubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ClubService.Models.ClubSemesterTransition", b =>
                 {
                     b.HasOne("ClubService.Models.Club", null)
                         .WithMany()

@@ -87,20 +87,21 @@ internal static class ActivityActionHelpers
     {
         internal bool Can(string permission) => Manager || Access?.HasCapability(permission) == true;
     }
-    internal static async Task<Scope> Authorize(int clubId, HttpContext http, CancellationToken ct)
+    internal static async Task<Scope> Authorize(int clubId, HttpContext http, CancellationToken ct, bool allowInactiveReviewer = false)
     {
         var actor = http.User.GetUserId();
         var account = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
         Require(account is { IsActive: true, IsLocked: false }, 403, "ACCOUNT_UNAVAILABLE", "An active account is required.");
         var club = await http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>().GetAsync(clubId, actor, ct);
-        Require(club is { IsActive: true }, 404, "CLUB_UNAVAILABLE", "The club is unavailable.");
+        var reviewer = http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
+        Require(club is not null && (club.IsActive || allowInactiveReviewer && reviewer), 404, "CLUB_UNAVAILABLE", "The club is unavailable.");
         Require(http.User.IsInRole(AuthRoles.Admin) || account!.CampusCode == club!.CampusCode,
             403, "CAMPUS_SCOPE_DENIED", "This club belongs to another campus.");
         var scopes = await http.RequestServices.GetRequiredService<ClubAccessClient>()
             .GetMyAccessAsync(http.GetBearerToken(), ct, true);
-        var manager = scopes.Any(x => x.ClubId == clubId && x.CanManage);
+        var manager = scopes.Any(x => x.ClubId == clubId && x.CanManage) || allowInactiveReviewer && reviewer && !club!.IsActive;
         return new(account!, club!, manager,
-            http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin), scopes.SingleOrDefault(x => x.ClubId == clubId));
+            reviewer, scopes.SingleOrDefault(x => x.ClubId == clubId));
     }
     internal static void Manager(Scope scope, string? permission = null) => Require(scope.Manager || permission is not null && scope.Can(permission), 403, "MANAGEMENT_REQUIRED", "Current scoped club authority is required.");
     internal static bool Mutable(ClubActivity activity, HttpContext http) =>
@@ -121,6 +122,13 @@ internal static class ActivityActionHelpers
     };
     internal static void Validate(ActivityApplicationInput value, bool submit, HttpContext http)
     {
+        if (value.RawBudget.HasValue || value.PolicyVersion.HasValue || value.FundingAttributes is not null)
+            Require(value.RawBudget is > 0 and <= 1_000_000_000 && decimal.Round(value.RawBudget.Value, 4) == value.RawBudget
+                && value.PolicyVersion is { } fundingPolicy && fundingPolicy != Guid.Empty
+                && VerifiedExperienceRules.Validate(value.FundingAttributes) is null
+                && value.FundingAttributes!.Role == ContributionRoles.Participant && value.FundingAttributes.Result == BonusResults.None
+                && value.FundingAttributes.Scale == value.Scale && value.FundingAttributes.PillarWeights.All(x => RadarPillars.CoreSix.Contains(x.Pillar)),
+                400, "INVALID_RAW_FUNDING_PLAN", "Provide a positive raw budget, approved policy and valid six-axis funding attributes.");
         Require(value.ClubId > 0 && !string.IsNullOrWhiteSpace(value.Period) && value.Period.Length <= 40
             && value.Title?.Length <= 200 && value.Description?.Length <= 2000 && value.Objective?.Length <= 2000
             && value.Location?.Length <= 200 && ActivityScales.All.Contains(value.Scale)
@@ -224,8 +232,11 @@ internal static class ActivityActionHelpers
             content.Recruitment,
             content.Staffing,
             activityId,
-            expectedRawXp = (decimal?)null,
-            scoringStatus = ScoringStatus,
+            content.RawBudget,
+            content.PolicyVersion,
+            content.FundingAttributes,
+            expectedRawXp = content.RawBudget,
+            scoringStatus = content.RawBudget.HasValue ? "RAW_FUNDING_REQUIRED" : ScoringStatus,
             canAwardPoints = false,
             capabilities = new { canEdit = scope.Can("event.registrations.manage") && row.Status is "DRAFT" or "REVISION_REQUESTED", canSubmit = scope.Can("event.registrations.manage") && row.Status is "DRAFT" or "REVISION_REQUESTED", canReview = scope.Reviewer && row.CreatedBy != scope.Account.Id && row.Status == "SUBMITTED" },
             row.CreatedAt,

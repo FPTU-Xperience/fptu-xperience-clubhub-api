@@ -440,6 +440,10 @@ public static class ClubEndpoints
             club.ContactPhone = request.ContactPhone.Trim();
         }
 
+        if (request.IsActive && (club.PausedAtUtc.HasValue || club.DeletedAtUtc.HasValue))
+            return ApiOperations.Error(409, "FORMAL_REACTIVATION_REQUIRED", "A paused club requires accepted emergency nomination; a disbanded club cannot be reactivated through profile editing.");
+        if (club.PausedAtUtc.HasValue && !string.IsNullOrWhiteSpace(request.CampusCode) && CampusCodes.Normalize(request.CampusCode) != club.CampusCode)
+            return ApiOperations.Error(409, "PAUSED_CAMPUS_LOCKED", "Resolve the paused club in its current campus before changing scope.");
         club.IsActive = request.IsActive;
 
         if (!string.IsNullOrWhiteSpace(request.CampusCode))

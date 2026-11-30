@@ -20,7 +20,9 @@ public static class ClubExperienceAuthorityEndpoints
             var ids = await db.ClubMemberships.IgnoreQueryFilters().AsNoTracking()
                 .Where(x => x.ClubId == clubId && input.UserIds.Contains(x.UserId)
                     && (x.Status == ClubMembershipStatuses.Approved
-                        || x.Status == ClubMembershipStatuses.Withdrawn && x.ReviewedAtUtc.HasValue)
+                        || x.Status == ClubMembershipStatuses.Withdrawn && x.ReviewedAtUtc.HasValue
+                        || x.Status == ClubMembershipStatuses.Inactive && db.MembershipActions.Any(a => a.MembershipId == x.Id
+                            && a.Action == "ROSTER_TWO_SEMESTER_INACTIVITY" && a.PreviousStatus == ClubMembershipStatuses.Approved && a.OccurredAtUtc > input.AtUtc))
                     && (x.ReviewedAtUtc ?? x.RequestedAtUtc) <= input.AtUtc
                     && (!x.IsDeleted || x.DeletedAtUtc > input.AtUtc)
                     && (x.WithdrawnAtUtc == null || x.WithdrawnAtUtc > input.AtUtc))

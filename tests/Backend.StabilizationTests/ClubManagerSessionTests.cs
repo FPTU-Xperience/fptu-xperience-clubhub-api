@@ -100,10 +100,17 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         }
         using var author = CreateAdminContractClient(app, 104, AuthRoles.ClubMember); using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
         using var unassigned = CreateAdminContractClient(app, 101, AuthRoles.ClubManager);
-        author.DefaultRequestHeaders.Add("Idempotency-Key", "declaration-intake");
+        author.DefaultRequestHeaders.Add("Idempotency-Key", "declaration-evidence");
+        using var upload = new MultipartFormDataContent();
+        var image = new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfO0AAAAASUVORK5CYII="));
+        image.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png"); upload.Add(image, "file", "external-proof.png");
+        var uploaded = await author.PostAsync("/api/contributions/evidence", upload);
+        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+        var evidenceId = (await uploaded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("evidenceId").GetGuid();
+        author.DefaultRequestHeaders.Remove("Idempotency-Key"); author.DefaultRequestHeaders.Add("Idempotency-Key", "declaration-intake");
         var input = new SubmitDeclarationRequest("Outside effort", "Academic", "Community partner", true, null, "", "Private proof", null,
             DateOnly.FromDateTime(DateTime.UtcNow), DateOnly.FromDateTime(DateTime.UtcNow), SemesterId: source.SemesterId,
-            OccurredAt: DateTimeOffset.UtcNow.AddDays(-1), ProposedAttributes: ManagerAttributes(), EvidenceRefs: []);
+            OccurredAt: DateTimeOffset.UtcNow.AddDays(-1), ProposedAttributes: ManagerAttributes(), EvidenceRefs: [evidenceId]);
         var created = await author.PostAsJsonAsync("/api/v1/declarations", input); Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var row = (await created.Content.ReadFromJsonAsync<ContributionResponse>())!;
         Assert.Equal(HttpStatusCode.Forbidden, (await unassigned.GetAsync($"/api/v1/declarations/{row.Id}")).StatusCode);

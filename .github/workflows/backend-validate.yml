@@ -76,8 +76,11 @@ jobs:
           fi
 
       - name: Validate Compose
+        # Keep production service selection covered without running opt-in demo tools.
         run: |
+          python3 -m unittest discover -s ops -p test_production_services.py -v
           docker compose config --quiet
+          docker compose config --format json | python3 ops/production_services.py > production-services.txt
           docker compose config --format json |
             jq -e '.services["api-gateway"].environment["Cors__AllowedOrigins__15"] == "https://fptux-admin-ui.pages.dev"'
 
