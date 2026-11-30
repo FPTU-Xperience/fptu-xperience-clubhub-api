@@ -1,4 +1,4 @@
-name: Read production recommendation diagnostics
+name: Read production rollout progress
 on:
   workflow_dispatch:
 permissions:
@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 5
     environment: production
     steps:
-      - name: Read Mongo runtime and host compatibility
+      - name: Read capacity and service image progress
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -20,43 +20,8 @@ jobs:
           command_timeout: 3m
           script: |
             set -eu
-            uname -r
             date -u
-            df -h / /var/lib/docker
-            df -i / /var/lib/docker
-            docker system df
-            docker exec clubreporthub-sqlserver sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -Q "SET NOCOUNT ON; SELECT CAST(SUM(CASE WHEN type=0 THEN CONVERT(bigint,size) ELSE 0 END)*8.0/1024 AS decimal(18,1)) AS AllocatedDataFileMiB FROM sys.master_files WHERE DB_NAME(database_id) LIKE '\''ClubReportHub_%'\''; SELECT database_name, CAST(MAX(backup_size)/1048576.0 AS decimal(18,1)) AS RecentFullBackupMiB FROM msdb.dbo.backupset WHERE type='\''D'\'' AND database_name LIKE '\''ClubReportHub_%'\'' AND backup_finish_date>DATEADD(day,-30,GETDATE()) GROUP BY database_name;"'
-            du -sh /var/lib/docker/buildkit /var/lib/docker/containers 2>/dev/null || true
-            docker inspect --format='STARTED={{.State.StartedAt}} FINISHED={{.State.FinishedAt}} ERROR={{.State.Error}}' fptux-recommendation-recommendation-mongo-1
-            docker inspect --format='IMAGE={{.Config.Image}} STATUS={{.State.Status}} EXIT={{.State.ExitCode}} OOM={{.State.OOMKilled}} RESTARTS={{.RestartCount}}' fptux-recommendation-recommendation-mongo-1
-            docker inspect --format='{{range .Mounts}}TYPE={{.Type}} NAME={{.Name}} DESTINATION={{.Destination}}{{println}}{{end}}' fptux-recommendation-recommendation-mongo-1
-            docker logs --tail 80 fptux-recommendation-recommendation-mongo-1
-            docker inspect --format='APP_STATUS={{.State.Status}} APP_EXIT={{.State.ExitCode}}' fptux-recommendation-recommendation-service-1
-      - name: Restart existing Mongo after verified disk recovery
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 3m
-          script: |
-            set -eu
-            available_kb="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
-            test "${available_kb}" -ge 1048576
-            container=fptux-recommendation-recommendation-mongo-1
-            volume_before="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/data/db"}}{{.Name}}{{end}}{{end}}' "$container")"
-            test "$volume_before" = fptux-recommendation-mongo
-            docker start "$container"
-            healthy=false
-            for attempt in $(seq 1 30); do
-              status="$(docker inspect --format='{{.State.Health.Status}}' "$container")"
-              if [ "$status" = healthy ]; then healthy=true; break; fi
-              sleep 5
-            done
-            test "$healthy" = true
-            test "$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/data/db"}}{{.Name}}{{end}}{{end}}' "$container")" = "$volume_before"
-            docker exec "$container" sh -c 'mongosh --quiet --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand({ping:1})" >/dev/null'
-            docker exec fptux-recommendation-recommendation-service-1 python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=10)"
-            echo 'Existing Mongo container recovered with the same database volume; authenticated ping and application readiness passed.'
+            df -h /var/lib/docker
+            docker image ls --format='{{.Repository}}:{{.Tag}} CREATED={{.CreatedSince}} SIZE={{.Size}}' | head -30
+            docker ps --format='{{.Names}} STATUS={{.Status}}'
+            docker stats --no-stream --format='{{.Name}} CPU={{.CPUPerc}} MEMORY={{.MemUsage}}'
