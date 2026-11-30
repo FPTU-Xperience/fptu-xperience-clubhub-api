@@ -23,6 +23,8 @@ public sealed class Club
     public bool AdvisorNeeded { get; set; }
     public bool IsRecruiting { get; set; } = false;
     public bool IsActive { get; set; } = true;
+    public DateTimeOffset? PausedAtUtc { get; set; }
+    [MaxLength(1000)] public string? PausedReason { get; set; }
     [ConcurrencyCheck]
     public Guid ConcurrencyToken { get; set; } = Guid.NewGuid();
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

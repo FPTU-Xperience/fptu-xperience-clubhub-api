@@ -41,7 +41,7 @@ public sealed class ClubDbContext(DbContextOptions<ClubDbContext> options) : DbC
     private void ValidateMembershipAudit()
     {
         if (ChangeTracker.Entries().Any(x => x.State is EntityState.Modified or EntityState.Deleted
-            && x.Entity is ClubGovernanceRevision or ClubGovernanceReport or ClubGovernanceLeadershipEvent or ClubGovernanceMemberChange or ClubGovernanceAuditEvent))
+            && x.Entity is ClubGovernanceRevision or ClubGovernanceReport or ClubGovernanceLeadershipEvent or ClubGovernanceMemberChange or ClubGovernanceAuditEvent or ClubRolloverPreview or ClubSemesterTransition))
             throw new InvalidOperationException("Governance revisions, reports and leadership history are append-only.");
         ClubReportHub.Shared.Experience.RecommendationChangeCapture.Capture(this);
         if (ChangeTracker.Entries<ClubMembershipAction>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
@@ -51,6 +51,7 @@ public sealed class ClubDbContext(DbContextOptions<ClubDbContext> options) : DbC
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ClubGovernanceModel.Apply(modelBuilder);
+        ClubRolloverModel.Apply(modelBuilder, Database.ProviderName);
         modelBuilder.Entity<ClubMembership>().Property(x => x.RosterCampusCode).HasMaxLength(40);
         modelBuilder.Entity<Club>(entity =>
         {

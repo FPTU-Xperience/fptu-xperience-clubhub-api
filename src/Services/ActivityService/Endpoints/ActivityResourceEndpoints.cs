@@ -4,6 +4,7 @@ using ActivityService.Data;
 using ActivityService.Models;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
+using ClubReportHub.Shared.Experience;
 using Microsoft.EntityFrameworkCore;
 using static ActivityService.Endpoints.ActivityActionHelpers;
 
@@ -29,14 +30,31 @@ public static partial class ActivityResourceEndpoints
     {
         var activity = await db.Activities.AsNoTracking().SingleOrDefaultAsync(x => x.Id == activityId, ct);
         Require(activity is not null, 404, "ACTIVITY_NOT_FOUND", "The activity does not exist.");
-        var scope = await Authorize(activity!.ClubId, http, ct);
+        var staff = http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
+        if (!staff && activity!.ClubId == 0)
+            return await PublicCampusRead(activity, activity.OrganizerCampusCode, http, ct);
+        if (!staff && activity!.Status == ActivityStatuses.Completed && activity.DiscoveryVisibility == "CAMPUS_PUBLIC")
+        {
+            var historical = await http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>().GetAsync(activity.ClubId, http.User.GetUserId(), ct);
+            if (historical is { IsActive: false }) return await PublicCampusRead(activity, historical.CampusCode, http, ct);
+        }
+        var scope = await CampusActivityEndpoints.OrganizerScope(activity!, db, http, ct, activity!.Status == ActivityStatuses.Completed);
         var canManage = scope.Can("event.content.write");
         var canReadClub = canManage || scope.Reviewer || scope.Club.IsApprovedMember;
         var visible = canReadClub || scope.Reviewer
-            || activity.DiscoveryVisibility == "CAMPUS_PUBLIC" && activity.PublicationStatus is "PUBLISHED" or "CLOSED";
+            || activity.DiscoveryVisibility == "CAMPUS_PUBLIC" && activity.PublicationStatus is "PUBLISHED" or "CLOSED" or "COMPLETED";
         Require(visible && (activity.PublicationStatus != "DRAFT" || canManage || scope.Reviewer),
             403, "RESOURCE_ACCESS_DENIED", "Current activity access is required.");
         return new(activity, canManage, canReadClub);
+    }
+    private static async Task<ResourceScope> PublicCampusRead(ClubActivity activity, string? campus, HttpContext http, CancellationToken ct)
+    {
+        var actor = http.User.GetUserId();
+        var account = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
+        Require(account is { IsActive: true, IsLocked: false } && campus is not null && account.CampusCode == campus
+            && activity.DiscoveryVisibility == "CAMPUS_PUBLIC" && activity.PublicationStatus is "PUBLISHED" or "CLOSED" or "COMPLETED",
+            403, "RESOURCE_ACCESS_DENIED", "Published public resources require an active student in the activity campus.");
+        return new(activity, false, false);
     }
     private static void Management(ResourceScope scope) => Require(scope.Manager, 403, "RESOURCE_MANAGEMENT_REQUIRED", "Current club management is required.");
     private static async Task Writable(ResourceScope scope, ActivityDbContext db, CancellationToken ct) =>

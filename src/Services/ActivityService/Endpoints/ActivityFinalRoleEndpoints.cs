@@ -123,7 +123,7 @@ internal static class ActivityFinalRoleEndpoints
     {
         var activity = await db.Activities.SingleOrDefaultAsync(x => x.Id == id, ct);
         Require(activity is not null, 404, "ACTIVITY_NOT_FOUND", "Activity does not exist.");
-        var scope = await CampusActivityEndpoints.OrganizerScope(activity!, db, http, ct);
+        var scope = await CampusActivityEndpoints.OrganizerScope(activity!, db, http, ct, activity!.Status == ActivityStatuses.Completed);
         Require(scope.Manager || scope.Reviewer, 403, "RESULT_ACCESS_DENIED", "Current club management or review authority is required.");
         return (activity!, scope);
     }

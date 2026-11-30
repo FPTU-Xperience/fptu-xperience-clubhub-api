@@ -47,9 +47,9 @@ internal static class CampusActivityEndpoints
         return account!;
     }
 
-    internal static async Task<Scope> OrganizerScope(ClubActivity activity, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    internal static async Task<Scope> OrganizerScope(ClubActivity activity, ActivityDbContext db, HttpContext http, CancellationToken ct, bool allowInactiveReviewer = false)
     {
-        if (activity.ClubId != 0) return await Authorize(activity.ClubId, http, ct);
+        if (activity.ClubId != 0) return await Authorize(activity.ClubId, http, ct, allowInactiveReviewer);
         var id = http.User.GetUserId();
         var account = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([id], ct)).GetValueOrDefault(id);
         Require(activity.OrganizerCampusCode is not null && account is { IsActive: true, IsLocked: false }

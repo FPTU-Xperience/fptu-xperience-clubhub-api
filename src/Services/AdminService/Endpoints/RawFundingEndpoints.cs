@@ -25,17 +25,19 @@ public static class RawFundingEndpoints
             .RequireAuthorization(AdminPolicies.BackofficeUser).ExcludeFromDescription();
     }
 
-    private sealed record Scope(string Campus, InternalUserProfile Actor, bool Reviewer);
+    private sealed record Scope(string Campus, InternalUserProfile Actor, bool Reviewer, bool OrganizationActive);
     private static async Task<Scope> Access(int clubId, string? campus, HttpContext http, CancellationToken ct)
     {
         var actorId = http.User.GetUserId();
         var actor = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actorId], ct)).GetValueOrDefault(actorId);
         Require(actor is { IsActive: true, IsLocked: false }, "ACCOUNT_UNAVAILABLE", "An active account is required.", 403);
         var staff = http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
+        var active = true;
         if (clubId > 0)
         {
             var club = await http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>().GetAsync(clubId, actorId, ct);
-            Require(club is { IsActive: true }, "CLUB_UNAVAILABLE", "The active club must exist.", 404);
+            Require(club is not null && (staff || club.IsActive), "CLUB_UNAVAILABLE", "The club must exist; inactive history is restricted to campus staff.", 404);
+            active = club.IsActive;
             campus = club!.CampusCode;
             if (!staff)
             {
@@ -47,7 +49,7 @@ public static class RawFundingEndpoints
         campus ??= actor!.CampusCode;
         Require(CampusCodes.FiveCampuses.Contains(campus) && (http.User.IsInRole(AuthRoles.Admin) || campus == actor!.CampusCode),
             "CAMPUS_SCOPE_DENIED", "Raw funding belongs to the actor's current campus.", 403);
-        return new(campus, actor!, staff);
+        return new(campus, actor!, staff, active);
     }
 
     private static async Task<Semester> Semester(AdminDbContext db, string identifier, CancellationToken ct)
@@ -78,7 +80,7 @@ public static class RawFundingEndpoints
             granted = account?.Granted ?? 0, available = account?.Available ?? 0, reserved = account?.Reserved ?? 0, spent = account?.Spent ?? 0,
             entries = entries.Select(x => new { x.Id, x.Kind, x.GrantedDelta, x.AvailableDelta, x.ReservedDelta, x.SpentDelta, x.ReservationId, x.ContributionId, x.ExperienceEffectId, x.ActorId, x.RecordedAt, x.Reason }),
             reservations = reservations.Select(x => new { x.Id, x.SourceKey, x.SourceVersion, x.ActivityId, x.PolicyVersion, x.Budget, x.Spent, x.Status, x.Version, x.ReservedAt }),
-            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = scope.Reviewer && semester.IsActive, canReconcile = scope.Reviewer, canSettle = scope.Reviewer },
+            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = scope.Reviewer && scope.OrganizationActive && semester.IsActive, canReconcile = scope.Reviewer, canSettle = scope.Reviewer },
             basis = "IMMUTABLE_RAW_LEDGER", unit = "RAW_POINTS"
         });
     }
@@ -94,7 +96,7 @@ public static class RawFundingEndpoints
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             var current = await Access(clubId, input.Campus, http, ct); var semester = await Semester(db, input.SemesterId, ct);
-            Require(current.Reviewer && semester.IsActive, "RAW_GRANT_DENIED", "Grants require an active semester and current campus staff.", 403);
+            Require(current.Reviewer && current.OrganizationActive && semester.IsActive, "RAW_GRANT_DENIED", "Grants require an active organization, active semester and current campus staff.", 403);
             var account = await db.Set<RawFundingAccount>().SingleOrDefaultAsync(x => x.ClubId == clubId && x.CampusCode == current.Campus && x.SemesterId == semester.SemesterCode, ct);
             Require(input.ExpectedVersion == (account?.Version ?? Guid.Empty), "STALE_RAW_ACCOUNT", "Reload the current raw funding balance.");
             if (account is null) { account = new RawFundingAccount { ClubId = clubId, CampusCode = current.Campus, SemesterId = semester.SemesterCode }; db.Add(account); }
@@ -113,8 +115,10 @@ public static class RawFundingEndpoints
         Require(proof is { Status: "SUBMITTED", Budget: > 0, PolicyVersion: not null } && proof.Version == input.ExpectedSourceVersion && proof.SourceKey == input.SourceKey,
             "RAW_SOURCE_CHANGED", "Reserve only the current submitted opening revision.");
         var scope = await Access(proof!.ClubId, proof.CampusCode, http, ct);
-        Require(scope.Reviewer && (proof.SourceKey.StartsWith("CAMPUS:", StringComparison.Ordinal) || proof.CreatedBy != scope.Actor.Id)
+        Require(scope.Reviewer && scope.OrganizationActive && (proof.SourceKey.StartsWith("CAMPUS:", StringComparison.Ordinal) || proof.CreatedBy != scope.Actor.Id)
             && scope.Campus == proof.CampusCode, "INDEPENDENT_REVIEW_REQUIRED", "An independent campus reviewer must approve a club funding source.", 403);
+        var prior = await db.Set<RawFundingReservation>().AsNoTracking().SingleOrDefaultAsync(x => x.SourceKey == proof.SourceKey && x.SourceVersion == proof.Version, ct);
+        Require(prior is null || prior.Status == "RESERVED", "RAW_SOURCE_REVISION_REQUIRED", "A refunded or settled opening revision cannot reuse its former reservation receipt. Submit a new source revision.");
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             var policy = await VerifiedExperienceService.PolicyAsync(db, proof.PolicyVersion!.Value, proof.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
@@ -134,7 +138,7 @@ public static class RawFundingEndpoints
         var row = await db.Set<RawFundingReservation>().SingleOrDefaultAsync(x => x.Id == id, ct);
         Require(row is not null, "RAW_RESERVATION_NOT_FOUND", "The raw reservation does not exist.", 404);
         var scope = await Access(row.ClubId, row.CampusCode, http, ct);
-        Require(scope.Reviewer, "RAW_REVIEW_DENIED", "Current campus review authority is required.", 403);
+        Require(scope.Reviewer && scope.OrganizationActive, "RAW_REVIEW_DENIED", "Current campus review authority and an active organization are required.", 403);
         var proof = await sources.Read(row.SourceKey, ct);
         Require(proof is { ActivityId: not null } && proof.FundingReservationId == id && proof.Status is "APPROVED" or "SCHEDULED" or "COMPLETED" or "POSTPONED",
             "RAW_SOURCE_CHANGED", "Increase only a confirmed funded activity that has not been cancelled.");
@@ -143,7 +147,7 @@ public static class RawFundingEndpoints
         {
             await db.Entry(row).ReloadAsync(ct);
             var current = await Access(row.ClubId, row.CampusCode, http, ct);
-            Require(current.Reviewer && proof.CreatedBy != current.Actor.Id, "INDEPENDENT_REVIEW_REQUIRED", "Current independent review authority is required.", 403);
+            Require(current.Reviewer && current.OrganizationActive && proof.CreatedBy != current.Actor.Id, "INDEPENDENT_REVIEW_REQUIRED", "Current independent review authority and an active organization are required.", 403);
             Require(row.Status == "RESERVED" && row.Version == input.ExpectedVersion && row.Budget + input.Amount <= 1_000_000_000,
                 "STALE_RAW_RESERVATION", "Reload the open raw reservation before changing its budget.");
             var account = await Account(db, row.ClubId, row.CampusCode, row.SemesterId, ct);
@@ -173,11 +177,18 @@ public static class RawFundingEndpoints
             row.Id, row.Version, row.Status, row.Budget, row.Spent, row.PolicyVersion,
             activityId, closingApproved = proof?.ClosingApproved == true, pendingCandidateMessages = missing,
             canSettle = row.Status == "RESERVED" && proof?.ClosingApproved == true && missing == 0 && rows.All(x => x.UserId != scope.Actor.Id),
-            candidates = rows.Select(x => new { x.Id, x.UserId, x.SourceKey, x.SourceType, x.Status, x.Version, x.RawPoints,
+            candidates = rows.Select(x =>
+            {
+                var source = VerifiedExperienceService.Read<ExperienceSourceSnapshot>(x.SourceSnapshotJson);
+                return new { x.Id, x.UserId, x.SourceKey, x.SourceType, x.Status, x.Version, x.RawPoints,
                 studentName = profiles.GetValueOrDefault(x.UserId)?.DisplayName, studentEmail = profiles.GetValueOrDefault(x.UserId)?.Email,
                 evidenceRefs = VerifiedExperienceService.Read<List<Guid>>(x.EvidenceRefsJson),
                 proposedAttributes = VerifiedExperienceService.Read<ContributionAttributes>(x.ProposedAttributesJson),
-                eligible = proof?.Candidates.Any(expected => expected.UserId == x.UserId && expected.SourceKey == x.SourceKey) == true })
+                sourceAttributes = source.Attributes,
+                awardOptions = (x.SourceType == "CLOSING_DUTY" ? ContributionRoles.All : new[] { ContributionRoles.Participant })
+                    .Select(role => new { role, rawPoints = ExperienceScoringCalculator.CalculateRawPoints(source.Attributes.Tier, role, source.Attributes.Scale, BonusResults.None) }).ToArray(),
+                eligible = proof?.Candidates.Any(expected => expected.UserId == x.UserId && expected.SourceKey == x.SourceKey) == true };
+            }).ToArray()
         });
     }
 
@@ -192,6 +203,8 @@ public static class RawFundingEndpoints
         var decisions = input.Decisions ?? [];
         Require(decisions.Count == pending.Length && decisions.All(x => x is not null) && decisions.Select(x => x.Id).Distinct().Count() == decisions.Count,
             "COMPLETE_SETTLEMENT_REQUIRED", "Decide every pending candidate exactly once in the same settlement.", 400);
+        var policy = await VerifiedExperienceService.PolicyAsync(db, reservation.PolicyVersion, reservation.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
+        Require(policy is not null, "RAW_POLICY_REQUIRED", "The immutable source policy must remain available.");
         var plan = new List<(VerifiedContribution Row, CandidateDecision Decision, ContributionAttributes Attributes, AdminService.Contracts.ApprovedExperiencePolicySnapshot Policy)>();
         decimal total = 0;
         foreach (var row in pending)
@@ -202,7 +215,7 @@ public static class RawFundingEndpoints
             Require(decision!.Decision is "APPROVE" or "REJECT", "INVALID_SETTLEMENT_DECISION", "Choose approval or rejection for each candidate.", 400);
             Require(SourceReservation(row) == reservation.Id, "RAW_SOURCE_MISMATCH", "Every funded candidate must belong to this raw reservation.");
             var source = VerifiedExperienceService.Read<ExperienceSourceSnapshot>(row.SourceSnapshotJson);
-            Require(source.ActivityId == proof.ActivityId && source.Policy.PolicyVersion == reservation.PolicyVersion && row.RawPoints == 0,
+            Require(source.ActivityId == proof.ActivityId && source.Policy.PolicyVersion == reservation.PolicyVersion && row.SemesterId == reservation.SemesterId && row.RawPoints == 0,
                 "RAW_SOURCE_MISMATCH", "The candidate source and policy must match the opening reservation.");
             var attributes = source.Attributes with
             {
@@ -212,8 +225,6 @@ public static class RawFundingEndpoints
             var eligible = proof.Candidates.Any(x => x.UserId == row.UserId && x.SourceKey == row.SourceKey);
             Require(decision.Decision != "APPROVE" || eligible && row.Status == "SUBMITTED" && VerifiedExperienceRules.Validate(attributes) is null,
                 "UNVERIFIED_CANDIDATE", "Only a confirmed submitted closing candidate with valid attributes can receive XP.");
-            var policy = await VerifiedExperienceService.PolicyAsync(db, source.Policy.PolicyVersion, row.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
-            Require(policy is not null, "RAW_POLICY_REQUIRED", "The immutable source policy must remain available.");
             if (decision.Decision == "APPROVE") total += ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, attributes.Role, attributes.Scale, attributes.Result);
             plan.Add((row, decision, attributes, policy!));
         }
@@ -260,7 +271,7 @@ public static class RawFundingEndpoints
             { row.ActivityId = proof.ActivityId; row.Version = Guid.NewGuid(); await Reconcile(db, await Account(db, row.ClubId, row.CampusCode, row.SemesterId, ct), ct); }
             else
             {
-                Require(proof is null || proof.Status != "SUBMITTED" || proof.Version != row.SourceVersion,
+                Require(!current.OrganizationActive || proof is null || proof.Status != "SUBMITTED" || proof.Version != row.SourceVersion,
                     "RAW_APPROVAL_PENDING", "The matching opening revision is still awaiting a decision; retain its reservation.");
                 await Refund(db, row, current.Actor.Id, input.Reason.Trim(), ct);
             }

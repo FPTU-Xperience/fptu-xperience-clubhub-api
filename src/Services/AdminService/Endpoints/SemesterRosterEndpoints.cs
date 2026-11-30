@@ -12,7 +12,7 @@ using static ClubReportHub.Shared.Rosters.RosterErrors;
 
 namespace AdminService.Endpoints;
 
-public static class SemesterRosterEndpoints
+public static partial class SemesterRosterEndpoints
 {
     private const int MaxBytes = 5 * 1024 * 1024;
     public static void MapSemesterRosterEndpoints(this IEndpointRouteBuilder app)
@@ -25,6 +25,7 @@ public static class SemesterRosterEndpoints
         var internalApi = app.MapGroup("/api/internal/semester-roster").AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
         internalApi.MapPost("/lookup", Lookup);
         internalApi.MapGet("/summaries", Summaries);
+        internalApi.MapGet("/rollover-source", RolloverSource);
     }
     private static DateTimeOffset Now(HttpContext http) => http.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
     private static string Campus(string? campusCode, HttpContext http)

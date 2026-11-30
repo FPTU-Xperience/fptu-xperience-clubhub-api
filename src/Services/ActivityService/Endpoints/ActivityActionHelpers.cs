@@ -87,20 +87,21 @@ internal static class ActivityActionHelpers
     {
         internal bool Can(string permission) => Manager || Access?.HasCapability(permission) == true;
     }
-    internal static async Task<Scope> Authorize(int clubId, HttpContext http, CancellationToken ct)
+    internal static async Task<Scope> Authorize(int clubId, HttpContext http, CancellationToken ct, bool allowInactiveReviewer = false)
     {
         var actor = http.User.GetUserId();
         var account = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
         Require(account is { IsActive: true, IsLocked: false }, 403, "ACCOUNT_UNAVAILABLE", "An active account is required.");
         var club = await http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>().GetAsync(clubId, actor, ct);
-        Require(club is { IsActive: true }, 404, "CLUB_UNAVAILABLE", "The club is unavailable.");
+        var reviewer = http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
+        Require(club is not null && (club.IsActive || allowInactiveReviewer && reviewer), 404, "CLUB_UNAVAILABLE", "The club is unavailable.");
         Require(http.User.IsInRole(AuthRoles.Admin) || account!.CampusCode == club!.CampusCode,
             403, "CAMPUS_SCOPE_DENIED", "This club belongs to another campus.");
         var scopes = await http.RequestServices.GetRequiredService<ClubAccessClient>()
             .GetMyAccessAsync(http.GetBearerToken(), ct, true);
-        var manager = scopes.Any(x => x.ClubId == clubId && x.CanManage);
+        var manager = scopes.Any(x => x.ClubId == clubId && x.CanManage) || allowInactiveReviewer && reviewer && !club!.IsActive;
         return new(account!, club!, manager,
-            http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin), scopes.SingleOrDefault(x => x.ClubId == clubId));
+            reviewer, scopes.SingleOrDefault(x => x.ClubId == clubId));
     }
     internal static void Manager(Scope scope, string? permission = null) => Require(scope.Manager || permission is not null && scope.Can(permission), 403, "MANAGEMENT_REQUIRED", "Current scoped club authority is required.");
     internal static bool Mutable(ClubActivity activity, HttpContext http) =>

@@ -37,6 +37,39 @@ public sealed class RawFundingWorkflowTests
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task InactiveClubRetainsFinancialHistoryAndRefundedOpeningCannotReplayItsFormerReceipt()
+    {
+        await using var f = await Fixture.Create(); using var staff = f.Client(202);
+        var reserved = await f.Reserve(staff, 50); var id = reserved.GetProperty("id").GetGuid(); f.ClubActive = false;
+        var balance = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
+        Assert.False(balance.GetProperty("capabilities").GetProperty("canGrant").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = balance.GetProperty("version").GetGuid(), amount = 10, reason = "Cannot add funding to inactive organizations" }, "inactive-grant")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, $"/api/v1/raw-funding/reservations/{id}/reconcile", new { expectedVersion = await f.Version(id), reason = "Recover the abandoned opening after club pause" }, "inactive-recovery")).StatusCode);
+        f.ClubActive = true;
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/internal/experience/raw-funding/reserve", new ReserveRawFundingRequest(f.Source.SourceKey, f.Source.Version), "reserve", true)).StatusCode);
+        await f.Db(async db => { Assert.Equal(100, (await db.Set<RawFundingAccount>().SingleAsync()).Available); Assert.Equal("REFUNDED", (await db.Set<RawFundingReservation>().SingleAsync()).Status); });
+    }
+
+    [Fact]
+    public async Task CancellationAfterSettlementReversesXpAndRestoresTheWholeRawPoolExactlyOnce()
+    {
+        await using var f = await Fixture.Create(); using var staff = f.Client(202);
+        var reserved = await f.Reserve(staff, 50); var id = reserved.GetProperty("id").GetGuid(); await f.Candidates(id);
+        var detail = await staff.GetFromJsonAsync<JsonElement>($"/api/v1/raw-funding/reservations/{id}");
+        var decisions = detail.GetProperty("candidates").EnumerateArray().Select(x => new { id = x.GetProperty("id").GetGuid(), expectedVersion = x.GetProperty("version").GetGuid(), decision = "APPROVE", role = "Organizer" }).ToArray();
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, $"/api/v1/raw-funding/reservations/{id}/settle", new { expectedVersion = detail.GetProperty("version").GetGuid(), reason = "Complete verified settlement before cancellation", decisions }, "settle-before-reversal")).StatusCode);
+        var message = new ExperienceSourceCancelledEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, 20, null, 1, 202, "Invalidated closing source") { FundingReservationId = id };
+        await f.Process(message.EventId, ExperienceRoutingKeys.SourceCancelled, message); await f.Process(message.EventId, ExperienceRoutingKeys.SourceCancelled, message);
+        var repeated = message with { EventId = Guid.NewGuid() }; await f.Process(repeated.EventId, ExperienceRoutingKeys.SourceCancelled, repeated);
+        await f.Db(async db =>
+        {
+            var account = await db.Set<RawFundingAccount>().SingleAsync(); Assert.Equal(100, account.Available); Assert.Equal(0, account.Spent); Assert.Equal(0, account.Reserved);
+            var effects = await db.ExperienceLedgerEffects.ToArrayAsync(); Assert.Equal(4, effects.Length); Assert.Equal(0, effects.Sum(x => x.Amount));
+            Assert.Single(await db.Set<RawFundingEntry>().Where(x => x.Kind == "REFUND").ToArrayAsync());
+        });
+    }
+
+    [Fact]
     public async Task SqlConcurrentGrantsKeepOneVersionedAllocationAndReconcile()
     {
         await using var f = await Fixture.Create(sql: true); using var first = f.Client(202); using var second = f.Client(202);
@@ -203,6 +236,7 @@ public sealed class RawFundingWorkflowTests
     {
         internal bool StaffLocked;
         internal bool SourceAvailable = true;
+        internal bool ClubActive = true;
         internal readonly Guid PolicyId = Guid.NewGuid();
         internal RawFundingSource Source = new("APPLICATION:7", "2:original", "SUBMITTED", 1, "HAN", "FA2026", 200, null, 50, null, null, false, []);
         internal static async Task<Fixture> Create(bool sql = false)
@@ -228,7 +262,7 @@ public sealed class RawFundingWorkflowTests
             });
             builder.Services.AddSingleton(new CurrentUserProfileClient(new(profileHandler) { BaseAddress = new("http://profiles/") }, builder.Configuration));
             builder.Services.AddSingleton(new ClubExperienceAuthorityClient(new(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = JsonContent.Create(new ClubExperienceAuthority(1, "Club One", "HAN", true, true, DateTimeOffset.UtcNow.AddMonths(-1))) }))) { BaseAddress = new("http://clubs/") }, builder.Configuration));
+            { Content = JsonContent.Create(new ClubExperienceAuthority(1, "Club One", "HAN", f.ClubActive, true, DateTimeOffset.UtcNow.AddMonths(-1))) }))) { BaseAddress = new("http://clubs/") }, builder.Configuration));
             builder.Services.AddSingleton(new ClubAccessClient(new(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<ClubAccessSnapshot>()) }))) { BaseAddress = new("http://clubs/") },
                 new MemoryCache(new MemoryCacheOptions { SizeLimit = 100 }), NullLogger<ClubAccessClient>.Instance));
             builder.Services.AddHttpClient("ExperienceActivity", c => c.BaseAddress = new("http://activity/")).ConfigurePrimaryHttpMessageHandler(() => new Handler(_ => Task.FromResult(new HttpResponseMessage(f.SourceAvailable ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable) { Content = JsonContent.Create(f.Source) })));

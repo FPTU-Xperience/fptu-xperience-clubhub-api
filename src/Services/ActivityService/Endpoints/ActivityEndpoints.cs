@@ -38,6 +38,7 @@ public static class ActivityEndpoints
         app.MapActivityRescheduleEndpoints();
         app.MapActivityPostponementEndpoints();
         app.MapActivityFundingSourceEndpoints();
+        app.MapClubPauseEffectsEndpoints();
         app.MapActivityRecapEndpoints();
         app.MapActivityClosingReportEndpoints();
         app.MapActivityFinalRoleEndpoints();

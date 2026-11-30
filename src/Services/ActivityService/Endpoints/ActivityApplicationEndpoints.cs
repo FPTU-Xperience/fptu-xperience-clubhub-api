@@ -211,6 +211,8 @@ public static class ActivityApplicationEndpoints
             400, "INVALID_REVIEW", "Use a valid decision; rejection/revision requires a reason of at most 2000 characters.");
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
+            var currentScope = await ReadScope(row, http, ct);
+            Require(currentScope.Reviewer && currentScope.Account.Id != row.CreatedBy, 403, "INDEPENDENT_REVIEW_REQUIRED", "Current independent review authority is required.");
             Expected(input.ExpectedVersion, row.Version);
             Require(row.Status == "SUBMITTED", 409, "APPLICATION_NOT_SUBMITTED", "Only a submitted revision can be reviewed.");
             if (input.Decision == "APPROVED")

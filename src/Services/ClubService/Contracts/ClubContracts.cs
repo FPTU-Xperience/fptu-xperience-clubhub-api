@@ -71,6 +71,9 @@ public sealed record ClubResponse(
     IReadOnlyCollection<ClubMembershipResponse> Members,
     string CampusCode = ClubReportHub.Shared.Auth.CampusCodes.Hanoi)
 {
+    public string LifecycleStatus { get; init; } = "ACTIVE";
+    public DateTimeOffset? PausedAtUtc { get; init; }
+    public string? PausedReason { get; init; }
     public Guid Version { get; init; }
     public IReadOnlyList<DiscoveryTag> DiscoveryTags { get; init; } = [];
     public DiscoveryTagSelection? TagSelection { get; init; }

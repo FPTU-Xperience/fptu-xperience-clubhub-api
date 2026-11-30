@@ -247,18 +247,24 @@ jobs:
               echo "No existing SQL Server container; first deployment has no databases to back up."
             fi
 
+            # Profiled tools and demo seeders must never be explicitly started by production rollout.
+            production_service_file="$(mktemp)"
+            docker compose -p "${COMPOSE_PROJECT_NAME}" config --format json |
+              python3 ops/production_services.py > "${production_service_file}"
+            mapfile -t production_services < "${production_service_file}"
+            rm -f "${production_service_file}"
             if [ "${REUSE_BUILT_IMAGES:-false}" = "true" ]; then
               echo "Recovery requested: verifying all previously built images exist locally."
               while IFS= read -r image; do
                 docker image inspect "${image}" >/dev/null
-              done < <(docker compose -p "${COMPOSE_PROJECT_NAME}" config --images)
+              done < <(docker compose -p "${COMPOSE_PROJECT_NAME}" config --images "${production_services[@]}")
             else
               # Keep live SQL Server responsive on a small VPC; BuildKit can otherwise build every service at once.
-              while IFS= read -r service; do
+              for service in "${production_services[@]}"; do
                 docker compose -p "${COMPOSE_PROJECT_NAME}" build "${service}"
                 # Keep intermediates from multiple service builds from filling the VPC disk.
                 docker builder prune --all --force
-              done < <(docker compose -p "${COMPOSE_PROJECT_NAME}" config --services)
+              done
             fi
 
             # Builds can leave the SQL healthcheck temporarily unhealthy from resource contention.
@@ -277,7 +283,7 @@ jobs:
               echo "Redis is not ready; refusing to change application containers." >&2
               exit 1
             fi
-            mapfile -t application_services < <(docker compose -p "${COMPOSE_PROJECT_NAME}" config --services | grep -Ev '^(sqlserver|redis)$')
+            mapfile -t application_services < <(printf '%s\n' "${production_services[@]}" | grep -Ev '^(sqlserver|redis)$')
 
             previous_release="$(readlink -f "${TARGET_ROOT}/current" 2>/dev/null || true)"
             rollback() {
@@ -292,6 +298,9 @@ jobs:
             }
             trap rollback ERR
 
+            # Stop old consumers before any new producer can publish a newly introduced event type.
+            # Infrastructure and durable streams remain running; failed startup uses rollback above.
+            docker compose -p "${COMPOSE_PROJECT_NAME}" stop "${application_services[@]}"
             docker compose -p "${COMPOSE_PROJECT_NAME}" up -d --no-build --no-deps "${application_services[@]}"
 
             gateway_port="${GATEWAY_PORT:-7000}"
