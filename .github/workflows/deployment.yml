@@ -21,6 +21,12 @@ jobs:
           script: |
             set -eu
             uname -r
+            date -u
+            df -h / /var/lib/docker
+            df -i / /var/lib/docker
+            docker system df
+            du -sh /var/lib/docker/buildkit /var/lib/docker/containers 2>/dev/null || true
+            docker inspect --format='STARTED={{.State.StartedAt}} FINISHED={{.State.FinishedAt}} ERROR={{.State.Error}}' fptux-recommendation-recommendation-mongo-1
             docker inspect --format='IMAGE={{.Config.Image}} STATUS={{.State.Status}} EXIT={{.State.ExitCode}} OOM={{.State.OOMKilled}} RESTARTS={{.RestartCount}}' fptux-recommendation-recommendation-mongo-1
             docker inspect --format='{{range .Mounts}}TYPE={{.Type}} NAME={{.Name}} DESTINATION={{.Destination}}{{println}}{{end}}' fptux-recommendation-recommendation-mongo-1
             docker logs --tail 80 fptux-recommendation-recommendation-mongo-1
