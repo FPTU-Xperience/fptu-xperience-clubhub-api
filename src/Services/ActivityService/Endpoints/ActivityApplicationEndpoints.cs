@@ -78,7 +78,7 @@ public static class ActivityApplicationEndpoints
         var items = new List<object>(); foreach (var row in rows) items.Add(await ApplicationResponse(db, row, scope, ct));
         return Results.Ok(new { items, page = index, pageSize = size, totalItems = total, totalPages = (int)Math.Ceiling(total / (double)size) });
     }
-    private static async Task<IResult> ReviewQueue(int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
+    private static async Task<IResult> ReviewQueue(string? semesterId, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
         var admin = http.User.IsInRole(AuthRoles.Admin);
         Require(admin || http.User.IsInRole(AuthRoles.StudentAffairsAdmin), 403, "REVIEW_ACCESS_DENIED", "A CTSV reviewer is required.");
@@ -89,6 +89,12 @@ public static class ActivityApplicationEndpoints
         var size = pageSize ?? 20;
         Require(index is >= 1 and <= 100000 && size is >= 1 and <= 100, 400, "INVALID_PAGINATION", "Use page >= 1 and pageSize 1–100.");
         var query = db.Set<ActivityApplication>().AsNoTracking().Where(row => row.Status == "SUBMITTED");
+        if (!string.IsNullOrWhiteSpace(semesterId))
+        {
+            var semester = await http.RequestServices.GetRequiredService<SemesterCatalogClient>().ResolveAsync(semesterId, http, ct);
+            Require(semester is not null, 400, "INVALID_SEMESTER", "Choose an authoritative semester.");
+            query = query.Where(row => row.SemesterId == semester!.SemesterCode);
+        }
         if (!admin) query = query.Where(row => row.CampusCode == account!.CampusCode);
         var total = await query.CountAsync(ct);
         var rows = await query.OrderByDescending(row => row.Id).Skip((index - 1) * size).Take(size).ToArrayAsync(ct);

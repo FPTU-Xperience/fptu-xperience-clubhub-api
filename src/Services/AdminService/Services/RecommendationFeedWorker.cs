@@ -53,8 +53,7 @@ public sealed class RecommendationFeedWorker(IServiceScopeFactory scopes, IConfi
         var semester = semesters[0];
         var rows = await db.Set<AcademicCalendarConfiguration>().AsNoTracking().Where(x => x.SemesterId == semester.Id).ToArrayAsync(ct);
         var calendars = new List<RecommendationCalendar>();
-        if (int.TryParse(configuration[$"Workspace:SemesterAliases:{semester.Id:D}:Year"], out var year)
-            && configuration[$"Workspace:SemesterAliases:{semester.Id:D}:Term"] is { } term)
+        if (SemesterAliasResolver.TryResolve(semester, configuration, out var year, out var term))
             foreach (var row in rows)
             {
                 var projected = AcademicCalendarEndpoints.Project(year, term, row.CampusCode, semester, row);

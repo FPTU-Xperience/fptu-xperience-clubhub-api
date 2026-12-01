@@ -86,7 +86,6 @@ public static class StudentActivityEndpoints
                 : x.EndTimeUtc > now || db.Sessions.Any(s => s.ActivityId == x.Id && s.Status != "CANCELLED"
                     && (s.EndTimeUtc > now || s.ClosesAt > now)))));
         if (clubId.HasValue) query = query.Where(x => x.ClubId == clubId);
-        if (!string.IsNullOrWhiteSpace(search)) { var text = search.Trim(); query = query.Where(x => x.Title.Contains(text) || x.Description.Contains(text)); }
         if (!string.IsNullOrWhiteSpace(semesterId)) query = query.Where(x => x.SemesterId == semesterId);
         if (sessionIds is not null) query = query.Where(x => db.Sessions.Any(s => s.ActivityId == x.Id
             && sessionIds.Contains(s.Id) && s.Status == "SCHEDULED" && s.StartTimeUtc > now));
@@ -117,9 +116,18 @@ public static class StudentActivityEndpoints
             });
             if (activityIds is not null) timed = timed.Where(x => activityIds.Contains(x.Activity.Id));
         }
-        var total = await timed.CountAsync(ct);
-        var rows = await timed.OrderBy(x => x.Start).ThenBy(x => x.Activity.Id)
-            .Skip((int)Math.Min((long)(page - 1) * size, int.MaxValue)).Take(size).Select(x => x.Activity).ToListAsync(ct);
+        var orderedActivities = timed.OrderBy(x => x.Start).ThenBy(x => x.Activity.Id).Select(x => x.Activity);
+        var skip = (int)Math.Min((long)(page - 1) * size, int.MaxValue);
+        var searchFiltered = !string.IsNullOrWhiteSpace(search)
+            ? (await orderedActivities.ToListAsync(ct))
+                .Where(x => VietnameseTextSearch.ContainsIgnoreDiacritics(x.Title, search)
+                    || VietnameseTextSearch.ContainsIgnoreDiacritics(x.Description, search))
+                .ToList()
+            : null;
+        var total = searchFiltered?.Count ?? await timed.CountAsync(ct);
+        var rows = searchFiltered is not null
+            ? searchFiltered.Skip(skip).Take(size).ToList()
+            : await orderedActivities.Skip(skip).Take(size).ToListAsync(ct);
         var ids = rows.Select(x => x.Id).ToArray();
         var sessions = await db.Sessions.AsNoTracking().Where(x => ids.Contains(x.ActivityId)
             && (candidates ? x.Status == "SCHEDULED" && x.EndTimeUtc > now

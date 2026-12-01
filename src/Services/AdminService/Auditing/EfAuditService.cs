@@ -50,7 +50,7 @@ public sealed class EfAuditService(
         record.Id,
         record.ActorSubjectId,
         record.ActorEmail,
-        JsonSerializer.Deserialize<string[]>(record.ActorRolesJson, JsonOptions) ?? [],
+        DeserializeRoles(record.ActorRolesJson),
         record.Action,
         record.ResourceType,
         record.ResourceId,
@@ -84,4 +84,43 @@ public sealed class EfAuditService(
             return new Dictionary<string, string?> { ["_unparsed"] = json };
         }
     }
+    private static string[] DeserializeRoles(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var roles = new List<string>();
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                var value = item.ValueKind switch
+                {
+                    JsonValueKind.String => item.GetString(),
+                    JsonValueKind.Null or JsonValueKind.Undefined => null,
+                    _ => item.GetRawText()
+                };
+
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    roles.Add(value);
+                }
+            }
+
+            return [.. roles];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
 }

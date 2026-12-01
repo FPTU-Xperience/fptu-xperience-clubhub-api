@@ -118,17 +118,25 @@ public static class ClubEndpoints
             .AsSplitQuery()
             .AsQueryable();
 
+        var currentUserId = user.GetUserId();
+        if (user.Identity?.IsAuthenticated == true && !user.IsSuperAdmin())
+        {
+            var callerCampus = CampusCodes.Normalize(user.GetCampus());
+            if (callerCampus != CampusCodes.Global)
+            {
+                query = query.Where(x =>
+                    x.CampusCode == callerCampus
+                    || x.CampusCode == CampusCodes.Global
+                    || x.ManagerAssignments.Any(m => m.ManagerUserId == currentUserId && m.IsActive)
+                    || x.Memberships.Any(m => m.UserId == currentUserId && m.Status == "APPROVED"));
+            }
+        }
+
         if (!user.IsStudentAffairsAdministrator())
         {
-            var currentUserId = user.GetUserId();
             query = query.Where(x =>
                 x.IsActive
                 || x.ManagerAssignments.Any(m => m.ManagerUserId == currentUserId && m.IsActive));
-        }
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            query = query.Where(x => x.Code.Contains(search) || x.Name.Contains(search));
         }
 
         if (!string.IsNullOrWhiteSpace(category) && !category.Equals("ALL", StringComparison.OrdinalIgnoreCase))
@@ -156,8 +164,15 @@ public static class ClubEndpoints
         }
 
         var result = await query.OrderBy(x => x.Name).ToListAsync(cancellationToken);
+        IEnumerable<Club> filtered = result;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            filtered = result.Where(x =>
+                ClubReportHub.Shared.Experience.VietnameseTextSearch.ContainsIgnoreDiacritics(x.Code, search)
+                || ClubReportHub.Shared.Experience.VietnameseTextSearch.ContainsIgnoreDiacritics(x.Name, search));
+        }
 
-        return Results.Ok(result.Select(ClubMappers.ToDirectoryResponse));
+        return Results.Ok(filtered.Select(ClubMappers.ToDirectoryResponse));
     }
 
     private static async Task<IResult> GetManagedClubs(
