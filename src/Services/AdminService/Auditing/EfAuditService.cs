@@ -57,6 +57,31 @@ public sealed class EfAuditService(
         record.CorrelationId,
         record.TimestampUtc,
         record.Outcome,
-        JsonSerializer.Deserialize<Dictionary<string, string?>>(record.MetadataJson, JsonOptions)
-        ?? new Dictionary<string, string?>());
+        ReadMetadata(record.MetadataJson));
+
+    private static IReadOnlyDictionary<string, string?> ReadMetadata(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Null)
+                return new Dictionary<string, string?>();
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return new Dictionary<string, string?> { ["_value"] = document.RootElement.GetRawText() };
+            var metadata = new Dictionary<string, string?>();
+            foreach (var property in document.RootElement.EnumerateObject())
+                metadata[property.Name] = property.Value.ValueKind switch
+                {
+                    JsonValueKind.Null => null,
+                    JsonValueKind.String => property.Value.GetString(),
+                    _ => property.Value.GetRawText()
+                };
+            return metadata;
+        }
+        catch (JsonException)
+        {
+            // A malformed historical row must not make the entire audit feed unavailable.
+            return new Dictionary<string, string?> { ["_unparsed"] = json };
+        }
+    }
 }

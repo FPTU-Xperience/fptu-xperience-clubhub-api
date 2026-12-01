@@ -101,6 +101,16 @@ public static class ClubEndpoints
         ClaimsPrincipal user,
         CancellationToken cancellationToken)
     {
+        if (!user.IsInRole(AuthRoles.Admin))
+        {
+            var actorCampus = user.FindFirstValue("campus");
+            if (string.IsNullOrWhiteSpace(actorCampus) || CampusCodes.Normalize(actorCampus) == CampusCodes.Global)
+                return Results.Forbid();
+            actorCampus = CampusCodes.Normalize(actorCampus);
+            if (!string.IsNullOrWhiteSpace(campus) && CampusCodes.Normalize(campus) != actorCampus)
+                return Results.Forbid();
+            campus = actorCampus;
+        }
         var query = db.Clubs
             .AsNoTracking()
             .Include(x => x.ManagerAssignments)
@@ -271,6 +281,11 @@ public static class ClubEndpoints
         {
             return Results.NotFound();
         }
+
+        if (user.IsInRole(AuthRoles.StudentAffairsAdmin) && !user.IsInRole(AuthRoles.Admin)
+            && (string.IsNullOrWhiteSpace(user.FindFirstValue("campus"))
+                || club.CampusCode != CampusCodes.Normalize(user.FindFirstValue("campus"))))
+            return Results.NotFound();
 
         var isAssignedManager = club.ManagerAssignments.Any(x => x.ManagerUserId == user.GetUserId() && x.IsActive);
         if (!club.IsActive && !user.IsStudentAffairsAdministrator() && !isAssignedManager)

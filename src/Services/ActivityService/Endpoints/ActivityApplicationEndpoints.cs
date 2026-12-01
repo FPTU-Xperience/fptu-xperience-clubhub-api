@@ -58,7 +58,7 @@ public static class ActivityApplicationEndpoints
         var row = await Find(id, db, ct); var scope = await ReadScope(row, http, ct);
         return Results.Ok(await ApplicationResponse(db, row, scope, ct));
     }
-    private static async Task<IResult> List(int clubId, string? status, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
+    private static async Task<IResult> List(int clubId, string? status, string? semesterId, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
         var scope = await Authorize(clubId, http, ct);
         Require(scope.Can("event.registrations.manage") || scope.Reviewer, 403, "APPLICATION_ACCESS_DENIED", "Application access is required.");
@@ -66,6 +66,12 @@ public static class ActivityApplicationEndpoints
         Require(index is >= 1 and <= 100000 && size is >= 1 and <= 100, 400, "INVALID_PAGINATION", "Use page >= 1 and pageSize 1–100.");
         Require(status is null or "DRAFT" or "REVISION_REQUESTED" or "SUBMITTED" or "APPROVED" or "REJECTED", 400, "INVALID_STATUS", "Use a canonical status.");
         var query = db.Set<ActivityApplication>().AsNoTracking().Where(x => x.ClubId == clubId);
+        if (!string.IsNullOrWhiteSpace(semesterId))
+        {
+            var semester = await http.RequestServices.GetRequiredService<SemesterCatalogClient>().ResolveAsync(semesterId, http, ct);
+            Require(semester is not null, 400, "INVALID_SEMESTER", "Choose an authoritative semester.");
+            query = query.Where(x => x.SemesterId == semester!.SemesterCode);
+        }
         if (status is not null) query = query.Where(x => x.Status == status);
         var total = await query.CountAsync(ct);
         var rows = await query.OrderByDescending(x => x.Id).Skip((index - 1) * size).Take(size).ToArrayAsync(ct);

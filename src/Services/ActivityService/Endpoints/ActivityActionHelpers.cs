@@ -165,12 +165,18 @@ internal static class ActivityActionHelpers
             }
         }
         if (submit)
+        {
+            Require(value.StartTimeUtc.HasValue && value.EndTimeUtc.HasValue, 400, "INCOMPLETE_APPLICATION",
+                "Provide the planned start and end times before submission or approval.");
+            Require(value.StartTimeUtc > Now(http), 400, "APPLICATION_SCHEDULE_EXPIRED",
+                "The planned start time has passed. Request a revision so the club can update its schedule before approval.");
             Require(!string.IsNullOrWhiteSpace(value.Title) && !string.IsNullOrWhiteSpace(value.Description)
                 && !string.IsNullOrWhiteSpace(value.Objective) && !string.IsNullOrWhiteSpace(value.Location)
                 && value.IndependentActionsConfirmed && value.Actions.Count > 0
                 && value.Actions.All(x => !string.IsNullOrWhiteSpace(x.Name))
-                && value.StartTimeUtc > Now(http) && value.EndTimeUtc > value.StartTimeUtc,
+                && value.EndTimeUtc > value.StartTimeUtc,
                 400, "INCOMPLETE_APPLICATION", "Complete the dossier, independent actions and future schedule before submission.");
+        }
     }
     internal static async Task<SemesterReference> Semester(ActivityApplicationInput input, HttpContext http, CancellationToken ct)
     {
@@ -207,12 +213,16 @@ internal static class ActivityActionHelpers
     {
         var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)!;
         var activityId = await db.Set<ActivityExecution>().Where(x => x.ApplicationId == row.Id).Select(x => (int?)x.ActivityId).SingleOrDefaultAsync(ct);
+        var reviewReason = await db.Set<ActivityApplicationHistory>().AsNoTracking()
+            .Where(x => x.ApplicationId == row.Id && (x.Status == "REVISION_REQUESTED" || x.Status == "REJECTED"))
+            .OrderByDescending(x => x.Version).Select(x => x.Reason).FirstOrDefaultAsync(ct);
         return new
         {
             row.Id,
             row.Version,
             row.Revision,
             row.Status,
+            reviewReason,
             row.ClubId,
             content.Period,
             content.Title,
