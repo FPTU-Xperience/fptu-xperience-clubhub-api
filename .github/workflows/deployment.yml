@@ -22,6 +22,10 @@ jobs:
             set -eu
             date -u
             df -h /var/lib/docker
+            # Derived, unused build cache only; retain running images, all volumes,
+            # database files, backup files and the most recent build cache.
+            docker builder prune --force --filter until=24h --keep-storage 1GB
+            df -h /var/lib/docker
             python3 - <<'PY'
             import json, os
             old = []
