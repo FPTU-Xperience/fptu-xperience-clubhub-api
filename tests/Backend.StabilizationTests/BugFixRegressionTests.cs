@@ -98,8 +98,7 @@ public sealed class BugFixRegressionTests
         Assert.Contains("FU-GLOBAL", hanCodes);
         Assert.DoesNotContain("FU-TECH-HCM", hanCodes);
 
-        var crossCampusQuery = await hanStudent.GetFromJsonAsync<JsonElement>("/api/clubs?campus=HCM");
-        Assert.Empty(crossCampusQuery.EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await hanStudent.GetAsync("/api/clubs?campus=HCM")).StatusCode);
 
         using var hanCtsv = CreateAuthorizedClient(app, 20, AuthRoles.StudentAffairsAdmin, CampusCodes.Hanoi);
         var ctsvClubs = await hanCtsv.GetFromJsonAsync<JsonElement>("/api/clubs");

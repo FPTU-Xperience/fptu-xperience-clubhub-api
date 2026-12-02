@@ -34,6 +34,8 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
 
     private void ValidateActionHistory()
     {
+        if (ChangeTracker.Entries<ActivityContestScore>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Contest scoring history is append-only; append a correction instead.");
         Services.ClosingReportXpGate.HoldNewAttendanceEvents(this);
         ClubReportHub.Shared.Experience.RecommendationChangeCapture.Capture(this);
         if (ChangeTracker.Entries().Any(x => x.Entity is ActivityApplicationHistory or ActivityExecutionAudit or ActivityActionRule or ActivityResourceAudit or ActivityFundingCandidate
@@ -43,6 +45,7 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        ActivityContestModel.Apply(modelBuilder, Database.ProviderName);
         ActivityActionConfiguration.Configure(modelBuilder);
         ActivityResourceConfiguration.Configure(modelBuilder);
         modelBuilder.Entity<ClubActivity>().Property(x => x.RawBudget).HasPrecision(18, 4);

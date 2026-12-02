@@ -57,6 +57,13 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<ActivityLifecycleSynchronizer>();
         services.AddHostedService<ActivityLifecycleWorker>();
+        services.AddScoped<ActivityContestProcessor>();
+        services.AddHostedService<ActivityContestWorker>();
+        services.AddHttpClient("ContestRewards", client =>
+        {
+            client.BaseAddress = new Uri(configuration["Services:AdminService:BaseUrl"] ?? "http://admin-service:8080/");
+            client.Timeout = TimeSpan.FromSeconds(30);
+        });
         services.AddHttpClient<SemesterCatalogClient>(client =>
         {
             client.BaseAddress = new Uri(configuration["Services:AdminService:BaseUrl"] ?? "http://admin-service:8080/");

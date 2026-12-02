@@ -1298,7 +1298,7 @@ public sealed partial class ActivityActionContractTests
             builder.Services.AddSingleton(new ReportVerificationClient(Http(), NullLogger<ReportVerificationClient>.Instance));
             builder.Services.AddSingleton<TimeProvider>(_ => f.Clock);
             var app = builder.Build(); f = new(connection, app, sqlConnection);
-            app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints(); app.MapActivityApplicationEndpoints(); app.MapActivityStaffingEndpoints();
+            app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints(); app.MapActivityApplicationEndpoints(); app.MapActivityStaffingEndpoints(); app.MapActivityContestEndpoints();
             try
             {
                 await f.WithDb(async db =>

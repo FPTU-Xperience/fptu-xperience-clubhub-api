@@ -158,6 +158,7 @@ app.MapStudentInspectionEndpoints();
 app.MapClubCreditEndpoints();
 app.MapExperiencePolicyEndpoints();
 app.MapRawFundingEndpoints();
+app.MapActivityContestRewardEndpoints();
 app.MapWorkspaceCatalogEndpoints();
 app.MapVerificationAssignmentEndpoints();
 app.MapVerifiedContributionEndpoints();
