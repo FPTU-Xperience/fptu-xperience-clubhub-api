@@ -145,6 +145,17 @@ public static class QuestEndpoints
                 status, category, search, campusCode, page, pageSize, cancellationToken);
         var query = dbContext.Quests.AsNoTracking().AsQueryable();
         if (!manage) query = query.Where(x => x.Status == "published" && x.CriteriaSnapshotJson != null);
+        // Browsing the catalog must retain the same campus authority as recommendations and joining.
+        if (!manage && http.User.Identity?.IsAuthenticated == true)
+        {
+            var profiles = http.RequestServices.GetRequiredService<CurrentUserProfileClient>();
+            InternalUserProfile? profile;
+            try { profile = (await profiles.GetAsync([http.User.GetUserId()], cancellationToken)).GetValueOrDefault(http.User.GetUserId()); }
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or TaskCanceledException)
+            { return ApiOperations.Error(503, "PROFILE_SERVICE_UNAVAILABLE", "Canonical student profile is unavailable."); }
+            if (profile is null || !profile.IsActive || profile.IsLocked) return Results.Forbid();
+            query = query.Where(x => x.CampusCode == CampusCodes.Global || x.CampusCode == profile.CampusCode);
+        }
         var targetSemester = semester ?? period ?? season;
         if (!string.IsNullOrWhiteSpace(targetSemester)) query = query.Where(x => x.SemesterCode == targetSemester);
         if (!string.IsNullOrWhiteSpace(status) && status != "all") query = query.Where(x => x.Status == status);
@@ -461,7 +472,8 @@ public static class QuestEndpoints
         try
         {
             var available = await sources.CandidatesAsync(new(studentUserId, 1, 100, quest.SemesterCode, criteria.EligibleActivityIds,
-                IncludeRegistered: true, SessionIds: criteria.EligibleSessionIds), cancellationToken);
+                IncludeRegistered: true, SessionIds: criteria.EligibleSessionIds)
+            { IncludeCampusActivities = true }, cancellationToken);
             if (!available.Items.Any(x => x.IsEligible && x.PillarWeights.Any(w => w.Pillar == criteria.TargetPillar && w.Weight > 0)))
                 return ClubReportHub.Shared.Data.ApiOperations.Error(409, "QUEST_SOURCE_UNAVAILABLE", "No eligible upcoming activity matches this quest.");
         }

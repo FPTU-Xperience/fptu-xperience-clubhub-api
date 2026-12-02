@@ -60,14 +60,30 @@ internal static class CampusActivityEndpoints
             reviewer, reviewer);
     }
 
-    private static async Task<IResult> List(ActivityDbContext db, HttpContext http, CancellationToken ct)
+    private static async Task<IResult> List(ActivityDbContext db, HttpContext http, CancellationToken ct,
+        int? page, int? pageSize, string? semesterId)
     {
         var actor = await CampusReviewer(http, ct);
-        var rows = await db.Activities.AsNoTracking().Where(a => a.OrganizerCampusCode == actor.CampusCode)
-            .OrderByDescending(a => a.Id).Take(100).ToListAsync(ct);
+        if (page is < 1 || pageSize is < 1 or > 100 || semesterId?.Length > 40)
+            return ApiOperations.Error(400, "INVALID_CAMPUS_QUERY", "Check semester and pagination.");
+        var query = db.Activities.AsNoTracking().Where(a => a.OrganizerCampusCode == actor.CampusCode
+            && (a.ClubId == 0 || db.Set<ActivityHandover>().Any(h => h.ActivityId == a.Id)));
+        if (!string.IsNullOrWhiteSpace(semesterId)) query = query.Where(a => a.SemesterId == semesterId);
+        var current = page ?? 1; var size = pageSize ?? 100;
+        var total = await query.CountAsync(ct);
+        var rows = await query.OrderByDescending(a => a.Id)
+            .Skip((int)Math.Min((long)(current - 1) * size, int.MaxValue)).Take(size).ToListAsync(ct);
         var ids = rows.Select(a => a.Id).ToArray();
         var offers = await db.Set<ActivityHandover>().AsNoTracking().Where(x => ids.Contains(x.ActivityId)).ToDictionaryAsync(x => x.ActivityId, ct);
-        return Results.Ok(rows.Select(a => View(a, offers.GetValueOrDefault(a.Id))));
+        var items = rows.Select(a => View(a, offers.GetValueOrDefault(a.Id)));
+        return page.HasValue || pageSize.HasValue ? Results.Ok(new
+        {
+            items,
+            page = current,
+            pageSize = size,
+            totalItems = total,
+            totalPages = (int)Math.Ceiling((decimal)total / size)
+        }) : Results.Ok(items);
     }
 
     private static async Task<IResult> Create(ActivityDbContext db, HttpContext http, CancellationToken ct)
@@ -175,8 +191,15 @@ internal static class CampusActivityEndpoints
             row.Version = Guid.NewGuid(); row.UpdatedAtUtc = Now(http);
             var source = JsonSerializer.Deserialize<ExperienceSourceSnapshot>(row.ScoringSnapshotJson!, ActivitySessionEndpoints.JsonOptions)!;
             row.ScoringSnapshotJson = JsonSerializer.Serialize(source with { FundingReservationId = receipt.Id, ActivityVersion = row.Version }, ActivitySessionEndpoints.JsonOptions);
-            db.SessionAudits.Add(new ActivitySessionAudit { ActivityId = id, Action = "GATE1_RAW_RESERVED", ActorId = actor.Id, Version = row.Version,
-                CreatedAtUtc = Now(http), SnapshotJson = JsonSerializer.Serialize(new { receipt.Id, receipt.Budget, receipt.PolicyVersion }, ActivitySessionEndpoints.JsonOptions) });
+            db.SessionAudits.Add(new ActivitySessionAudit
+            {
+                ActivityId = id,
+                Action = "GATE1_RAW_RESERVED",
+                ActorId = actor.Id,
+                Version = row.Version,
+                CreatedAtUtc = Now(http),
+                SnapshotJson = JsonSerializer.Serialize(new { receipt.Id, receipt.Budget, receipt.PolicyVersion }, ActivitySessionEndpoints.JsonOptions)
+            });
             return Results.Ok(View(row, await db.Set<ActivityHandover>().AsNoTracking().SingleOrDefaultAsync(x => x.ActivityId == id, ct)));
         }, ct);
     }
@@ -224,7 +247,7 @@ internal static class CampusActivityEndpoints
             activity.UpdatedAtUtc = Now(http);
             var source = new ExperienceSourceSnapshot(activity.Id, activity.ClubId, 0, policy.SemesterId, activity.Title,
                 activity.StartTimeUtc, activity.EndTimeUtc, activity.Version, Guid.Empty, "SCHEDULED", false, attributes, policy)
-                { FundingReservationId = activity.FundingReservationId };
+            { FundingReservationId = activity.FundingReservationId };
             activity.ScoringSnapshotJson = JsonSerializer.Serialize(source, ActivitySessionEndpoints.JsonOptions);
             return Results.Ok(View(activity, await db.Set<ActivityHandover>().AsNoTracking().SingleOrDefaultAsync(x => x.ActivityId == id, ct)));
         }, ct);
