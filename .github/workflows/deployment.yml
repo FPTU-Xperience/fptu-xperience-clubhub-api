@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Verify lossless backup archival on temporary files
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ops -p test_archive_sql_backups.py -v
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ops -p 'test_archive*.py' -v
       - name: Copy verified archival utility
         uses: appleboy/scp-action@v0.1.7
         with:
@@ -20,7 +20,7 @@ jobs:
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          source: ops/archive_sql_backups.py
+          source: ops/archive_sql_backups.py,ops/archive_container_logs.py
           strip_components: 1
           target: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}
           rm: false
@@ -93,3 +93,22 @@ jobs:
             python3 "$ARCHIVE_SCRIPT" "$sql_root"
             df -h /var/lib/docker
             test "$(docker inspect --format='{{.State.Status}}' clubreporthub-sqlserver)" = running
+      - name: Archive and byte-verify owned application logs before rotation
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          LOG_ARCHIVE_SCRIPT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}/archive_container_logs.py
+          LOG_ARCHIVE_ROOT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/log-archives
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          envs: LOG_ARCHIVE_SCRIPT,LOG_ARCHIVE_ROOT
+          command_timeout: 10m
+          script: |
+            set -eu
+            umask 077
+            python3 "$LOG_ARCHIVE_SCRIPT" "$LOG_ARCHIVE_ROOT"
+            df -h /var/lib/docker
+            docker inspect clubreporthub-admin clubreporthub-activity --format='{{.Name}} Running={{.State.Running}} Paused={{.State.Paused}}'
