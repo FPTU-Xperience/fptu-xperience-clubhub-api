@@ -40,3 +40,6 @@ jobs:
             docker image ls --format='{{.Repository}}:{{.Tag}} CREATED={{.CreatedSince}} SIZE={{.Size}}' | head -30
             docker ps --format='{{.Names}} STATUS={{.Status}}'
             docker stats --no-stream --format='{{.Name}} CPU={{.CPUPerc}} MEMORY={{.MemUsage}}'
+            docker inspect fptux-recommendation-recommendation-mongo-1 --format '{{json .State}}' || true
+            docker inspect fptux-recommendation-recommendation-mongo-1 --format 'PidsLimit={{.HostConfig.PidsLimit}} Memory={{.HostConfig.Memory}} Image={{.Config.Image}}' || true
+            docker logs --tail 50 fptux-recommendation-recommendation-mongo-1 || true
