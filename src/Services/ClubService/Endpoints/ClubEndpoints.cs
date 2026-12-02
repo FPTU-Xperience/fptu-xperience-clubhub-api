@@ -108,8 +108,7 @@ public static class ClubEndpoints
                 return Results.Forbid();
             actorCampus = CampusCodes.Normalize(actorCampus);
             if (!string.IsNullOrWhiteSpace(campus) && CampusCodes.Normalize(campus) != actorCampus)
-                return Results.Forbid();
-            campus = actorCampus;
+                return Results.Ok(Array.Empty<object>());
         }
         var query = db.Clubs
             .AsNoTracking()
