@@ -6,24 +6,9 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify lossless backup archival on temporary files
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ops -p 'test_archive*.py' -v
-      - name: Copy verified archival utility
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          source: ops/archive_sql_backups.py,ops/archive_container_logs.py
-          strip_components: 1
-          target: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}
-          rm: false
       - name: Read capacity and service image progress
         uses: appleboy/ssh-action@v1.0.3
         with:
@@ -36,21 +21,6 @@ jobs:
           script: |
             set -eu
             date -u
-            df -h /var/lib/docker
-            docker image prune --force
-            df -h /var/lib/docker
-            for container in $(docker ps -aq --filter 'name=clubreporthub-' --filter 'name=fptux-recommendation-'); do
-              log_path="$(docker inspect --format='{{.LogPath}}' "$container")"
-              docker inspect --format='{{.Name}} Image={{.Config.Image}} Running={{.State.Running}}' "$container"
-              if [ -f "$log_path" ]; then du -h "$log_path"; fi
-            done
-            lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
-            vgs --units g -o vg_name,vg_size,vg_free
-            lvs --units g -o lv_name,vg_name,lv_size,lv_path
-            du -x -h --max-depth=1 /var/lib/docker /var/lib/containerd /root /var/log 2>/dev/null | sort -h | tail -25
-            # Derived, unused build cache only; retain running images, all volumes,
-            # database files, backup files and the most recent build cache.
-            docker builder prune --force --filter until=24h --keep-storage 1GB
             df -h /var/lib/docker
             python3 - <<'PY'
             import json, os
@@ -70,45 +40,3 @@ jobs:
             docker image ls --format='{{.Repository}}:{{.Tag}} CREATED={{.CreatedSince}} SIZE={{.Size}}' | head -30
             docker ps --format='{{.Names}} STATUS={{.Status}}'
             docker stats --no-stream --format='{{.Name}} CPU={{.CPUPerc}} MEMORY={{.MemUsage}}'
-            docker inspect fptux-recommendation-recommendation-mongo-1 --format '{{json .State}}' || true
-            docker inspect fptux-recommendation-recommendation-mongo-1 --format 'PidsLimit={{.HostConfig.PidsLimit}} Memory={{.HostConfig.Memory}} Image={{.Config.Image}}' || true
-            docker logs --tail 50 fptux-recommendation-recommendation-mongo-1 || true
-      - name: Compress older backups with byte verification and retain the newest two
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          ARCHIVE_SCRIPT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}/archive_sql_backups.py
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          envs: ARCHIVE_SCRIPT
-          command_timeout: 10m
-          script: |
-            set -eu
-            umask 077
-            sql_root="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}' clubreporthub-sqlserver)"
-            case "$sql_root" in /var/lib/docker/volumes/*/_data) ;; *) echo 'Unexpected SQL volume mount'; exit 1 ;; esac
-            python3 "$ARCHIVE_SCRIPT" "$sql_root"
-            df -h /var/lib/docker
-            test "$(docker inspect --format='{{.State.Status}}' clubreporthub-sqlserver)" = running
-      - name: Archive and byte-verify owned application logs before rotation
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          LOG_ARCHIVE_SCRIPT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/${{ github.sha }}/archive_container_logs.py
-          LOG_ARCHIVE_ROOT: /${{ secrets.VPC_USERNAME }}/fptux/maintenance/log-archives
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          envs: LOG_ARCHIVE_SCRIPT,LOG_ARCHIVE_ROOT
-          command_timeout: 10m
-          script: |
-            set -eu
-            umask 077
-            python3 "$LOG_ARCHIVE_SCRIPT" "$LOG_ARCHIVE_ROOT"
-            df -h /var/lib/docker
-            docker inspect clubreporthub-admin clubreporthub-activity --format='{{.Name}} Running={{.State.Running}} Paused={{.State.Paused}}'
