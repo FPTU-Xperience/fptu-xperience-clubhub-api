@@ -37,6 +37,10 @@ jobs:
             set -eu
             date -u
             df -h /var/lib/docker
+            lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
+            vgs --units g -o vg_name,vg_size,vg_free
+            lvs --units g -o lv_name,vg_name,lv_size,lv_path
+            du -x -h --max-depth=1 /var/lib/docker /var/lib/containerd /root /var/log 2>/dev/null | sort -h | tail -25
             # Derived, unused build cache only; retain running images, all volumes,
             # database files, backup files and the most recent build cache.
             docker builder prune --force --filter until=24h --keep-storage 1GB
