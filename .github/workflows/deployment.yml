@@ -22,6 +22,8 @@ jobs:
             set -eu
             date -u
             df -h /var/lib/docker
+            ps -eo pid,comm,pcpu,pmem,etime | awk 'NR==1 || $2=="dotnet" || $2=="buildkitd"'
+            docker buildx history ls 2>/dev/null | head -8 || true
             python3 - <<'PY'
             import json, os
             old = []
