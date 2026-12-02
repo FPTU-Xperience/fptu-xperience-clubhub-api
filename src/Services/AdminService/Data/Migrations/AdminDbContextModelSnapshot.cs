@@ -99,6 +99,50 @@ namespace AdminService.Data.Migrations
                     b.ToTable("AcademicCalendarRevisions", (string)null);
                 });
 
+            modelBuilder.Entity("AdminService.Data.ActivityContestGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("AlreadyOwned")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("AwardedAt")
+                        .HasPrecision(7)
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ContestVersion")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Rank")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RewardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReceiptId");
+
+                    b.HasIndex("ActivityId", "UserId", "RewardId")
+                        .IsUnique();
+
+                    b.ToTable("ActivityContestGrants", (string)null);
+                });
+
             modelBuilder.Entity("AdminService.Data.ApprovedExperiencePolicy", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2338,6 +2382,15 @@ namespace AdminService.Data.Migrations
                     b.HasOne("AdminService.Data.AcademicCalendarConfiguration", null)
                         .WithMany()
                         .HasForeignKey("CalendarId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AdminService.Data.ActivityContestGrant", b =>
+                {
+                    b.HasOne("AdminService.Data.ClubRewardRedemption", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

@@ -68,6 +68,7 @@ public sealed class AdminDbContext(DbContextOptions<AdminDbContext> options) : D
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        ActivityContestGrantModel.Apply(modelBuilder, Database.ProviderName);
         ClubCreditModel.Apply(modelBuilder, Database.ProviderName);
         RawFundingModel.Apply(modelBuilder, Database.ProviderName);
         AcademicCalendarModel.Apply(modelBuilder);
