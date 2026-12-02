@@ -21,31 +21,7 @@ jobs:
           script: |
             set -eu
             date -u
-            python3 - <<'PY'
-            import os, signal
-            target = '/root/fptux/legacy/legacy-api/releases/7301e7f9d79f156a047e04bf25551634dcd6bd88'
-            selected = []
-            for item in os.listdir('/proc'):
-                if not item.isdigit():
-                    continue
-                try:
-                    name = open('/proc/' + item + '/comm').read().strip()
-                    if name in ('bash', 'sh', 'docker') and os.readlink('/proc/' + item + '/cwd') == target:
-                        selected.append((int(item), name))
-                except (FileNotFoundError, PermissionError, ProcessLookupError):
-                    pass
-            for pid, name in sorted(selected, key=lambda x: x[1] == 'docker'):
-                try:
-                    if os.readlink('/proc/' + str(pid) + '/cwd') == target:
-                        os.kill(pid, signal.SIGTERM)
-                        print('Stopped cancelled release process', pid, name)
-                except (FileNotFoundError, ProcessLookupError):
-                    pass
-            PY
             df -h /var/lib/docker
-            ps -eo pid,comm,pcpu,pmem,etime | awk 'NR==1 || $2=="dotnet" || $2=="buildkitd"'
-            docker buildx history ls 2>/dev/null | head -8 || true
-            timeout 20s docker buildx history logs --progress plain s65ss9b1cb89m3p6x69bohl2d 2>&1 | tail -45 || true
             python3 - <<'PY'
             import json, os
             old = []
