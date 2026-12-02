@@ -45,7 +45,8 @@ internal static class StudentQuestRecommendations
         {
             for (var current = 1; ; current++)
             {
-                var source = await sources.CandidatesAsync(new(userId, current, 100, radar.SemesterId, IncludeRegistered: true), ct);
+                var source = await sources.CandidatesAsync(new(userId, current, 100, radar.SemesterId, IncludeRegistered: true)
+                { IncludeCampusActivities = true }, ct);
                 if (scopeVersion is not null && scopeVersion != source.ScopeVersion)
                     return ApiOperations.Error(503, "QUEST_SOURCE_CHANGED", "Eligibility changed while reading sources; retry.");
                 scopeVersion = source.ScopeVersion;
@@ -75,7 +76,8 @@ internal static class StudentQuestRecommendations
                 foreach (var activityBatch in selector.SelectMany(x => x.EligibleActivityIds).Distinct().Chunk(100))
                 {
                     var result = await sources.CandidatesAsync(new(userId, 1, 100, radar.SemesterId, activityBatch,
-                        IncludeRegistered: true, SessionIds: selector.First().EligibleSessionIds), ct);
+                        IncludeRegistered: true, SessionIds: selector.First().EligibleSessionIds)
+                    { IncludeCampusActivities = true }, ct);
                     if (scopeVersion is not null && scopeVersion != result.ScopeVersion)
                         return ApiOperations.Error(503, "QUEST_SOURCE_CHANGED", "Eligibility changed while reading sources; retry.");
                     candidates.AddRange(result.Items.Where(x => x.IsEligible && x.StartTime > result.AsOf));
