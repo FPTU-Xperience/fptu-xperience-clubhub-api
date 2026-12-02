@@ -27,6 +27,7 @@ public sealed partial class ActivityActionContractTests
                 EndTimeUtc = Instant.AddDays(3).AddHours(1)
             });
             db.Activities.Add(new ClubActivity { Title = "Foreign campus", OrganizerCampusCode = "HCM", SemesterId = "FA2026" });
+            db.Activities.Add(new ClubActivity { Title = "Ordinary club activity", ClubId = 1, OrganizerCampusCode = "HN", SemesterId = "FA2026" });
             await db.SaveChangesAsync();
         });
         using var reviewer = f.Client(202);
@@ -38,6 +39,7 @@ public sealed partial class ActivityActionContractTests
         var second = await Json(await reviewer.GetAsync("/api/activities/campus?semesterId=FA2026&page=2&pageSize=100"));
         Assert.Equal(2, second.GetProperty("items").GetArrayLength());
         Assert.DoesNotContain("Foreign campus", first.GetRawText());
+        Assert.DoesNotContain("Ordinary club activity", first.GetRawText());
         Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.GetAsync("/api/activities/campus?pageSize=101")).StatusCode);
         var legacy = await Json(await reviewer.GetAsync("/api/activities/campus"));
         Assert.Equal(JsonValueKind.Array, legacy.ValueKind);

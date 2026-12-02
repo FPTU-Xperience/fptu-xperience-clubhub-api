@@ -66,7 +66,8 @@ internal static class CampusActivityEndpoints
         var actor = await CampusReviewer(http, ct);
         if (page is < 1 || pageSize is < 1 or > 100 || semesterId?.Length > 40)
             return ApiOperations.Error(400, "INVALID_CAMPUS_QUERY", "Check semester and pagination.");
-        var query = db.Activities.AsNoTracking().Where(a => a.OrganizerCampusCode == actor.CampusCode);
+        var query = db.Activities.AsNoTracking().Where(a => a.OrganizerCampusCode == actor.CampusCode
+            && (a.ClubId == 0 || db.Set<ActivityHandover>().Any(h => h.ActivityId == a.Id)));
         if (!string.IsNullOrWhiteSpace(semesterId)) query = query.Where(a => a.SemesterId == semesterId);
         var current = page ?? 1; var size = pageSize ?? 100;
         var total = await query.CountAsync(ct);
