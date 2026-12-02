@@ -24,6 +24,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify immutable image release protections
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ops -p test_release_images.py -v
+
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
