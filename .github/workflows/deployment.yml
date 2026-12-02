@@ -12,7 +12,7 @@ on:
         type: string
         default: main
       reuse_built_images:
-        description: Reuse images from a completed build when recovering an interrupted rollout
+        description: Reuse verified immutable images from this revision when recovering an interrupted rollout
         type: boolean
         default: false
 
@@ -141,11 +141,49 @@ jobs:
           # A rerun can target the active release; never delete it before validation.
           rm: false
 
-      - name: Build, start, and verify production stack
+      - name: Build immutable application images on the runner
+        if: ${{ !inputs.reuse_built_images }}
+        env:
+          SQL_PASSWORD: "Image_Build_CI_Only_2026!"
+          JWT_SIGNING_KEY: "ci-only-signing-key-with-at-least-32-characters"
+          INTERNAL_WORKFLOW_TOKEN: "ci-only-workflow-secret-at-least-32-characters"
+          ATTENDANCE_SIGNING_KEY: "ci-only-attendance-secret-at-least-32-characters"
+          FRONTEND_ORIGIN: "https://ci.example.invalid"
+          COMPOSE_PARALLEL_LIMIT: "1"
+        run: |
+          set -Eeuo pipefail
+          docker compose -p fptux-release-build config --format json > /tmp/release-compose.json
+          python3 ops/release_images.py services < /tmp/release-compose.json > /tmp/release-services.txt
+          mapfile -t services < /tmp/release-services.txt
+          images=()
+          for service in "${services[@]}"; do
+            docker compose -p fptux-release-build build "$service"
+            image="fptux-api-${service}:${GITHUB_SHA}"
+            docker image tag "fptux-release-build-${service}:latest" "$image"
+            images+=("$image")
+          done
+          docker image save "${images[@]}" | gzip -1 > release-images.tar.gz
+          python3 ops/release_images.py manifest --sha "$GITHUB_SHA" < /tmp/release-compose.json
+
+      - name: Copy checksummed immutable application images
+        if: ${{ !inputs.reuse_built_images }}
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          source: release-images.tar.gz,release-images.json,docker-compose.override.yml
+          target: ${{ env.RELEASE_DIR }}
+          rm: false
+
+      - name: Install, start, and verify production stack
         uses: appleboy/ssh-action@v1.0.3
         env:
           TARGET_ROOT: ${{ env.TARGET_ROOT }}
           RELEASE_DIR: ${{ env.RELEASE_DIR }}
+          RELEASE_SHA: ${{ github.sha }}
           COMPOSE_PROJECT_NAME: fptux-clubhub-api
           SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
           JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
@@ -167,7 +205,6 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.CLUBHUB_GOOGLE_CLIENT_ID }}
           GOOGLE_ALLOWED_HOSTED_DOMAIN: ${{ secrets.GOOGLE_ALLOWED_HOSTED_DOMAIN }}
           GOOGLE_ALLOWED_EMAIL_DOMAINS: "fpt.edu.vn,gmail.com"
-          REUSE_BUILT_IMAGES: ${{ inputs.reuse_built_images }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -175,7 +212,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 50m
-          envs: CLUBHUB_ORIGIN,ADMIN_ORIGIN,BROWSER_SESSION_SAME_SITE,LOCAL_SSO_ENABLED,TARGET_ROOT,RELEASE_DIR,COMPOSE_PROJECT_NAME,SQL_PASSWORD,JWT_SIGNING_KEY,INTERNAL_WORKFLOW_TOKEN,RECOMMENDATION_TOKEN,RECOMMENDATION_ENABLED,ATTENDANCE_SIGNING_KEY,R2_ENDPOINT,R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY,R2_BUCKET,R2_PUBLIC_ORIGIN,FRONTEND_ORIGIN,CORS_ADDITIONAL_ORIGINS,GOOGLE_CLIENT_ID,GOOGLE_ALLOWED_HOSTED_DOMAIN,GOOGLE_ALLOWED_EMAIL_DOMAINS,REUSE_BUILT_IMAGES
+          envs: CLUBHUB_ORIGIN,ADMIN_ORIGIN,BROWSER_SESSION_SAME_SITE,LOCAL_SSO_ENABLED,TARGET_ROOT,RELEASE_DIR,RELEASE_SHA,COMPOSE_PROJECT_NAME,SQL_PASSWORD,JWT_SIGNING_KEY,INTERNAL_WORKFLOW_TOKEN,RECOMMENDATION_TOKEN,RECOMMENDATION_ENABLED,ATTENDANCE_SIGNING_KEY,R2_ENDPOINT,R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY,R2_BUCKET,R2_PUBLIC_ORIGIN,FRONTEND_ORIGIN,CORS_ADDITIONAL_ORIGINS,GOOGLE_CLIENT_ID,GOOGLE_ALLOWED_HOSTED_DOMAIN,GOOGLE_ALLOWED_EMAIL_DOMAINS
           script: |
             set -Eeuo pipefail
 
@@ -253,34 +290,13 @@ jobs:
               python3 ops/production_services.py > "${production_service_file}"
             mapfile -t production_services < "${production_service_file}"
             rm -f "${production_service_file}"
-            if [ "${REUSE_BUILT_IMAGES:-false}" = "true" ]; then
-              echo "Recovery requested: verifying all previously built images exist locally."
-              while IFS= read -r image; do
-                docker image inspect "${image}" >/dev/null
-              done < <(docker compose -p "${COMPOSE_PROJECT_NAME}" config --images "${production_services[@]}")
-            else
-              # Keep live SQL Server responsive on a small VPC; BuildKit can otherwise build every service at once.
-              for service in "${production_services[@]}"; do
-                # Reuse common SDK/restore layers between services. Pruning after every
-                # service forces a cold build repeatedly and can exceed the rollout timeout.
-                available_kb="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
-                if [ "${available_kb}" -lt 1572864 ]; then
-                  docker builder prune --all --force
-                  available_kb="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
-                fi
-                if [ "${available_kb}" -lt 1572864 ]; then
-                  echo "Insufficient free space for another build; application containers remain unchanged." >&2
-                  exit 1
-                fi
-                docker compose -p "${COMPOSE_PROJECT_NAME}" build "${service}"
-              done
-              # All selected application images exist now; release intermediate storage
-              # before migrations/startup without deleting any database volume or backup.
-              docker builder prune --all --force
-            fi
+            # Images were built on the validated GitHub runner. Verify the exact
+            # revision, transport checksum and Docker image IDs before startup.
+            docker builder prune --all --force --filter until=1h
+            docker compose -p "${COMPOSE_PROJECT_NAME}" config --format json |
+              python3 ops/release_images.py install --sha "${RELEASE_SHA}"
 
-            # Builds can leave the SQL healthcheck temporarily unhealthy from resource contention.
-            # Verify an actual authenticated query before starting apps, while preserving existing infrastructure.
+            # Verify an authenticated database query before starting applications.
             docker compose -p "${COMPOSE_PROJECT_NAME}" up -d --no-recreate sqlserver redis
             wait_for_database
             redis_ready=false
