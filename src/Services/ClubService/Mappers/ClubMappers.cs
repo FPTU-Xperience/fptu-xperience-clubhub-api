@@ -58,6 +58,11 @@ public static class ClubMappers
             ExpectedLocation = club.ExpectedLocation,
             MajorEvents = club.MajorEvents,
             EquipmentNeeds = club.EquipmentNeeds,
+            Tagline = club.Tagline,
+            MembershipRequirements = club.MembershipRequirements,
+            Rules = club.Rules,
+            WebsiteUrl = club.WebsiteUrl,
+            SocialUrl = club.SocialUrl,
             AdvisorNeeded = club.AdvisorNeeded,
             Schedule = club.ScheduleJson is null ? null : JsonSerializer.Deserialize<JsonElement>(club.ScheduleJson)
         };
@@ -124,7 +129,7 @@ public static class ClubMappers
             club.ScheduleLabel,
             club.IsRecruiting,
             club.CoverImageUrl,
-            null,
+            club.ExpectedLocation,
             memberCount,
             club.ContactEmail,
             club.ContactPhone,
@@ -139,6 +144,11 @@ public static class ClubMappers
             ExpectedLocation = club.ExpectedLocation,
             MajorEvents = club.MajorEvents,
             EquipmentNeeds = club.EquipmentNeeds,
+            Tagline = club.Tagline,
+            MembershipRequirements = club.MembershipRequirements,
+            Rules = club.Rules,
+            WebsiteUrl = club.WebsiteUrl,
+            SocialUrl = club.SocialUrl,
             AdvisorNeeded = club.AdvisorNeeded
         };
     }
