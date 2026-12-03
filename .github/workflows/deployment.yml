@@ -37,7 +37,9 @@ jobs:
             docker exec clubreporthub-sqlserver df -h /var/opt/mssql
             docker exec clubreporthub-sqlserver sh -c 'du -sh /var/opt/mssql/* 2>/dev/null | sort -h | tail -15'
             if [ -d "${TARGET_ROOT}/releases" ]; then du -sh "${TARGET_ROOT}"/releases/* 2>/dev/null | sort -h | tail -15; fi
-            docker logs --tail 80 fptux-recommendation-recommendation-mongo-1 2>&1 | grep -Ei 'no space|enospc|fatal|error|exception' | tail -12 || true
+            du -xhd1 /var /root /tmp 2>/dev/null | sort -h | tail -20 || true
+            docker exec clubreporthub-sqlserver sh -c 'du -ah /var/opt/mssql/log 2>/dev/null | sort -h | tail -12'
+            docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}'
             if [ "${CLEAN_BUILD_CACHE}" = 'true' ]; then
               docker builder prune --all --force --filter until=1h
               df -h /
