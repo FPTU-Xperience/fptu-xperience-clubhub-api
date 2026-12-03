@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       clean_build_cache:
-        description: Remove unused Docker build cache older than one hour after diagnostics
+        description: Prune unused build cache and losslessly compress old SQL backups and crash dumps
         type: boolean
         default: false
 permissions:
@@ -42,6 +42,23 @@ jobs:
             docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}'
             if [ "${CLEAN_BUILD_CACHE}" = 'true' ]; then
               docker builder prune --all --force --filter until=1h
+              docker exec -i -u 0 clubreporthub-sqlserver bash -s <<'COMPRESS'
+            set -Eeuo pipefail
+            command -v gzip >/dev/null
+            command -v sha256sum >/dev/null
+            while IFS= read -r -d '' file; do
+              [ ! -e "${file}.gz" ] || continue
+              [ ! -e "${file}.gz.tmp" ] || { echo 'Existing compression temporary file; refusing overwrite'; exit 1; }
+              original_hash="$(sha256sum "${file}" | cut -d ' ' -f 1)"
+              gzip -1 -c -- "${file}" > "${file}.gz.tmp"
+              gzip -t "${file}.gz.tmp"
+              restored_hash="$(gzip -dc "${file}.gz.tmp" | sha256sum | cut -d ' ' -f 1)"
+              [ "${original_hash}" = "${restored_hash}" ]
+              mv -- "${file}.gz.tmp" "${file}.gz"
+              rm -- "${file}"
+              echo "Losslessly compressed and SHA256 verified: ${file}"
+            done < <(find /var/opt/mssql -maxdepth 1 -type f -name 'backup_ClubReportHub_*.bak' -mmin +1440 -print0; find /var/opt/mssql/log -type f -name 'core.sqlservr.*.gdmp' -mmin +1440 -print0)
+            COMPRESS
               df -h /
               docker system df
             fi
