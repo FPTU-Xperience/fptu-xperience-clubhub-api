@@ -51,6 +51,7 @@ public sealed class AdminDbContext(DbContextOptions<AdminDbContext> options) : D
         if (ChangeTracker.Entries<ExperienceLedgerEffect>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<RawFundingEntry>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ClubRewardRedemption>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
+            || ChangeTracker.Entries<CampusRewardGrant>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ClubRewardAudit>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ClubCosmeticDefinition>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ClubCosmeticOwnership>().Any(x => x.State is EntityState.Modified or EntityState.Deleted)
@@ -68,6 +69,7 @@ public sealed class AdminDbContext(DbContextOptions<AdminDbContext> options) : D
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        CampusRewardModel.Apply(modelBuilder, Database.ProviderName);
         ActivityContestGrantModel.Apply(modelBuilder, Database.ProviderName);
         ClubCreditModel.Apply(modelBuilder, Database.ProviderName);
         RawFundingModel.Apply(modelBuilder, Database.ProviderName);

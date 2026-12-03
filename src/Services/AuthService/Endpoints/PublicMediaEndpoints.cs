@@ -24,7 +24,7 @@ public static class PublicMediaEndpoints
         app.MapPost("/api/media/upload-intents", async (PublicMediaIntentRequest input, AuthDbContext db, IPublicMediaStorage storage,
             ClubAccessClient access, IHttpClientFactory clients, HttpContext http, CancellationToken ct) =>
         {
-            var campusPlan = input.Kind == "campus-plan";
+            var campusPlan = input.Kind is "campus-plan" or "campus-reward";
             var self = campusPlan || input.Kind is "student-avatar" or "student-cover";
             if ((!self && input.Kind is not ("club-logo" or "club-cover" or "club-reward" or "activity-cover"))
                 || input.ContentType is not ("image/png" or "image/jpeg" or "image/webp")
@@ -76,7 +76,7 @@ public static class PublicMediaEndpoints
         {
             if (!VerifiedExperienceRules.InternalRequest(http, config)) return Results.Forbid();
             var actor = http.User.GetUserId();
-            if (input.Kind is "student-avatar" or "student-cover" or "campus-plan" && (input.OwnerId != actor
+            if (input.Kind is "student-avatar" or "student-cover" or "campus-plan" or "campus-reward" && (input.OwnerId != actor
                 || !await db.Users.AsNoTracking().AnyAsync(x => x.Id == actor && x.IsActive && !x.IsLocked, ct))) return Results.Forbid();
             var row = await db.PublicMediaIntents.SingleOrDefaultAsync(x => x.ActorId == actor && x.Kind == input.Kind && x.OwnerId == input.OwnerId
                 && (x.PublicUrl == input.PublicUrl || x.VerifiedUrl == input.PublicUrl), ct);

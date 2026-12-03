@@ -1,6 +1,7 @@
 {
   "ReverseProxy": {
     "Routes": {
+      "campus-rewards": {"Order": -30,"ClusterId": "admin-service","AuthorizationPolicy": "Default","RateLimiterPolicy": "general-api","Match": {"Path": "/api/campus-rewards/{**catch-all}"}},
       "club-credit-wallet": {
         "Order": -35, "ClusterId": "admin-service", "AuthorizationPolicy": "Default", "RateLimiterPolicy": "general-api",
         "Match": { "Path": "/api/clubs/{clubId}/wallet/{**catch-all}" }

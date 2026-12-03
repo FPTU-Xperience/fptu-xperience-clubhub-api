@@ -291,6 +291,81 @@ namespace AdminService.Data.Migrations
                     b.ToTable("BonusMatrixNodes", (string)null);
                 });
 
+            modelBuilder.Entity("AdminService.Data.CampusReward", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("CampusCode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Condition")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<int?>("FromRank")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("QuestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SemesterId")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<int?>("Stock")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("ToRank")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CampusCode", "SemesterId");
+
+                    b.ToTable("CampusRewards", (string)null);
+                });
+
+            modelBuilder.Entity("AdminService.Data.CampusRewardGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("AwardedAt")
+                        .HasPrecision(7)
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<string>("ProofJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("ReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RewardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReceiptId");
+
+                    b.HasIndex("RewardId", "UserId")
+                        .IsUnique();
+
+                    b.ToTable("CampusRewardGrants", (string)null);
+                });
+
             modelBuilder.Entity("AdminService.Data.ClubCosmeticDefinition", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2400,6 +2475,30 @@ namespace AdminService.Data.Migrations
                     b.HasOne("AdminService.Data.SemesterBenchmarkConfig", null)
                         .WithMany()
                         .HasForeignKey("BenchmarkId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AdminService.Data.CampusReward", b =>
+                {
+                    b.HasOne("AdminService.Data.ClubReward", null)
+                        .WithOne()
+                        .HasForeignKey("AdminService.Data.CampusReward", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AdminService.Data.CampusRewardGrant", b =>
+                {
+                    b.HasOne("AdminService.Data.ClubRewardRedemption", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AdminService.Data.CampusReward", null)
+                        .WithMany()
+                        .HasForeignKey("RewardId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
