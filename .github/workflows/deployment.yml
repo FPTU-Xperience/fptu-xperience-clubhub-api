@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: production-deployment
+  group: ${{ inputs.clean_build_cache && 'production-deployment' || 'production-storage-observation' }}
   cancel-in-progress: false
 jobs:
   diagnose:
@@ -32,6 +32,7 @@ jobs:
             set -Eeuo pipefail
             df -h /
             df -i /
+            docker exec clubreporthub-sqlserver sh -c 'find /var/opt/mssql -name "*.gz.tmp" -type f -printf "%s %p\n"'
             docker system df
             docker ps -a --format '{{.Names}} {{.Status}}'
             docker exec clubreporthub-sqlserver df -h /var/opt/mssql
