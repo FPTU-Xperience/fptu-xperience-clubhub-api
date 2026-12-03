@@ -20,7 +20,7 @@ public static class ActivityContestRewardEndpoints
     private static async Task<IResult> Catalog(int clubId, AdminDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct)
     {
         if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Unauthorized();
-        return Results.Ok(await db.Set<ClubReward>().AsNoTracking().Where(x => x.ClubId == clubId && x.Status == "PUBLISHED")
+        return Results.Ok(await db.Set<ClubReward>().AsNoTracking().Where(x => x.ClubId == clubId && x.Status == "PUBLISHED" && !db.Set<CampusReward>().Any(c => c.Id == x.Id))
             .Select(x => new ContestPrizeDefinition(x.Id, x.ClubId, x.Label)).ToArrayAsync(ct));
     }
 
@@ -48,7 +48,7 @@ public static class ActivityContestRewardEndpoints
                 foreach (var prize in proof.Prizes.Where(x => winner.Rank >= x.FromRank && winner.Rank <= x.ToRank))
                 {
                     if (existing.Any(x => x.UserId == winner.UserId && x.RewardId == prize.RewardId)) continue;
-                    var reward = await db.Set<ClubReward>().SingleOrDefaultAsync(x => x.Id == prize.RewardId && x.ClubId == proof.ClubId, ct);
+                    var reward = await db.Set<ClubReward>().SingleOrDefaultAsync(x => x.Id == prize.RewardId && x.ClubId == proof.ClubId && !db.Set<CampusReward>().Any(c => c.Id == x.Id), ct);
                     if (reward is not { Status: "PUBLISHED" })
                         return ApiOperations.Error(409, "CONTEST_REWARD_UNAVAILABLE", "A configured prize is no longer published; delivery will retry.");
                     var ids = JsonSerializer.Deserialize<Guid[]>(reward.GrantIdsJson) ?? [];

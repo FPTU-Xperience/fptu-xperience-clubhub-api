@@ -49,6 +49,9 @@ builder.Services.AddAuthorization(options =>
 });
 builder.Services.AddClubReportTracing();
 builder.Services.AddScoped<StudentExperienceSourceClient>();
+builder.Services.AddScoped<CampusRewardService>();
+if (!builder.Environment.IsEnvironment("Test") && !builder.Environment.IsEnvironment("Testing"))
+    builder.Services.AddHostedService<CampusRewardWorker>();
 builder.Services.AddRawFunding();
 builder.Services.AddSingleton<RecommendationWakeSignal>();
 builder.Services.AddHttpClient<RecommendationClient>(client =>
@@ -155,6 +158,7 @@ app.MapSemesterRosterEndpoints();
 app.MapAcademicCalendarEndpoints();
 app.MapAcademicProfileEndpoints();
 app.MapStudentInspectionEndpoints();
+app.MapCampusRewardEndpoints();
 app.MapClubCreditEndpoints();
 app.MapExperiencePolicyEndpoints();
 app.MapRawFundingEndpoints();

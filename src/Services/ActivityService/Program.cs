@@ -14,6 +14,7 @@ var app = builder.Build();
 app.UseActivityServicePipeline();
 
 // Đăng ký các nhóm endpoint.
+app.MapCampusRewardProofEndpoints();
 app.MapSystemEndpoints();
 app.MapActivityEndpoints();
 app.MapActivityContestEndpoints();
