@@ -24,6 +24,8 @@ jobs:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
           envs: TARGET_ROOT,CLEAN_BUILD_CACHE
           command_timeout: 10m
           script: |
