@@ -15,7 +15,7 @@ namespace ClubService.Endpoints;
 
 public static class ClubPublicProfileEndpoints
 {
-    private static readonly HashSet<string> Fields = ["name", "category", "description", "contactEmail", "contactPhone", "scheduleLabel", "schedule", "expectedVersion", "expectedLocation", "majorEvents", "equipmentNeeds", "advisorNeeded", "tagSelection"];
+    private static readonly HashSet<string> Fields = ["name", "category", "description", "contactEmail", "contactPhone", "scheduleLabel", "schedule", "expectedVersion", "expectedLocation", "majorEvents", "equipmentNeeds", "advisorNeeded", "tagSelection", "tagline", "membershipRequirements", "rules", "websiteUrl", "socialUrl"];
 
     public static void MapClubPublicProfileEndpoints(this WebApplication app) =>
         app.MapPatch("/api/clubs/{clubId:int}/public-profile", UpdateAsync)
@@ -102,12 +102,20 @@ public static class ClubPublicProfileEndpoints
                 if (field.Value.ValueKind != JsonValueKind.String && !(field.Name == "scheduleLabel" && field.Value.ValueKind == JsonValueKind.Null))
                     return ApiOperations.Error(400, "INVALID_PROFILE_FIELD", "Text is required; only scheduleLabel can be null.");
                 var value = field.Value.ValueKind == JsonValueKind.Null ? null : field.Value.GetString()!.Trim();
-                var max = field.Name switch { "name" => 200, "category" => 40, "description" or "equipmentNeeds" => 1000, "majorEvents" => 2000, "contactEmail" => 200, "contactPhone" => 20, _ => 500 };
+                var max = field.Name switch { "tagline" => 160, "membershipRequirements" => 3000, "rules" => 12000, "name" => 200, "category" => 40, "description" or "equipmentNeeds" => 1000, "majorEvents" => 2000, "contactEmail" => 200, "contactPhone" => 20, _ => 500 };
                 if (value?.Length > max || (field.Name is "name" or "category" && string.IsNullOrWhiteSpace(value))
                     || (field.Name == "contactEmail" && !string.IsNullOrEmpty(value) && !new EmailAddressAttribute().IsValid(value)))
                     return ApiOperations.Error(400, "INVALID_PROFILE_FIELD", "Check required text, lengths and email format.");
+                if (field.Name is "websiteUrl" or "socialUrl" && !string.IsNullOrEmpty(value)
+                    && (!Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(url.Host) || !string.IsNullOrEmpty(url.UserInfo)))
+                    return ApiOperations.Error(400, "INVALID_PUBLIC_LINK", "Use an HTTPS website or social page URL without embedded credentials.");
                 switch (field.Name)
                 {
+                    case "tagline": club.Tagline = value!; break;
+                    case "membershipRequirements": club.MembershipRequirements = value!; break;
+                    case "rules": club.Rules = value!; break;
+                    case "websiteUrl": club.WebsiteUrl = value!; break;
+                    case "socialUrl": club.SocialUrl = value!; break;
                     case "name": club.Name = value!; break;
                     case "description": club.Description = value!; break;
                     case "contactEmail": club.ContactEmail = value!; break;

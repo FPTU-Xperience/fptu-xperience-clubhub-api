@@ -53,6 +53,11 @@ public sealed record ClubPublicDetailResponse(
     public string MajorEvents { get; init; } = string.Empty;
     public string EquipmentNeeds { get; init; } = string.Empty;
     public bool AdvisorNeeded { get; init; }
+    public string Tagline { get; init; } = string.Empty;
+    public string MembershipRequirements { get; init; } = string.Empty;
+    public string Rules { get; init; } = string.Empty;
+    public string WebsiteUrl { get; init; } = string.Empty;
+    public string SocialUrl { get; init; } = string.Empty;
 }
 
 public sealed record ClubResponse(
@@ -83,6 +88,11 @@ public sealed record ClubResponse(
     public string MajorEvents { get; init; } = string.Empty;
     public string EquipmentNeeds { get; init; } = string.Empty;
     public bool AdvisorNeeded { get; init; }
+    public string Tagline { get; init; } = string.Empty;
+    public string MembershipRequirements { get; init; } = string.Empty;
+    public string Rules { get; init; } = string.Empty;
+    public string WebsiteUrl { get; init; } = string.Empty;
+    public string SocialUrl { get; init; } = string.Empty;
 }
 
 public sealed record ManagerAssignmentResponse(
