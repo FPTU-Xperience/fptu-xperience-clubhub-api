@@ -1117,6 +1117,25 @@ namespace AdminService.Data.Migrations
                     b.ToTable("ContributionEvidence");
                 });
 
+            modelBuilder.Entity("AdminService.Data.ProfileAvatarFrame", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FrameId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .HasColumnType("nvarchar(36)");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("ProfileAvatarFrames", (string)null);
+                });
+
             modelBuilder.Entity("AdminService.Data.Quest", b =>
                 {
                     b.Property<Guid>("Id")

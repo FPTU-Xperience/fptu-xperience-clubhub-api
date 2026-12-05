@@ -41,6 +41,8 @@ public static class StudentSessionSourceEndpoints
         if (!campusActivity && (!activity.IsInternal ? club!.CampusCode != user.CampusCode : !club!.IsApprovedMember || !club.JoinedAt.HasValue))
             return Results.Forbid();
         var query = db.Sessions.AsNoTracking().Include(x => x.Activity).Where(x => x.ActivityId == activityId);
+        // Older campus sessions support the organizer's manual roster and have no verified source snapshot.
+        if (campusActivity) query = query.Where(x => x.ScoringSnapshotJson != "");
         if (activity.IsInternal) query = query.Where(x => x.StartTimeUtc >= club!.JoinedAt!.Value);
         var total = await query.CountAsync(ct);
         var sessions = await query.OrderBy(x => x.StartTimeUtc).ThenBy(x => x.Id)

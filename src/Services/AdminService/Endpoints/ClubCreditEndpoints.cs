@@ -22,6 +22,8 @@ public sealed record RewardPublishInput(Guid ExpectedVersion, DateTimeOffset? Op
 public sealed record RewardRetireInput(Guid ExpectedVersion, string Reason);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RewardRedeemInput(Guid ExpectedRewardVersion, Guid ExpectedWalletVersion);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record AvatarFrameInput(string FrameId, Guid ExpectedVersion);
 
 public static class ClubCreditEndpoints
 {
@@ -41,6 +43,55 @@ public static class ClubCreditEndpoints
         group.MapPost("/rewards/{rewardId:guid}/redeem", Redeem).RequireAuthorization(AdminPolicies.AnyActor);
         group.MapGet("/rewards/redemptions/me", Receipts).RequireAuthorization(AdminPolicies.AnyActor);
         app.MapGet("/api/users/me/cosmetics", Inventory).RequireAuthorization(AdminPolicies.AnyActor).AddEndpointFilter<RosterExceptionFilter>();
+        var appearance = app.MapGroup("/api/users/me/cosmetics/avatar-frame")
+            .RequireAuthorization(AdminPolicies.AnyActor).AddEndpointFilter<RosterExceptionFilter>();
+        appearance.MapGet("", ReadAvatarFrame);
+        appearance.MapPut("", SaveAvatarFrame);
+    }
+
+    private static async Task<IResult> ReadAvatarFrame(AdminDbContext db, HttpContext http, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!await Active(http, ct)) return Results.Forbid();
+        var userId = http.User.GetUserId();
+        var row = await db.Set<ProfileAvatarFrame>().AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId, ct);
+        return Results.Ok(new { frameId = row?.FrameId, version = row?.Version ?? Guid.Empty });
+    }
+
+    private static async Task<IResult> SaveAvatarFrame(AdminDbContext db, HttpContext http, CancellationToken ct)
+    {
+        if (!await Active(http, ct)) return Results.Forbid();
+        var userId = http.User.GetUserId();
+        var input = await BoundedJsonRequest.ReadAsync<AvatarFrameInput>(http, 4096, ct);
+        var frameId = input.FrameId;
+        Guid? ownedFrameId = null;
+        if (frameId is not ("none" or "orange"))
+        {
+            if (!Guid.TryParseExact(frameId, "D", out var id) || id == Guid.Empty)
+                return ApiOperations.Error(400, "INVALID_AVATAR_FRAME", "Choose a supported avatar frame.");
+            ownedFrameId = id;
+            frameId = id.ToString("D");
+        }
+        return await ApiOperations.ExecuteAsync(http, db, input, async () =>
+        {
+            if (ownedFrameId is Guid owned && !await db.Set<ClubCosmeticOwnership>()
+                .Where(item => item.UserId == userId && item.CosmeticId == owned)
+                .Join(db.Set<ClubCosmeticDefinition>().Where(item => item.Kind == "FRAME"),
+                    item => item.CosmeticId, item => item.Id, (ownership, definition) => definition.Id).AnyAsync(ct))
+                return ApiOperations.Error(403, "AVATAR_FRAME_NOT_OWNED", "Equip a frame that belongs to your inventory.");
+            var row = await db.Set<ProfileAvatarFrame>().SingleOrDefaultAsync(item => item.UserId == userId, ct);
+            if ((row?.Version ?? Guid.Empty) != input.ExpectedVersion)
+                return ApiOperations.Error(409, "STALE_AVATAR_FRAME", "Reload the equipped avatar frame.");
+            if (row is null)
+            {
+                row = new ProfileAvatarFrame { UserId = userId };
+                db.Add(row);
+            }
+            row.FrameId = frameId;
+            row.Version = Guid.NewGuid();
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new { frameId = row.FrameId, version = row.Version });
+        }, ct);
     }
 
     private static DateTimeOffset Now(HttpContext http) => http.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;

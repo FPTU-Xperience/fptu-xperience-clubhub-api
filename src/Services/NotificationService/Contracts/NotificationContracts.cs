@@ -8,4 +8,5 @@ public sealed record NotificationResponse(
     string Title,
     string Message,
     bool IsRead,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    string? TargetPath = null);

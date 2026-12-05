@@ -19,6 +19,7 @@ public static class ActivityApplicationEndpoints
         group.MapPost("", Create);
         group.MapGet("", List);
         group.MapGet("/review-queue", ReviewQueue);
+        group.MapGet("/by-activity/{activityId:int}", GetByActivity);
         group.MapGet("/staffing-candidates", StaffingCandidates);
         group.MapGet("/venue-catalog", VenueCatalog);
         group.MapGet("/{id:int}", Get);
@@ -57,6 +58,22 @@ public static class ActivityApplicationEndpoints
     {
         var row = await Find(id, db, ct); var scope = await ReadScope(row, http, ct);
         return Results.Ok(await ApplicationResponse(db, row, scope, ct));
+    }
+    private static async Task<IResult> GetByActivity(int activityId, HttpContext http, ActivityDbContext db, CancellationToken ct)
+    {
+        var activity = await db.Activities.AsNoTracking().SingleOrDefaultAsync(row => row.Id == activityId && row.ClubId > 0, ct);
+        if (activity is null) return Results.NotFound();
+        var scope = await Authorize(activity.ClubId, http, ct);
+        Require(scope.Reviewer || scope.Can("event.registrations.manage"), 403,
+            "APPLICATION_ACCESS_DENIED", "Application access is required.");
+        var execution = await db.Set<ActivityExecution>().AsNoTracking().SingleOrDefaultAsync(row => row.ActivityId == activityId, ct);
+        var activityView = new { activity.Id, activity.ClubId, activity.ClubName, activity.Title, activity.Status, activity.SemesterId };
+        if (execution is null) return Results.Ok(new { activity = activityView, application = (object?)null });
+        var application = await Find(execution.ApplicationId, db, ct);
+        Require(application.ClubId == activity.ClubId && application.CampusCode == scope.Club.CampusCode, 409,
+            "APPLICATION_SCOPE_CHANGED", "The linked application must be reconciled.");
+        return Results.Ok(new { activity = activityView, applicationId = application.Id,
+            application = await ApplicationResponse(db, application, scope, ct) });
     }
     private static async Task<IResult> List(int clubId, string? status, string? semesterId, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {

@@ -322,6 +322,8 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 using var document = JsonDocument.Parse(payload);
                 var root = document.RootElement;
                 var notifications = CreateNotifications(routingKey, root);
+                var targetPath = NotificationTargetPath(routingKey, root);
+                foreach (var notification in notifications) notification.TargetPath = targetPath;
 
                 db.Notifications.AddRange(notifications);
                 db.ProcessedEvents.Add(new ProcessedEvent
@@ -620,6 +622,32 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 Message = "Hệ thống vừa ghi nhận một sự kiện mới."
             }
         }];
+    }
+
+    internal static string? NotificationTargetPath(string routingKey, JsonElement root)
+    {
+        if (routingKey == EventRoutingKeys.ActivityCreated && GetInt(root, "activityId") is > 0 and var activityId)
+            return $"/activity/{activityId}";
+        if (routingKey == EventRoutingKeys.ClubCreated && GetInt(root, "clubId") is > 0 and var clubId)
+            return $"/club/{clubId}";
+        if (routingKey is EventRoutingKeys.ReportCreated or EventRoutingKeys.ReportSubmitted or
+                EventRoutingKeys.ReportApproved or EventRoutingKeys.ReportRejected &&
+            GetInt(root, "reportId") is > 0 and var reportId)
+            return $"/reports/{reportId}";
+        if (routingKey != ClubReportHub.Shared.Events.ExperienceRoutingKeys.Notification) return null;
+
+        var path = GetString(root, "targetPath");
+        var kind = GetString(root, "kind");
+        if (path is "/my-clubs" or "/v2/my-clubs")
+            return kind.StartsWith("EMERGENCY_", StringComparison.Ordinal) ? "/my-clubs?section=nominations" :
+                kind == "CLUB_INVITATION" ? "/my-clubs?section=applications" : "/my-clubs";
+        const string activityPrefix = "/activities/";
+        if (path.StartsWith(activityPrefix, StringComparison.Ordinal) &&
+            int.TryParse(path.AsSpan(activityPrefix.Length), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0)
+            return $"/activity/{id}";
+        return path.StartsWith("/contributions/", StringComparison.Ordinal) && Guid.TryParse(path[15..], out _)
+            ? "/personal-experience" : null;
     }
 
     private static string GetString(JsonElement root, string property)

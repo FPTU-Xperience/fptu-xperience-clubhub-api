@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Models;
 using AdminService.Contracts;
@@ -34,6 +35,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
                 var source = JsonSerializer.Deserialize<ExperienceSourceSnapshot>(session.ScoringSnapshotJson!, ExperienceJson)!;
                 session.ScoringSnapshotJson = JsonSerializer.Serialize(source with { ClubId = 0 }, ExperienceJson);
             }
+            db.Sessions.Add(new ActivitySession { ActivityId = activity.Id, SemesterId = activity.SemesterId!,
+                StartTimeUtc = DateTimeOffset.UtcNow.AddHours(-2), EndTimeUtc = DateTimeOffset.UtcNow.AddHours(-1) });
             await db.SaveChangesAsync();
         }
         using var client = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
@@ -45,6 +48,83 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
             Assert.Equal(3, body.GetProperty("totalItems").GetInt32());
             Assert.DoesNotContain("PRIVATE_OTHER_STUDENT", body.GetRawText());
         }
+    }
+
+    [Fact]
+    public async Task CampusAttendanceQrUsesConfiguredSessionAndEnforcesRoleCampusAndGeofence()
+    {
+        await using var app = await CreateManagerSessionAppAsync(outside: true);
+        var clock = (ManagerClock)app.Services.GetRequiredService<TimeProvider>();
+        Guid version;
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+            var activity = await db.Activities.SingleAsync();
+            activity.ClubId = 0;
+            activity.OrganizerCampusCode = "HN";
+            activity.ScoringSnapshotJson = JsonSerializer.Serialize(ManagerSource() with { ClubId = 0 }, ExperienceJson);
+            var existing = await db.Sessions.SingleAsync();
+            existing.ScoringSnapshotJson = "";
+            await db.SaveChangesAsync();
+            version = activity.Version;
+        }
+
+        using var organizer = CreateAdminContractClient(app, 102, AuthRoles.StudentAffairsAdmin);
+        using var otherCampus = CreateAdminContractClient(app, 106, AuthRoles.StudentAffairsAdmin);
+        using var student = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        var operations = await organizer.GetFromJsonAsync<JsonElement>("/api/activities/campus/1/operations");
+        Assert.True(operations.GetProperty("canConfigureQr").GetBoolean());
+        var opensAt = clock.Current.AddMinutes(10);
+        var closesAt = opensAt.AddMinutes(30);
+        var policy = new AttendancePolicyRequest("ONSITE", opensAt, closesAt, new(10, 106, 100), true);
+        organizer.DefaultRequestHeaders.Add("Idempotency-Key", "campus-on-site-session");
+        var created = await organizer.PostAsJsonAsync("/api/activities/campus/1/sessions", new
+        {
+            expectedVersion = version, startTimeUtc = opensAt, endTimeUtc = closesAt,
+            opensAt, closesAt, location = "Test campus", attendancePolicy = policy
+        });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var sessionId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        var challengePath = $"/api/activities/1/sessions/{sessionId}/attendance-challenge";
+        Assert.Equal(HttpStatusCode.Conflict, (await organizer.GetAsync(challengePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await organizer.GetAsync("/api/activities/1/sessions/1/attendance-challenge")).StatusCode);
+        clock.Current = opensAt.AddSeconds(1);
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherCampus.GetAsync(challengePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync(challengePath)).StatusCode);
+        var code = await organizer.GetFromJsonAsync<JsonElement>(challengePath);
+        Assert.Equal(sessionId, code.GetProperty("sessionId").GetInt32());
+
+        var challenge = code.GetProperty("challenge").GetString();
+        student.DefaultRequestHeaders.Add("Idempotency-Key", "campus-qr-without-location");
+        var invalid = await student.PostAsJsonAsync("/api/activities/1/check-in", new { sessionId, challenge });
+        Assert.Equal(HttpStatusCode.Forbidden, invalid.StatusCode);
+        student.DefaultRequestHeaders.Remove("Idempotency-Key");
+        student.DefaultRequestHeaders.Add("Idempotency-Key", "campus-qr-with-location");
+        var accepted = await student.PostAsJsonAsync("/api/activities/1/check-in", new
+        {
+            sessionId, challenge, location = new { latitude = 10, longitude = 106, accuracyMeters = 10 }
+        });
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal("VERIFIED", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClubAttendanceQrUsesTheSameScannerContractForOpenAndInternalActivities(bool openToCampus)
+    {
+        await using var app = await CreateManagerSessionAppAsync(outside: openToCampus);
+        using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
+        using var student = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        var code = await manager.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions/1/attendance-challenge");
+        student.DefaultRequestHeaders.Add("Idempotency-Key", "club-qr-check-in");
+        var accepted = await student.PostAsJsonAsync("/api/activities/1/check-in", new
+        {
+            sessionId = 1, challenge = code.GetProperty("challenge").GetString(),
+            location = new { latitude = 10, longitude = 106, accuracyMeters = 10 }
+        });
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal("VERIFIED", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
     }
 
     [Fact]

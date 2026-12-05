@@ -53,6 +53,10 @@ namespace NotificationService.Migrations
                     b.Property<int?>("RecipientUserId")
                         .HasColumnType("int");
 
+                    b.Property<string>("TargetPath")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(250)
@@ -65,6 +69,21 @@ namespace NotificationService.Migrations
                     b.HasIndex("RecipientUserId", "IsRead", "CreatedAtUtc");
 
                     b.ToTable("Notifications");
+                });
+
+            modelBuilder.Entity("NotificationService.Models.NotificationReadReceipt", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("NotificationId")
+                        .HasColumnType("int");
+
+                    b.HasKey("UserId", "NotificationId");
+
+                    b.HasIndex("NotificationId");
+
+                    b.ToTable("NotificationReadReceipts");
                 });
 
             modelBuilder.Entity("NotificationService.Models.ProcessedEvent", b =>
@@ -86,6 +105,15 @@ namespace NotificationService.Migrations
                     b.HasIndex("ProcessedAtUtc");
 
                     b.ToTable("ProcessedEvents");
+                });
+
+            modelBuilder.Entity("NotificationService.Models.NotificationReadReceipt", b =>
+                {
+                    b.HasOne("NotificationService.Models.Notification", null)
+                        .WithMany()
+                        .HasForeignKey("NotificationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

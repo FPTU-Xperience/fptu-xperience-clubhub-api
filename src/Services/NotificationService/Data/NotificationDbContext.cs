@@ -6,6 +6,7 @@ namespace NotificationService.Data;
 public sealed class NotificationDbContext(DbContextOptions<NotificationDbContext> options) : DbContext(options)
 {
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<NotificationReadReceipt> NotificationReadReceipts => Set<NotificationReadReceipt>();
     public DbSet<ProcessedEvent> ProcessedEvents => Set<ProcessedEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -16,8 +17,15 @@ public sealed class NotificationDbContext(DbContextOptions<NotificationDbContext
             entity.Property(x => x.EventType).HasMaxLength(100);
             entity.Property(x => x.Title).HasMaxLength(250);
             entity.Property(x => x.Message).HasMaxLength(2000);
+            entity.Property(x => x.TargetPath).HasMaxLength(200);
             entity.HasIndex(x => new { x.RecipientUserId, x.IsRead, x.CreatedAtUtc });
             entity.HasIndex(x => new { x.RecipientRole, x.IsRead, x.CreatedAtUtc });
+        });
+
+        modelBuilder.Entity<NotificationReadReceipt>(entity =>
+        {
+            entity.HasKey(x => new { x.UserId, x.NotificationId });
+            entity.HasOne<Notification>().WithMany().HasForeignKey(x => x.NotificationId);
         });
 
         modelBuilder.Entity<ProcessedEvent>(entity =>

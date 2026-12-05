@@ -69,6 +69,14 @@ public sealed class AdminDbContext(DbContextOptions<AdminDbContext> options) : D
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ProfileAvatarFrame>(entity =>
+        {
+            entity.ToTable("ProfileAvatarFrames");
+            entity.HasKey(row => row.UserId);
+            entity.Property(row => row.UserId).ValueGeneratedNever();
+            entity.Property(row => row.FrameId).HasMaxLength(36);
+            entity.Property(row => row.Version).IsConcurrencyToken();
+        });
         CampusRewardModel.Apply(modelBuilder, Database.ProviderName);
         ActivityContestGrantModel.Apply(modelBuilder, Database.ProviderName);
         ClubCreditModel.Apply(modelBuilder, Database.ProviderName);

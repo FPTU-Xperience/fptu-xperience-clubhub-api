@@ -1,3 +1,4 @@
+using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Models;
 using ActivityService.Services;
@@ -367,14 +368,20 @@ internal static class CampusActivityEndpoints
         var row = await Find(id, db, ct);
         Manager(await OrganizerScope(row, db, http, ct));
         var sessions = await db.Sessions.AsNoTracking().Where(x => x.ActivityId == id).OrderBy(x => x.Id)
-            .Select(x => new { x.Id, x.StartTimeUtc, x.EndTimeUtc, x.OpensAt, x.ClosesAt, x.Location, x.Status }).ToListAsync(ct);
+            .Select(x => new
+            {
+                x.Id, x.StartTimeUtc, x.EndTimeUtc, x.OpensAt, x.ClosesAt, x.Location, x.Status, x.Mode,
+                QrConfigured = x.ScoringSnapshotJson != "" &&
+                    (x.Mode == "ONLINE" || x.Latitude.HasValue && x.Longitude.HasValue && x.RadiusMeters > 0)
+            }).ToListAsync(ct);
         var participants = await db.ActivityParticipants.AsNoTracking().Where(x => x.ActivityId == id).OrderBy(x => x.UserId)
             .Select(x => new { x.UserId, x.FullName }).ToListAsync(ct);
         var verified = await db.ActivityAttendances.AsNoTracking().Where(x => x.ActivityId == id && x.VerificationStatus == "VERIFIED")
             .Select(x => new { x.SessionId, x.UserId }).ToListAsync(ct);
         var duties = await db.Set<CampusActivityDuty>().AsNoTracking().Where(x => x.ActivityId == id).OrderBy(x => x.UserId)
             .Select(x => new { x.Id, x.UserId, x.DisplayName, x.Role, x.Responsibility, x.Version, x.ConfirmedAtUtc }).ToListAsync(ct);
-        return Results.Ok(new { row.Version, row.Status, row.PublicationStatus, sessions, participants, verified, duties });
+        return Results.Ok(new { row.Version, row.Status, row.PublicationStatus, sessions, participants, verified, duties,
+            CanConfigureQr = ActivitySessionEndpoints.CreationBlock(row) is null });
     }
 
     private static async Task<IResult> AssignDuty(int id, ActivityDbContext db, HttpContext http, CancellationToken ct)
@@ -463,6 +470,15 @@ internal static class CampusActivityEndpoints
             Require(now < input.StartTimeUtc && input.StartTimeUtc >= row.StartTimeUtc && input.EndTimeUtc <= row.EndTimeUtc
                 && input.StartTimeUtc <= input.OpensAt && input.OpensAt < input.ClosesAt && input.ClosesAt <= input.EndTimeUtc,
                 400, "INVALID_CAMPUS_SESSION", "The session and attendance window must fit the activity schedule.");
+            if (input.AttendancePolicy is { } policy)
+            {
+                Require(ActivitySessionEndpoints.CreationBlock(row) is null,
+                    409, "APPROVED_SCORING_SOURCE_REQUIRED", "Publish the activity with an approved XP policy before configuring QR.");
+                var error = ActivitySessionEndpoints.ValidatePolicy(policy, input.StartTimeUtc, input.EndTimeUtc,
+                    http.RequestServices.GetRequiredService<IConfiguration>());
+                Require(error is null && policy.OpensAt == input.OpensAt && policy.ClosesAt == input.ClosesAt,
+                    400, "INVALID_CAMPUS_SESSION", error ?? "The attendance windows must match.");
+            }
             var session = new ActivitySession
             {
                 ActivityId = id,
@@ -477,6 +493,11 @@ internal static class CampusActivityEndpoints
                 UpdatedAtUtc = now,
                 CreatedByUserId = scope.Account.Id
             };
+            if (input.AttendancePolicy is { } qr)
+            {
+                ActivitySessionEndpoints.ApplyPolicy(session, qr);
+                session.ScoringSnapshotJson = row.ScoringSnapshotJson!;
+            }
             row.Version = Guid.NewGuid();
             row.UpdatedAtUtc = now;
             db.Add(session);
@@ -675,7 +696,7 @@ internal static class CampusActivityEndpoints
     private sealed record ReportInput(string? Summary);
     private sealed record VersionInput(Guid ExpectedVersion);
     private sealed record CampusSessionInput(Guid ExpectedVersion, DateTimeOffset StartTimeUtc, DateTimeOffset EndTimeUtc,
-        DateTimeOffset OpensAt, DateTimeOffset ClosesAt, string? Location);
+        DateTimeOffset OpensAt, DateTimeOffset ClosesAt, string? Location, AttendancePolicyRequest? AttendancePolicy = null);
     private sealed record AttendanceInput(int UserId);
     private sealed record CampusXpInput(Guid ExpectedVersion, Guid PolicyVersion, string? Tier, IReadOnlyList<PillarWeight>? PillarWeights);
     private sealed record DutyInput(int UserId, string? Role, string? Responsibility);

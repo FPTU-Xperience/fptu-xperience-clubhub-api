@@ -48,30 +48,48 @@ public sealed class ActivityContestProcessor(ActivityDbContext db, IHttpClientFa
 
 public sealed class ActivityContestWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<ActivityContestWorker> logger) : BackgroundService
 {
+    internal const int BatchSize = 100;
+
+    internal static async Task<ContestCursor[]> ReadBatch(
+        ActivityDbContext db, DateTimeOffset now, ContestCursor? after, CancellationToken ct)
+    {
+        var pending = db.Set<ActivityContest>().AsNoTracking().Where(contest => contest.Enabled && contest.AwardedAt == null)
+            .Join(db.Activities.Where(activity => activity.Status == ActivityStatuses.Completed && activity.EndTimeUtc <= now),
+                contest => contest.ActivityId, activity => activity.Id, (contest, activity) => new { contest.ActivityId, activity.EndTimeUtc });
+        if (after is not null)
+            pending = pending.Where(row => row.EndTimeUtc > after.EndTimeUtc ||
+                (row.EndTimeUtc == after.EndTimeUtc && row.ActivityId > after.ActivityId));
+        return await pending.OrderBy(row => row.EndTimeUtc).ThenBy(row => row.ActivityId).Take(BatchSize)
+            .Select(row => new ContestCursor(row.ActivityId, row.EndTimeUtc)).ToArrayAsync(ct);
+    }
+
+    internal sealed record ContestCursor(int ActivityId, DateTimeOffset EndTimeUtc);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
+        ContestCursor? after = null;
         do
         {
             try
             {
-                int[] ids;
+                ContestCursor[] batch;
                 await using (var scope = scopes.CreateAsyncScope())
                 {
                     var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
                     var now = clock.GetUtcNow();
-                    ids = await db.Set<ActivityContest>().AsNoTracking().Where(x => x.Enabled && x.AwardedAt == null)
-                        .Join(db.Activities.Where(x => x.Status == ActivityStatuses.Completed && x.EndTimeUtc <= now),
-                            x => x.ActivityId, x => x.Id, (contest, activity) => new { contest.ActivityId, activity.EndTimeUtc })
-                        .OrderBy(x => x.EndTimeUtc).ThenBy(x => x.ActivityId).Select(x => x.ActivityId).Take(100).ToArrayAsync(ct);
+                    batch = await ReadBatch(db, now, after, ct);
+                    if (batch.Length == 0 && after is not null) batch = await ReadBatch(db, now, null, ct);
                 }
-                foreach (var id in ids)
+                // Progress through the queue even when individual contests await verification or retry.
+                after = batch.Length == BatchSize ? batch[^1] : null;
+                foreach (var row in batch)
                     try
                     {
                         await using var scope = scopes.CreateAsyncScope();
-                        await scope.ServiceProvider.GetRequiredService<ActivityContestProcessor>().Process(id, clock.GetUtcNow(), ct);
+                        await scope.ServiceProvider.GetRequiredService<ActivityContestProcessor>().Process(row.ActivityId, clock.GetUtcNow(), ct);
                     }
-                    catch (Exception e) when (!ct.IsCancellationRequested) { logger.LogError(e, "Contest {ActivityId} will retry finalization or prize delivery.", id); }
+                    catch (Exception e) when (!ct.IsCancellationRequested) { logger.LogError(e, "Contest {ActivityId} will retry finalization or prize delivery.", row.ActivityId); }
             }
             catch (Exception e) when (!ct.IsCancellationRequested) { logger.LogError(e, "Contest worker will retry."); }
         } while (await timer.WaitForNextTickAsync(ct));
