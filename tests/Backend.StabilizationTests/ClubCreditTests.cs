@@ -31,6 +31,35 @@ namespace Backend.StabilizationTests;
 public sealed class ClubCreditTests
 {
     [Fact]
+    public async Task AvatarFrameSelectionIsVersionedAndRestrictedToOwnedFrames()
+    {
+        await using var fixture = await Fixture.Create();
+        using var member = fixture.Client(200);
+        using var other = fixture.Client(201);
+        const string path = "/api/users/me/cosmetics/avatar-frame";
+        var frame = Guid.NewGuid();
+        var initial = await member.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(JsonValueKind.Null, initial.GetProperty("frameId").ValueKind);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(member, path,
+            new { frameId = frame.ToString(), expectedVersion = Guid.Empty }, "unowned", HttpMethod.Put)).StatusCode);
+        await fixture.Db(async db =>
+        {
+            var reward = new ClubReward { ClubId = 1, Label = "Test frame reward", Kind = "FRAME" };
+            var receipt = new ClubRewardRedemption { RewardId = reward.Id, UserId = 200, ClubId = 1 };
+            db.AddRange(reward, receipt);
+            db.Add(new ClubCosmeticDefinition { Id = frame, ClubId = 1, Kind = "FRAME", Label = "Test frame" });
+            db.Add(new ClubCosmeticOwnership { UserId = 200, CosmeticId = frame, ReceiptId = receipt.Id });
+            await db.SaveChangesAsync();
+        });
+        var saved = await Send(member, path, new { frameId = frame.ToString(), expectedVersion = Guid.Empty }, "equip", HttpMethod.Put);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(frame.ToString(), (await member.GetFromJsonAsync<JsonElement>(path)).GetProperty("frameId").GetString());
+        Assert.Equal(JsonValueKind.Null, (await other.GetFromJsonAsync<JsonElement>(path)).GetProperty("frameId").ValueKind);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(member, path,
+            new { frameId = "none", expectedVersion = Guid.Empty }, "stale-unequip", HttpMethod.Put)).StatusCode);
+    }
+
+    [Fact]
     public async Task CreditUsesOnlyOwnVerifiedClubLedgerAndNeverSampleMoneyOrExternalPoints()
     {
         await using var f = await Fixture.Create(); using var member = f.Client(200);

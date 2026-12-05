@@ -19,7 +19,8 @@ public static class NotificationExtensions
             title,
             message,
             notification.IsRead,
-            notification.CreatedAtUtc);
+            notification.CreatedAtUtc,
+            notification.TargetPath);
     }
 
     public static IQueryable<Notification>? ScopeNotificationQuery(

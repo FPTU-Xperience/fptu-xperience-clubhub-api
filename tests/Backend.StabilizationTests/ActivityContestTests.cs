@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ActivityService.Data;
 using ActivityService.Models;
 using ActivityService.Services;
 using ClubReportHub.Shared.Experience;
@@ -11,6 +12,45 @@ namespace Backend.StabilizationTests;
 
 public sealed partial class ActivityActionContractTests
 {
+    [Fact]
+    public async Task ContestBatchAdvancesPastOneHundredUnawardedContests()
+    {
+        var options = new DbContextOptionsBuilder<ActivityDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new ActivityDbContext(options);
+            var rows = Enumerable.Range(1, ActivityContestWorker.BatchSize + 1).Select(index => new ClubActivity
+            {
+                ClubId = 1,
+                Title = $"Contest {index}",
+                StartTimeUtc = Instant.AddDays(-2),
+                EndTimeUtc = Instant.AddDays(-1),
+                Status = ActivityStatuses.Completed
+            }).ToArray();
+            db.Activities.AddRange(rows);
+            await db.SaveChangesAsync();
+            db.AddRange(rows.Select(row => new ActivityContest { ActivityId = row.Id, Enabled = true }));
+            await db.SaveChangesAsync();
+            var first = await ActivityContestWorker.ReadBatch(db, Instant, null, default);
+            Assert.Equal(100, first.Length);
+            var next = await ActivityContestWorker.ReadBatch(db, Instant, first[^1], default);
+            Assert.Equal(rows[^1].Id, Assert.Single(next).ActivityId);
+            Assert.Equal(101, await db.Set<ActivityContest>().CountAsync(contest => contest.AwardedAt == null));
+    }
+
+    [Fact]
+    public async Task ActivityApplicationDeepLinkOpensApprovedPlanOnlyInReviewerCampus()
+    {
+        await using var fixture = await Fixture.Create();
+        var (applicationId, activityId) = await fixture.Approved();
+        using var reviewer = fixture.Client(202);
+        using var otherCampus = fixture.Client(203);
+        var path = $"/api/activity-applications/by-activity/{activityId}";
+        var data = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(activityId, data.GetProperty("activity").GetProperty("id").GetInt32());
+        Assert.Equal(applicationId, data.GetProperty("applicationId").GetInt32());
+        Assert.Equal("APPROVED", data.GetProperty("application").GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherCampus.GetAsync(path)).StatusCode);
+    }
+
     [Fact]
     public void ContestCompetitionRanksPreserveAllTies()
     {

@@ -91,7 +91,7 @@ public static class ActivitySessionEndpoints
         });
     }
 
-    private static string? CreationBlock(ClubActivity activity)
+    internal static string? CreationBlock(ClubActivity activity)
     {
         if (activity.Status != ActivityStatuses.Scheduled) return "ACTIVITY_LOCKED";
         if (activity.PublicationStatus != "PUBLISHED" || activity.ScoringSnapshotJson is null) return "APPROVED_SCORING_SOURCE_REQUIRED";
@@ -273,8 +273,28 @@ public static class ActivitySessionEndpoints
             .SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == activityId, cancellationToken);
         if (session is null) return Results.NotFound();
         if (!await CanManageClubOrReviewAllAsync(session.Activity.ClubId, http.User, access, http, cancellationToken, true)) return Results.Forbid();
+        if (session.Activity.ClubId == 0)
+        {
+            var actorId = http.User.GetUserId();
+            InternalUserProfile? profile;
+            try
+            {
+                profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>()
+                    .GetAsync([actorId], cancellationToken)).GetValueOrDefault(actorId);
+            }
+            catch (HttpRequestException)
+            {
+                return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Campus authority is unavailable.");
+            }
+            if (profile is not { IsActive: true, IsLocked: false } || session.Activity.OrganizerCampusCode is null
+                || profile.CampusCode != session.Activity.OrganizerCampusCode) return Results.Forbid();
+            if (string.IsNullOrEmpty(session.ScoringSnapshotJson) || session.Mode == "ONSITE"
+                && (!session.Latitude.HasValue || !session.Longitude.HasValue || session.RadiusMeters is null or <= 0))
+                return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
+        }
         var now = Now(http);
-        if (session.Status != "SCHEDULED" || session.Activity.PublicationStatus is not ("PUBLISHED" or "CLOSED")
+        if (session.Status != "SCHEDULED" || session.Activity.Status != ActivityStatuses.Scheduled
+            || session.Activity.PublicationStatus is not ("PUBLISHED" or "CLOSED")
             || now < session.OpensAt || now >= session.ClosesAt)
             return ApiOperations.Error(409, "ATTENDANCE_CLOSED", "The session attendance window is closed.");
         if (!AttendanceChallenge.Configured(configuration)) return ApiOperations.Error(503, "ATTENDANCE_UNCONFIGURED", "Attendance signing key is unavailable.");
@@ -315,7 +335,7 @@ public static class ActivitySessionEndpoints
             || geo.RadiusMeters > configuration.GetValue("Attendance:MaxRadiusMeters", 5000d) ? "Provide a valid onsite geofence." : null;
     }
 
-    private static void ApplyPolicy(ActivitySession row, AttendancePolicyRequest policy)
+    internal static void ApplyPolicy(ActivitySession row, AttendancePolicyRequest policy)
     {
         row.Mode = policy.Mode; row.OpensAt = policy.OpensAt; row.ClosesAt = policy.ClosesAt;
         row.Latitude = policy.Geofence?.Latitude; row.Longitude = policy.Geofence?.Longitude;

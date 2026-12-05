@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Shared\ClubReportHub.Shared\ClubReportHub.Shared.csproj" />
+    <InternalsVisibleTo Include="Backend.StabilizationTests" />
   </ItemGroup>
 
   <ItemGroup>

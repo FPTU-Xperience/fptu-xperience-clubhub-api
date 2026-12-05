@@ -26,6 +26,10 @@
         "Order": -35, "ClusterId": "admin-service", "AuthorizationPolicy": "Default", "RateLimiterPolicy": "general-api",
         "Match": { "Path": "/api/users/me/cosmetics", "Methods": ["GET"] }
       },
+      "own-avatar-frame": {
+        "Order": -35, "ClusterId": "admin-service", "AuthorizationPolicy": "Default", "RateLimiterPolicy": "general-api",
+        "Match": { "Path": "/api/users/me/cosmetics/avatar-frame", "Methods": ["GET", "PUT"] }
+      },
       "academic-calendar": {
         "Order": -30,
         "ClusterId": "admin-service",

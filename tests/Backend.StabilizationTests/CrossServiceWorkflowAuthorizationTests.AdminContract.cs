@@ -161,6 +161,27 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.False((await db.Notifications.SingleAsync(x => x.Id == notificationId)).IsRead);
     }
 
+    [Fact]
+    public async Task NotificationInboxReadStatusIsPersonalForSharedRoleMessages()
+    {
+        await using var app = await CreateAdminContractAppAsync();
+        using var owner = CreateAdminContractClient(app, 100, AuthRoles.Treasurer);
+        using var other = CreateAdminContractClient(app, 101, AuthRoles.Treasurer);
+        const string path = "/api/notifications/inbox";
+        async Task<int> Unread(HttpClient client) =>
+            (await client.GetFromJsonAsync<JsonElement>(path)).GetProperty("unreadCount").GetInt32();
+
+        Assert.Equal(2, await Unread(owner));
+        Assert.Equal(1, await Unread(other));
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsync(path + "/1/read", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PutAsync(path + "/2/read", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PutAsync(path + "/2/read", null)).StatusCode);
+        Assert.Equal(1, await Unread(owner));
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PutAsync(path + "/read-all", null)).StatusCode);
+        Assert.Equal(0, await Unread(owner));
+        Assert.Equal(1, await Unread(other));
+    }
+
     [Theory]
     [InlineData("/api/clubs/applications/999999")]
     [InlineData("/api/finance/settlements/999999")]
