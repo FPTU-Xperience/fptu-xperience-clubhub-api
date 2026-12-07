@@ -1,65 +1,64 @@
-name: Production storage diagnostics
+name: Notification production diagnostics
 on:
   workflow_dispatch:
-    inputs:
-      clean_build_cache:
-        description: Prune unused build cache and losslessly compress old SQL backups and crash dumps
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.clean_build_cache && 'production-deployment' || 'production-storage-observation' }}
+  group: production-deployment
   cancel-in-progress: false
 jobs:
-  diagnose:
+  observe:
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: appleboy/ssh-action@v1.0.3
         env:
-          TARGET_ROOT: /${{ secrets.VPC_USERNAME }}/fptux/legacy/legacy-api
-          CLEAN_BUILD_CACHE: ${{ inputs.clean_build_cache }}
+          SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          envs: TARGET_ROOT,CLEAN_BUILD_CACHE
-          command_timeout: 10m
+          envs: SQL_PASSWORD
+          command_timeout: 5m
           script: |
             set -Eeuo pipefail
-            df -h /
-            df -i /
-            docker exec clubreporthub-sqlserver sh -c 'find /var/opt/mssql -name "*.gz.tmp" -type f -printf "%s %p\n"'
-            docker system df
-            docker ps -a --format '{{.Names}} {{.Status}}'
-            docker exec clubreporthub-sqlserver df -h /var/opt/mssql
-            docker exec clubreporthub-sqlserver sh -c 'du -sh /var/opt/mssql/* 2>/dev/null | sort -h | tail -15'
-            if [ -d "${TARGET_ROOT}/releases" ]; then du -sh "${TARGET_ROOT}"/releases/* 2>/dev/null | sort -h | tail -15; fi
-            du -xhd1 /var /root /tmp 2>/dev/null | sort -h | tail -20 || true
-            docker exec clubreporthub-sqlserver sh -c 'du -ah /var/opt/mssql/log 2>/dev/null | sort -h | tail -12'
-            docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}'
-            if [ "${CLEAN_BUILD_CACHE}" = 'true' ]; then
-              docker builder prune --all --force --filter until=1h
-              docker exec -i -u 0 clubreporthub-sqlserver bash -s <<'COMPRESS'
-            set -Eeuo pipefail
-            command -v gzip >/dev/null
-            command -v sha256sum >/dev/null
-            while IFS= read -r -d '' file; do
-              [ ! -e "${file}.gz" ] || continue
-              [ ! -e "${file}.gz.tmp" ] || { echo 'Existing compression temporary file; refusing overwrite'; exit 1; }
-              original_hash="$(sha256sum "${file}" | cut -d ' ' -f 1)"
-              gzip -1 -c -- "${file}" > "${file}.gz.tmp"
-              gzip -t "${file}.gz.tmp"
-              restored_hash="$(gzip -dc "${file}.gz.tmp" | sha256sum | cut -d ' ' -f 1)"
-              [ "${original_hash}" = "${restored_hash}" ]
-              mv -- "${file}.gz.tmp" "${file}.gz"
-              rm -- "${file}"
-              echo "Losslessly compressed and SHA256 verified: ${file}"
-            done < <(find /var/opt/mssql -maxdepth 1 -type f -name 'backup_ClubReportHub_*.bak' -mmin +1440 -print0; find /var/opt/mssql/log -type f -name 'core.sqlservr.*.gdmp' -mmin +1440 -print0)
-            COMPRESS
-              df -h /
-              docker system df
-            fi
+            docker inspect --format '{{.Name}} {{.Config.Image}} {{.State.Status}}' clubreporthub-notification clubreporthub-gateway
+            docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
+              -S localhost -U sa -P "$SQL_PASSWORD" -C -b -d ClubReportHub_Notification -W -s '|' -Q "
+              SET NOCOUNT ON;
+              SELECT compatibility_level, COL_LENGTH('dbo.Notifications','TargetPath') AS target_column_bytes,
+                IIF(OBJECT_ID('dbo.NotificationReadReceipts','U') IS NOT NULL, 1, 0) AS has_receipts
+              FROM sys.databases WHERE name = DB_NAME();
+              IF OBJECT_ID('dbo.__EFMigrationsHistory','U') IS NOT NULL
+                SELECT MigrationId FROM dbo.__EFMigrationsHistory ORDER BY MigrationId;"
+            for container in clubreporthub-notification clubreporthub-gateway; do
+              echo "Exception signatures for $container"
+              docker logs --since 2h --tail 12000 "$container" 2>&1 | python3 -c '
+            import collections, re, sys
+            signals = collections.Counter()
+            known = (
+                r"(?:Microsoft.Data.SqlClient.SqlException|System.InvalidOperationException|System.ArgumentNullException|System.NullReferenceException|Microsoft.AspNetCore.Routing.Matching.AmbiguousMatchException|System.UnauthorizedAccessException):",
+                r"Error Number:\d+",
+                r"Invalid (?:column|object) name \x27[A-Za-z0-9_.]{1,65}\x27",
+                r"Incorrect syntax near \x27(?:\$|WITH)\x27",
+                r"already an object named \x27[A-Za-z0-9_.]{1,65}\x27",
+                r"The LINQ expression",
+                r"could not be translated",
+                r"The configured execution strategy",
+                r"Database or object already exists and is reachable",
+                r"NotificationInboxEndpoints\.[A-Za-z]+",
+                r"NotificationEndpoints\.[A-Za-z]+",
+                r"NotificationExtensions\.[A-Za-z]+",
+                r"ClubAccessClient\.[A-Za-z]+",
+                r"RemoteUserSecurityStampValidator\.[A-Za-z]+",
+            )
+            for line in sys.stdin:
+                for pattern in known:
+                    for match in re.findall(pattern, line, re.IGNORECASE):
+                        signals[match] += 1
+            for message, count in signals.most_common():
+                print(count, message)
+            ' || true
+            done
