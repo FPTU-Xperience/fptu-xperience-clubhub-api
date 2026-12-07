@@ -18,15 +18,19 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NotificationService.Data;
 using NotificationService.Endpoints;
 using NotificationService.Models;
+using NSubstitute;
 using ReportService.Data;
 using ReportService.Endpoints;
 using ReportService.Models;
+using StackExchange.Redis;
 
 namespace Backend.StabilizationTests;
 
@@ -36,6 +40,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
     [InlineData("/api/clubs/applications/1")]
     [InlineData("/api/finance/settlements/1")]
     [InlineData("/api/notifications/1")]
+    [InlineData("/api/notifications/inbox")]
+    [InlineData("/api/notifications/inbox/stream")]
     [InlineData("/api/reporting-deadlines")]
     [InlineData("/api/reports/1/file")]
     [InlineData("/api/reports/1/file/preview")]
@@ -180,6 +186,110 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.Equal(HttpStatusCode.NoContent, (await owner.PutAsync(path + "/read-all", null)).StatusCode);
         Assert.Equal(0, await Unread(owner));
         Assert.Equal(1, await Unread(other));
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NotificationInboxMigrationWorksWithFreshAndLegacyReadReceipts(bool legacy)
+    {
+        Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ADMIN_SERVICE_TEST_CONNECTION_STRING")),
+            "Notification migration test requires an explicit SQL Server test connection.");
+        await using var database = await ManagerSqlDatabase.CreateAsync();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Issuer"] = "ClubReportHub",
+            ["Jwt:Audience"] = "ClubReportHub.Client",
+            ["Jwt:SigningKey"] = SigningKey
+        });
+        builder.Services.AddDbContext<NotificationDbContext>(options =>
+            options.UseSqlServer(database.ConnectionString, sql => sql.EnableRetryOnFailure()));
+        builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
+        builder.Services.AddSingleton(CreateClubAccessClient([]));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapNotificationEndpoints();
+
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();
+            await db.GetService<IMigrator>().MigrateAsync("20260921140159_InitialNotificationBaseline");
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO [dbo].[Notifications] ([RecipientUserId], [EventType], [Title], [Message], [IsRead], [CreatedAtUtc])
+                VALUES (100, 'test.first', N'First', N'First', 0, SYSUTCDATETIME()),
+                       (100, 'test.second', N'Second', N'Second', 0, SYSUTCDATETIME());
+                """);
+            if (legacy)
+                await db.Database.ExecuteSqlRawAsync("""
+                    CREATE TABLE [dbo].[NotificationReadReceipts] (
+                        [NotificationId] int NOT NULL,
+                        [UserId] int NOT NULL,
+                        [ReadAtUtc] datetimeoffset NOT NULL,
+                        CONSTRAINT [PK_NotificationReadReceipts] PRIMARY KEY ([NotificationId], [UserId]),
+                        CONSTRAINT [FK_NotificationReadReceipts_Notifications_NotificationId]
+                            FOREIGN KEY ([NotificationId]) REFERENCES [dbo].[Notifications] ([Id]) ON DELETE CASCADE
+                    );
+                    CREATE INDEX [IX_NotificationReadReceipts_UserId_NotificationId]
+                        ON [dbo].[NotificationReadReceipts] ([UserId], [NotificationId]);
+                    INSERT INTO [dbo].[NotificationReadReceipts] ([NotificationId], [UserId], [ReadAtUtc])
+                    VALUES (1, 100, '2026-10-26T10:00:00Z');
+                    INSERT INTO [dbo].[__EFMigrationsHistory] ([MigrationId], [ProductVersion])
+                    VALUES ('20261026090221_AddPersonalNotificationReadReceipts', '8.0.18');
+                    """);
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            var second = await db.Notifications.SingleAsync(row => row.Id == 2);
+            second.TargetPath = "/reports/42";
+            await db.SaveChangesAsync();
+        }
+
+        await app.StartAsync();
+        using var client = CreateAdminContractClient(app, 100, AuthRoles.ClubMember);
+        const string path = "/api/notifications/inbox";
+        var inbox = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(legacy ? 1 : 2, inbox.GetProperty("unreadCount").GetInt32());
+        Assert.Contains(inbox.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("targetPath").GetString() == "/reports/42");
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsync(path + "/2/read", null)).StatusCode);
+        inbox = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(legacy ? 0 : 1, inbox.GetProperty("unreadCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task NotificationStreamSubscribesToTheAuthenticatedInbox()
+    {
+        var callbacks = new Dictionary<string, Action<RedisChannel, RedisValue>>();
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        var subscriber = Substitute.For<ISubscriber>();
+        redis.GetSubscriber().Returns(subscriber);
+        subscriber.SubscribeAsync(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>())
+            .Returns(call =>
+            {
+                callbacks.Add(call.ArgAt<RedisChannel>(0).ToString(), call.ArgAt<Action<RedisChannel, RedisValue>>(1));
+                return Task.CompletedTask;
+            });
+
+        await using var app = await CreateAdminContractAppAsync(redis);
+        using var client = CreateAdminContractClient(app, 100, AuthRoles.Treasurer);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var response = await client.GetAsync("/api/notifications/inbox/stream?recipientUserId=101",
+            HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(new[] { "notifications:inbox:role:TREASURER", "notifications:inbox:user:100" }, callbacks.Keys.Order().ToArray());
+        using var body = new StreamReader(await response.Content.ReadAsStreamAsync(deadline.Token));
+        Assert.Equal("event: inbox", await body.ReadLineAsync(deadline.Token));
+        Assert.Equal("data: {}", await body.ReadLineAsync(deadline.Token));
+        Assert.Equal(string.Empty, await body.ReadLineAsync(deadline.Token));
+
+        const string channel = "notifications:inbox:user:100";
+        callbacks[channel](RedisChannel.Literal(channel), "1");
+        Assert.Equal("event: inbox", await body.ReadLineAsync(deadline.Token));
+        Assert.Equal("data: {}", await body.ReadLineAsync(deadline.Token));
     }
 
     [Theory]
@@ -351,7 +461,10 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         return client;
     }
 
-    private static async Task<WebApplication> CreateAdminContractAppAsync(params ClubAccessSnapshot[] access)
+    private static Task<WebApplication> CreateAdminContractAppAsync(params ClubAccessSnapshot[] access) =>
+        CreateAdminContractAppAsync(null, access);
+
+    private static async Task<WebApplication> CreateAdminContractAppAsync(IConnectionMultiplexer? redis, params ClubAccessSnapshot[] access)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.WebHost.UseTestServer();
@@ -369,6 +482,7 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         builder.Services.AddDbContext<ReportDbContext>(options => options.UseInMemoryDatabase(dbName + "-report"));
         builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
         builder.Services.AddSingleton(CreateClubAccessClient(access));
+        if (redis is not null) builder.Services.AddSingleton(redis);
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();

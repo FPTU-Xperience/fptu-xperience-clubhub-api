@@ -231,6 +231,7 @@ services:
       DOTNET_gcServer: "0"
       DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_HTTP2UNENCRYPTEDSUPPORT: "1"
       Uploads__PreviewStoragePath: "/app/report-previews"
+      Security__InternalWorkflowToken: "${INTERNAL_WORKFLOW_TOKEN:?INTERNAL_WORKFLOW_TOKEN is required}"
       ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=ClubReportHub_Report;User Id=sa;Password=${SQL_PASSWORD:?SQL_PASSWORD is required};TrustServerCertificate=True;"
       Jwt__Issuer: "ClubReportHub"
       Jwt__Audience: "ClubReportHub.Client"
