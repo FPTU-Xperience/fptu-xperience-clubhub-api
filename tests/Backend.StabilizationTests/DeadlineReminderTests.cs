@@ -72,7 +72,7 @@ public sealed class DeadlineReminderTests
 
         using var http = new HttpClient(new ClubAuthorityHandler()) { BaseAddress = new Uri("http://club.test/") };
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            { ["Security:InternalWorkflowToken"] = "test-workflow" }).Build();
+        { ["Security:InternalWorkflowToken"] = "test-workflow" }).Build();
         var job = new UpcomingReportReminders(db, new ClubExperienceAuthorityClient(http, config), clock,
             NullLogger<UpcomingReportReminders>.Instance);
         await job.QueueAsync(default);
