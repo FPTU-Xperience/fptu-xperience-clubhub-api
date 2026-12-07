@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Text.Json;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Events;
 using ClubReportHub.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NotificationService.Data;
+using NotificationService.Endpoints;
 using NotificationService.Models;
 using StackExchange.Redis;
 
@@ -18,6 +20,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IDatabase _db;
+    private readonly IConnectionMultiplexer _redis;
     private readonly RedisStreamOptions _options;
     private readonly string _consumerName;
     private readonly ILogger<RedisStreamNotificationConsumer> _logger;
@@ -30,6 +33,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
+        _redis = connectionMultiplexer;
         _db = connectionMultiplexer.GetDatabase();
         _consumerName = $"{_options.ConsumerNamePrefix}-{Environment.MachineName}-{Environment.ProcessId}";
         _logger = logger;
@@ -334,6 +338,11 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 });
 
                 await db.SaveChangesAsync(cancellationToken);
+                await NotificationUpdates.PublishAsync(_redis.GetSubscriber(), notifications
+                    .Where(notification => notification.RecipientUserId.HasValue || notification.RecipientRole is not null)
+                    .Select(notification => notification.RecipientUserId is int id
+                        ? NotificationUpdates.UserChannel(id)
+                        : NotificationUpdates.RoleChannel(notification.RecipientRole!)), _logger);
                 await AcknowledgeMessageAsync(redisEntryId);
 
                 msgStopwatch.Stop();
@@ -436,6 +445,21 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
 
     internal static IReadOnlyList<Notification> CreateNotifications(string routingKey, JsonElement root)
     {
+        if (routingKey == InboxDeadlineReminderEvent.RoutingKey)
+        {
+            var kind = GetString(root, "kind");
+            var title = GetString(root, "title");
+            var message = GetString(root, "message");
+            if (kind == InboxDeadlineReminderEvent.ReportingPeriodDue &&
+                GetString(root, "recipientRole") == AuthRoles.StudentAffairsAdmin)
+                return [new Notification { RecipientRole = AuthRoles.StudentAffairsAdmin, EventType = kind, Title = title, Message = message }];
+            if (kind is not (InboxDeadlineReminderEvent.ActivityStarting or InboxDeadlineReminderEvent.ReportDue)) return [];
+
+            return GetIntArray(root, "recipientUserIds").Where(id => id > 0).Distinct().Select(id => new Notification
+            {
+                RecipientUserId = id, EventType = kind, Title = title, Message = message
+            }).ToArray();
+        }
         if (routingKey == ClubReportHub.Shared.Events.ExperienceRoutingKeys.Notification)
             return GetIntArray(root, "recipientUserIds").Distinct().Where(x => x > 0).Select(userId => new Notification
             {
@@ -626,6 +650,15 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
 
     internal static string? NotificationTargetPath(string routingKey, JsonElement root)
     {
+        if (routingKey == InboxDeadlineReminderEvent.RoutingKey && GetInt(root, "subjectId") is > 0 and var subjectId)
+            return GetString(root, "kind") switch
+            {
+                InboxDeadlineReminderEvent.ActivityStarting => root.TryGetProperty("campusActivity", out var campus)
+                    && campus.ValueKind == JsonValueKind.True ? $"/activities/{subjectId}" : $"/activity/{subjectId}",
+                InboxDeadlineReminderEvent.ReportDue => $"/reports/{subjectId}",
+                InboxDeadlineReminderEvent.ReportingPeriodDue => "/ctsv/clubs?view=reports",
+                _ => null
+            };
         if (routingKey == EventRoutingKeys.ActivityCreated && GetInt(root, "activityId") is > 0 and var activityId)
             return $"/activity/{activityId}";
         if (routingKey == EventRoutingKeys.ClubCreated && GetInt(root, "clubId") is > 0 and var clubId)
@@ -634,6 +667,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 EventRoutingKeys.ReportApproved or EventRoutingKeys.ReportRejected &&
             GetInt(root, "reportId") is > 0 and var reportId)
             return $"/reports/{reportId}";
+        if (routingKey == EventRoutingKeys.ReportDeadlineReminder) return "/ctsv/clubs?view=reports";
         if (routingKey != ClubReportHub.Shared.Events.ExperienceRoutingKeys.Notification) return null;
 
         var path = GetString(root, "targetPath");

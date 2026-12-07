@@ -91,6 +91,13 @@ builder.Services.AddHangfireServer(options =>
     options.WorkerCount = reportWorkerCount;
 });
 builder.Services.AddScoped<ReportDeadlineJobs>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpClient<ClubReportHub.Shared.Experience.ClubExperienceAuthorityClient>(client =>
+{
+    var url = builder.Configuration["Services:ClubService:BaseUrl"] ?? "http://localhost:5102";
+    client.BaseAddress = new Uri(url.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
 
 // Other services
 builder.Services.AddEndpointsApiExplorer();
@@ -173,6 +180,10 @@ RecurringJob.AddOrUpdate<ReportDeadlineJobs>(
     "monthly-missing-report-check",
     job => job.PublishMissingReportCheckAsync(CancellationToken.None),
     "30 8 1 * *");
+RecurringJob.AddOrUpdate<UpcomingReportReminders>(
+    "upcoming-report-deadlines",
+    job => job.QueueAsync(CancellationToken.None),
+    Cron.Minutely());
 
 app.Run();
 

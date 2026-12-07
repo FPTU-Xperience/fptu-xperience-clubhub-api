@@ -57,6 +57,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<ActivityLifecycleSynchronizer>();
         services.AddHostedService<ActivityLifecycleWorker>();
+        services.AddHostedService<ActivityStartReminders>();
         services.AddScoped<ActivityContestProcessor>();
         services.AddHostedService<ActivityContestWorker>();
         services.AddHttpClient("ContestRewards", client =>
