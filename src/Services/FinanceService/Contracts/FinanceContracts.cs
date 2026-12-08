@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace FinanceService.Contracts;
 
@@ -43,6 +44,7 @@ public sealed record FinanceTransactionResponse(
     int? ReferenceId,
     DateTimeOffset TransactionDateUtc);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CreateBudgetProposalRequest(
     int ClubId,
     [StringLength(200)] string ClubName,

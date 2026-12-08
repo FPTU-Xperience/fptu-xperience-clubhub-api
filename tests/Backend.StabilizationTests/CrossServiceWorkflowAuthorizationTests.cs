@@ -54,20 +54,23 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
             BaseAddress = new Uri(baseUrl)
         };
 
-    private static string CreateToken(int userId, string role)
+    private static string CreateToken(int userId, string role, string? campus = null)
     {
         var credentials = new SigningCredentials(
             new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)),
             SecurityAlgorithms.HmacSha256);
+        var claims = new List<Claim>
+        {
+            new(JwtRegisteredClaimNames.Sub, userId.ToString()),
+            new(ClaimTypes.Role, role),
+            new("club_id", "1")
+        };
+        if (campus is not null)
+            claims.Add(new Claim("campus", campus));
         var token = new JwtSecurityToken(
             issuer: "ClubReportHub",
             audience: "ClubReportHub.Client",
-            claims:
-            [
-                new Claim(JwtRegisteredClaimNames.Sub, userId.ToString()),
-                new Claim(ClaimTypes.Role, role),
-                new Claim("club_id", "1")
-            ],
+            claims: claims,
             notBefore: DateTime.UtcNow.AddMinutes(-1),
             expires: DateTime.UtcNow.AddMinutes(10),
             signingCredentials: credentials);

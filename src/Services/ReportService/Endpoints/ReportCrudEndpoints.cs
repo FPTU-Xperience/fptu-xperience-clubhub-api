@@ -88,6 +88,12 @@ public static class ReportCrudEndpoints
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(request.Period) || request.Details is null
+            || request.Details.Any(detail => detail is null || string.IsNullOrWhiteSpace(detail.ActivityName)))
+        {
+            return Results.BadRequest(new { message = "Chọn kỳ báo cáo và nhập tiêu đề cho từng mục chi tiết." });
+        }
+
         var tag = ReportExtensions.NormalizeReportTag(request.Tag, request.ReportType);
         var reportType = ReportExtensions.NormalizeReportType(request.ReportType, tag);
         var isFutureEvent = ReportExtensions.IsFutureEventReport(reportType);
@@ -201,6 +207,12 @@ public static class ReportCrudEndpoints
         if (report.Status is not (ReportStatuses.Draft or ReportStatuses.Rejected))
         {
             return Results.BadRequest(new { message = "Only draft or rejected reports can be edited." });
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Period) || request.Details is null
+            || request.Details.Any(detail => detail is null || string.IsNullOrWhiteSpace(detail.ActivityName)))
+        {
+            return Results.BadRequest(new { message = "Chọn kỳ báo cáo và nhập tiêu đề cho từng mục chi tiết." });
         }
 
         var period = request.Period.Trim();

@@ -206,8 +206,17 @@ public static class MemberManagementEndpoints
         if (!await db.CanManageMembershipsAsync(clubId, user, cancellationToken, httpContext))
             return Results.Forbid();
 
-        if (!await db.Clubs.AnyAsync(x => x.Id == clubId, cancellationToken))
+        var club = await db.Clubs.AsNoTracking().Where(x => x.Id == clubId)
+            .Select(x => new { x.CampusCode }).FirstOrDefaultAsync(cancellationToken);
+        if (club is null)
             return Results.NotFound(new { message = "Club not found." });
+
+        if (user.IsInRole(AuthRoles.StudentAffairsAdmin) && !user.IsInRole(AuthRoles.Admin))
+        {
+            var campus = CampusCodes.Normalize(user.FindFirstValue("campus"), "");
+            if (!CampusCodes.FiveCampuses.Contains(campus) || club.CampusCode != campus)
+                return Results.Forbid();
+        }
 
         var actualPage = Math.Max(1, page ?? 1);
         var actualPageSize = Math.Clamp(pageSize ?? 10, 1, 100);

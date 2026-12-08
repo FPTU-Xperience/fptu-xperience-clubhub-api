@@ -11,6 +11,44 @@ namespace Backend.StabilizationTests;
 public sealed partial class JwtAuthorizationFreshnessTests
 {
     [Fact]
+    public async Task UserDirectory_ScopesStudentAffairsListDetailsAndStatisticsToActorCampus()
+    {
+        await using var fixture = await AuthTestFixture.CreateAsync();
+        var role = await fixture.Db.Roles.SingleAsync();
+        role.Name = AuthRoles.StudentAffairsAdmin;
+        var staff = await fixture.Db.Users.SingleAsync();
+        staff.CampusCode = CampusCodes.Hanoi;
+        var outsideCampus = new User
+        {
+            Username = "other-campus",
+            FullName = "Other campus",
+            Email = "other-campus@fpt.edu.vn",
+            CampusCode = CampusCodes.Danang,
+            IsActive = true
+        };
+        fixture.Db.Users.Add(outsideCampus);
+        await fixture.Db.SaveChangesAsync();
+
+        var token = fixture.TokenFactory.CreateToken(staff.Id, staff.Username, staff.FullName,
+            [AuthRoles.StudentAffairsAdmin], staff.SecurityVersion, staff.CampusCode);
+        using var client = fixture.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
+
+        var directory = await client.GetFromJsonAsync<System.Text.Json.JsonElement>("/api/users");
+        Assert.Equal(1, directory.GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/users?campus=GLOBAL")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/users/{staff.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/users/{outsideCampus.Id}")).StatusCode);
+
+        foreach (var path in new[] { "/api/users/stats", "/api/users/stats/by-role", "/api/roles/stats" })
+        {
+            var stats = await client.GetFromJsonAsync<System.Text.Json.JsonElement>(path);
+            Assert.Equal(1, stats.GetProperty("totalUsers").GetInt32());
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "?campus=DAN")).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task UserManagement_DeleteSoftDisablesAndRevokesOldAccessToken()
     {
         await using var fixture = await AuthTestFixture.CreateAsync();

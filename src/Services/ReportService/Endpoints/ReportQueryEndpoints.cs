@@ -32,12 +32,19 @@ public static class ReportQueryEndpoints
         ClaimsPrincipal user,
         HttpContext httpContext,
         ClubAccessClient clubAccess,
+        ClubDirectoryClient clubDirectory,
         CancellationToken cancellationToken)
     {
         page = Math.Max(page, 1);
         pageSize = pageSize is <= 0 or > 100 ? 20 : pageSize;
 
         var baseQuery = db.Reports.AsNoTracking();
+        if (ClubDirectoryClient.RequiresCampusScope(user))
+        {
+            var clubIds = await clubDirectory.GetCampusClubIdsAsync(httpContext);
+            if (clubIds is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            baseQuery = baseQuery.Where(report => clubIds.Contains(report.ClubId));
+        }
         if (string.IsNullOrWhiteSpace(status))
         {
             baseQuery = baseQuery.Where(x => x.Status != ReportStatuses.Archived);
@@ -48,17 +55,7 @@ public static class ReportQueryEndpoints
         if (!reviewer)
         {
             var access = await clubAccess.GetMyAccessAsync(httpContext.GetBearerToken(), cancellationToken);
-            var managedClubIds = access.Where(x => x.CanManage).Select(x => x.ClubId).ToHashSet();
-            financeVisibleClubIds = access.Where(x => x.CanManage || x.CanManageFinance || x.HasCapability("club.finance.read")).Select(x => x.ClubId).ToHashSet();
-            var visibleClubIds = access.Where(x => x.CanView).Select(x => x.ClubId).ToHashSet();
-            var userId = user.GetUserId();
-            baseQuery = baseQuery.Where(x =>
-                managedClubIds.Contains(x.ClubId)
-                || x.CreatedByUserId == userId
-                || (financeVisibleClubIds.Contains(x.ClubId)
-                    && x.ReportType == "FUTURE_EVENT"
-                    && x.Status != ReportStatuses.Draft)
-                || (visibleClubIds.Contains(x.ClubId) && x.Status == ReportStatuses.Approved));
+            baseQuery = FilterVisibleReports(baseQuery, access, user.GetUserId(), out financeVisibleClubIds);
         }
 
         if (clubId.HasValue)
@@ -73,7 +70,8 @@ public static class ReportQueryEndpoints
 
         if (!string.IsNullOrWhiteSpace(period))
         {
-            baseQuery = baseQuery.Where(x => x.Period == period);
+            var periods = ReportPeriodAliases(period);
+            baseQuery = baseQuery.Where(x => periods.Contains(x.Period));
         }
 
         if (!string.IsNullOrWhiteSpace(tag))
@@ -93,6 +91,7 @@ public static class ReportQueryEndpoints
             .AsSplitQuery()
             .ToListAsync(cancellationToken);
 
+        var authorId = user.GetUserId();
         return Results.Ok(new
         {
             total,
@@ -100,8 +99,56 @@ public static class ReportQueryEndpoints
             pageSize,
             items = rows.Select(report => ReportMappers.ToResponse(
                 report,
-                !ReportExtensions.IsFutureEventReportModel(report) || reviewer || financeVisibleClubIds.Contains(report.ClubId)))
+                reviewer || report.CreatedByUserId == authorId || financeVisibleClubIds.Contains(report.ClubId)))
         });
+    }
+
+    private static IQueryable<Report> FilterVisibleReports(
+        IQueryable<Report> query,
+        IEnumerable<ClubAccessSnapshot> access,
+        int? userId,
+        out HashSet<int> financeVisibleClubIds)
+    {
+        var managedClubIds = new HashSet<int>();
+        var financeClubIds = new HashSet<int>();
+        var visibleClubIds = new HashSet<int>();
+        foreach (var club in access)
+        {
+            if (club.CanManage) managedClubIds.Add(club.ClubId);
+            if (club.CanManage || club.CanManageFinance || club.HasCapability("club.finance.read")) financeClubIds.Add(club.ClubId);
+            if (club.CanView) visibleClubIds.Add(club.ClubId);
+        }
+        financeVisibleClubIds = financeClubIds;
+        var financialTypes = ReportExtensions.FinancialReportTypes;
+        return query.Where(report =>
+            managedClubIds.Contains(report.ClubId)
+            || report.CreatedByUserId == userId
+            || (financeClubIds.Contains(report.ClubId)
+                && (financialTypes.Contains(report.ReportType.Trim().ToUpper().Replace(" ", "_"))
+                    || financialTypes.Contains(report.Tag.Trim().ToUpper().Replace(" ", "_"))
+                    || (report.ReportType == "FUTURE_EVENT" && report.Status != ReportStatuses.Draft)))
+            || (visibleClubIds.Contains(report.ClubId) && report.Status == ReportStatuses.Approved
+                && !financialTypes.Contains(report.ReportType.Trim().ToUpper().Replace(" ", "_"))
+                && !financialTypes.Contains(report.Tag.Trim().ToUpper().Replace(" ", "_"))));
+    }
+
+    private static string[] ReportPeriodAliases(string period)
+    {
+        var value = period.Trim().ToUpperInvariant();
+        foreach (var (longName, shortName) in new[] { ("SPRING", "SP"), ("SUMMER", "SU"), ("FALL", "FA") })
+        {
+            var prefix = value.StartsWith(longName, StringComparison.Ordinal) ? longName : shortName;
+            if (!value.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var year = value[prefix.Length..];
+            if ((year.Length is 2 or 4) && year.All(char.IsAsciiDigit))
+            {
+                if (year.Length == 2) year = $"20{year}";
+                return year.StartsWith("20", StringComparison.Ordinal)
+                    ? [$"{longName}{year}", $"{shortName}{year}", $"{shortName}{year[2..]}"]
+                    : [$"{longName}{year}", $"{shortName}{year}"];
+            }
+        }
+        return [period.Trim()];
     }
 
     private static async Task<IResult> GetReportSummary(
@@ -109,20 +156,21 @@ public static class ReportQueryEndpoints
         ClaimsPrincipal user,
         HttpContext httpContext,
         ClubAccessClient clubAccess,
+        ClubDirectoryClient clubDirectory,
         CancellationToken cancellationToken)
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var query = db.Reports.AsNoTracking().Where(x => x.Status != ReportStatuses.Archived);
+        if (ClubDirectoryClient.RequiresCampusScope(user))
+        {
+            var clubIds = await clubDirectory.GetCampusClubIdsAsync(httpContext);
+            if (clubIds is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            query = query.Where(report => clubIds.Contains(report.ClubId));
+        }
         if (!ReportExtensions.IsReportReviewer(user))
         {
             var access = await clubAccess.GetMyAccessAsync(httpContext.GetBearerToken(), cancellationToken);
-            var managedClubIds = access.Where(x => x.CanManage).Select(x => x.ClubId).ToHashSet();
-            var visibleClubIds = access.Where(x => x.CanView).Select(x => x.ClubId).ToHashSet();
-            var userId = user.GetUserId();
-            query = query.Where(x =>
-                managedClubIds.Contains(x.ClubId)
-                || x.CreatedByUserId == userId
-                || (visibleClubIds.Contains(x.ClubId) && x.Status == ReportStatuses.Approved));
+            query = FilterVisibleReports(query, access, user.GetUserId(), out _);
         }
 
         var summary = await query
@@ -143,12 +191,21 @@ public static class ReportQueryEndpoints
     private static async Task<IResult> GetReportAggregate(
         string? period,
         ReportDbContext db,
+        HttpContext httpContext,
+        ClubDirectoryClient clubDirectory,
         CancellationToken cancellationToken)
     {
         var query = db.Reports.AsNoTracking().Where(x => x.Status == ReportStatuses.Approved);
+        if (ClubDirectoryClient.RequiresCampusScope(httpContext.User))
+        {
+            var clubIds = await clubDirectory.GetCampusClubIdsAsync(httpContext);
+            if (clubIds is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            query = query.Where(report => clubIds.Contains(report.ClubId));
+        }
         if (!string.IsNullOrWhiteSpace(period))
         {
-            query = query.Where(x => x.Period == period);
+            var periods = ReportPeriodAliases(period);
+            query = query.Where(x => periods.Contains(x.Period));
         }
 
         var reportStats = await query

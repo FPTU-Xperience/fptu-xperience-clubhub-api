@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using AuthService.Contracts;
 using AuthService.Data;
 using AuthService.Services;
@@ -25,32 +26,23 @@ public static class RoleEndpoints
     public static async Task<IResult> HandleGetRoleStats(
         string? campus,
         AuthDbContext db,
+        ClaimsPrincipal actor,
         CancellationToken cancellationToken)
     {
-        var usersQuery = db.Users.AsNoTracking().AsQueryable();
+        if (!UserEndpoints.TryResolveDirectoryCampus(actor, campus, out var scopedCampus))
+            return Results.Forbid();
 
-        if (!string.IsNullOrWhiteSpace(campus))
-        {
-            var normalizedCampus = CampusCodes.Normalize(campus);
-            if (normalizedCampus != CampusCodes.Global)
-            {
-                usersQuery = usersQuery.Where(u => u.CampusCode == normalizedCampus);
-            }
-        }
+        var usersQuery = db.Users.AsNoTracking().AsQueryable();
+        if (scopedCampus is not null)
+            usersQuery = usersQuery.Where(u => u.CampusCode == scopedCampus);
 
         var totalUsers = await usersQuery.CountAsync(cancellationToken);
         var activeUsers = await usersQuery.CountAsync(u => u.IsActive && !u.IsLocked, cancellationToken);
         var lockedUsers = await usersQuery.CountAsync(u => u.IsLocked, cancellationToken);
 
         var userRolesQuery = db.UserRoles.AsNoTracking().AsQueryable();
-        if (!string.IsNullOrWhiteSpace(campus))
-        {
-            var normalizedCampus = CampusCodes.Normalize(campus);
-            if (normalizedCampus != CampusCodes.Global)
-            {
-                userRolesQuery = userRolesQuery.Where(ur => ur.User.CampusCode == normalizedCampus);
-            }
-        }
+        if (scopedCampus is not null)
+            userRolesQuery = userRolesQuery.Where(ur => ur.User.CampusCode == scopedCampus);
 
         var counts = await userRolesQuery
             .GroupBy(ur => ur.Role.Name)

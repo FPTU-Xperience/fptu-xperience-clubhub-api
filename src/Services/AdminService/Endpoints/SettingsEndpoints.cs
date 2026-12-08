@@ -20,7 +20,7 @@ public static class SettingsEndpoints
         // Settings API
         api.MapGet("/settings", GetSettingsAsync)
             .WithName("GetPlatformSettings")
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .Produces<PlatformSettingsResponse>();
 
         api.MapPut("/settings", UpdateSettingsAsync)
@@ -31,7 +31,7 @@ public static class SettingsEndpoints
         // System Health Stats API
         api.MapGet("/health/stats", GetHealthStatsAsync)
             .WithName("GetSystemHealthStats")
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .Produces<SystemHealthStatsResponse>();
 
         // Public/Gateway health check alias
@@ -43,7 +43,7 @@ public static class SettingsEndpoints
         var direct = endpoints.MapGroup("/api").WithTags("Platform Settings Direct");
 
         direct.MapGet("/settings", GetSettingsAsync)
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .ExcludeFromDescription();
 
         direct.MapPut("/settings", UpdateSettingsAsync)
@@ -51,7 +51,7 @@ public static class SettingsEndpoints
             .ExcludeFromDescription();
 
         direct.MapGet("/admin/settings", GetSettingsAsync)
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .ExcludeFromDescription();
 
         direct.MapPut("/admin/settings", UpdateSettingsAsync)
@@ -59,11 +59,11 @@ public static class SettingsEndpoints
             .ExcludeFromDescription();
 
         direct.MapGet("/health/stats", GetHealthStatsAsync)
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .ExcludeFromDescription();
 
         direct.MapGet("/admin/health/stats", GetHealthStatsAsync)
-            .RequireAuthorization(AdminPolicies.BackofficeUser)
+            .RequireAuthorization(AdminPolicies.AdminOnly)
             .ExcludeFromDescription();
 
         return endpoints;
@@ -245,11 +245,22 @@ public static class SettingsEndpoints
             {
                 errors.Add(new ErrorDetail("googleDomain", "Google domain cannot exceed 253 characters."));
             }
+            else if (Uri.CheckHostName(request.GoogleDomain.Trim()) != UriHostNameType.Dns
+                || !request.GoogleDomain.Trim().Contains('.'))
+            {
+                errors.Add(new ErrorDetail("googleDomain", "Nhập tên miền hợp lệ, ví dụ fpt.edu.vn."));
+            }
         }
 
         if (request.TimetableUrl != null && request.TimetableUrl.Length > 2000)
         {
             errors.Add(new ErrorDetail("timetableUrl", "Timetable URL cannot exceed 2000 characters."));
+        }
+        else if (!string.IsNullOrWhiteSpace(request.TimetableUrl)
+            && (!Uri.TryCreate(request.TimetableUrl.Trim(), UriKind.Absolute, out var url)
+                || url.Scheme != Uri.UriSchemeHttps || string.IsNullOrEmpty(url.Host) || !string.IsNullOrEmpty(url.UserInfo)))
+        {
+            errors.Add(new ErrorDetail("timetableUrl", "Nhập địa chỉ thời khóa biểu HTTPS hợp lệ."));
         }
 
         if (request.Digest != null)

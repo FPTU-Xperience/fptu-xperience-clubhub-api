@@ -46,6 +46,10 @@ namespace NotificationService.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
 
+                    b.Property<string>("RecipientCampus")
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
                     b.Property<string>("RecipientRole")
                         .HasMaxLength(60)
                         .HasColumnType("nvarchar(60)");

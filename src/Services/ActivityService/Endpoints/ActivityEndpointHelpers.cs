@@ -72,6 +72,7 @@ internal static class ActivityEndpointHelpers
             FundingReservationId = activity.FundingReservationId,
             RawBudget = activity.RawBudget,
             IsInternal = activity.IsInternal,
+            UsesCampusOperations = activity.OrganizerCampusCode is not null,
             PublicationStatus = activity.PublicationStatus,
             DiscoveryVisibility = activity.DiscoveryVisibility,
             SemesterId = activity.SemesterId,

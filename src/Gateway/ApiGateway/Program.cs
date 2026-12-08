@@ -187,6 +187,7 @@ app.MapStandardHealthChecks();
 app.MapGet("/", () => Results.Ok(new { service = "YARP API Gateway", status = "running" }));
 app.MapGet("/api/health", () => Results.Ok(new { service = "API Gateway", status = "Healthy" })).AllowAnonymous();
 app.MapGet("/api/auth/health", () => Results.Ok(new { service = "Auth Service", status = "Healthy" })).AllowAnonymous();
+app.MapGet("/api/auth/user-status/{id:int}", () => Results.NotFound()).AllowAnonymous();
 app.MapGet("/api/kpis/health", () => Results.Ok(new { service = "KPI / XP Service", status = "Healthy" })).AllowAnonymous();
 app.MapGet("/api/reports/health", () => Results.Ok(new { service = "Report & Ledger Service", status = "Healthy" })).AllowAnonymous();
 

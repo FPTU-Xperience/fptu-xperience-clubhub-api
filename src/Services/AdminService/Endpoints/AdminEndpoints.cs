@@ -98,18 +98,31 @@ public static class AdminEndpoints
     {
         var request = new PageRequest(page ?? 1, pageSize ?? 20);
         request.Validate();
+        var term = search?.Trim();
+        if (term?.Length > 256)
+            throw new RequestValidationException([new ErrorDetail("search", "Từ khóa tìm kiếm tối đa 256 ký tự.")]);
         await EnsureDefaultAuditRecordsAsync(dbContext, cancellationToken);
 
         var query = dbContext.AuditRecords.AsNoTracking();
 
-        if (!string.IsNullOrWhiteSpace(search))
+        if (!string.IsNullOrEmpty(term))
         {
-            var s = search.Trim();
-            query = query.Where(record =>
-                record.Action.Contains(s) ||
-                record.ResourceType.Contains(s) ||
-                (record.ResourceId != null && record.ResourceId.Contains(s)) ||
-                (record.ActorEmail != null && record.ActorEmail.Contains(s)));
+            if (dbContext.Database.IsSqlServer())
+            {
+                const string binaryCollation = "Latin1_General_100_BIN2";
+                var upperTerm = term.ToUpperInvariant();
+                query = query.Where(record =>
+                    EF.Functions.Collate(record.Action.ToUpper(), binaryCollation).Contains(upperTerm) ||
+                    EF.Functions.Collate(record.ResourceType.ToUpper(), binaryCollation).Contains(upperTerm) ||
+                    (record.ResourceId != null && EF.Functions.Collate(record.ResourceId.ToUpper(), binaryCollation).Contains(upperTerm)) ||
+                    (record.ActorEmail != null && EF.Functions.Collate(record.ActorEmail.ToUpper(), binaryCollation).Contains(upperTerm)));
+            }
+            else
+            {
+                query = query.Where(record => record.Action.Contains(term) || record.ResourceType.Contains(term) ||
+                    (record.ResourceId != null && record.ResourceId.Contains(term)) ||
+                    (record.ActorEmail != null && record.ActorEmail.Contains(term)));
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(area) && !string.Equals(area, "all", StringComparison.OrdinalIgnoreCase))

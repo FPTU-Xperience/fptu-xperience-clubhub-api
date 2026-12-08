@@ -27,7 +27,7 @@ public static class UserEndpoints
         users.MapGet("/", HandleGetUsers);
         users.MapGet("/stats", RoleEndpoints.HandleGetRoleStats);
         users.MapGet("/stats/by-role", RoleEndpoints.HandleGetRoleStats);
-        users.MapGet("/{id:int}", HandleGetUser);
+        users.MapGet("/{id:int}", HandleGetDirectoryUser);
         users.MapPost("/", HandleCreateUser).RequireAuthorization(AuthPolicies.SystemAdministration);
         users.MapPut("/{id:int}", HandleUpdateUser).RequireAuthorization(AuthPolicies.SystemAdministration);
         users.MapDelete("/{id:int}", HandleDisableUser).RequireAuthorization(AuthPolicies.SystemAdministration);
@@ -48,14 +48,43 @@ public static class UserEndpoints
     private static async Task<IResult> HandleGetUser(
         int id,
         AuthDbContext db,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? campus = null)
     {
         var user = await db.Users.AsNoTracking()
             .Include(x => x.UserRoles)
             .ThenInclude(x => x.Role)
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(x => x.Id == id && (campus == null || x.CampusCode == campus), cancellationToken);
 
         return user is null ? Results.NotFound() : Results.Ok(ToSummary(user));
+    }
+
+    private static Task<IResult> HandleGetDirectoryUser(
+        int id,
+        AuthDbContext db,
+        ClaimsPrincipal actor,
+        CancellationToken cancellationToken)
+        => TryResolveDirectoryCampus(actor, null, out var campus)
+            ? HandleGetUser(id, db, cancellationToken, campus)
+            : Task.FromResult(Results.Forbid());
+
+    internal static bool TryResolveDirectoryCampus(ClaimsPrincipal actor, string? requestedCampus, out string? campus)
+    {
+        campus = string.IsNullOrWhiteSpace(requestedCampus) ? null : CampusCodes.Normalize(requestedCampus, "");
+        if (!actor.IsInRole(AuthRoles.StudentAffairsAdmin) || actor.IsInRole(AuthRoles.Admin))
+        {
+            campus = string.IsNullOrWhiteSpace(requestedCampus) ? null : CampusCodes.Normalize(requestedCampus);
+            if (campus == CampusCodes.Global)
+                campus = null;
+            return true;
+        }
+
+        var actorCampus = CampusCodes.Normalize(actor.FindFirstValue("campus"), "");
+        if (!CampusCodes.FiveCampuses.Contains(actorCampus) || (campus is not null && campus != actorCampus))
+            return false;
+
+        campus = actorCampus;
+        return true;
     }
 
     private static async Task<IResult> HandleGetUsers(
@@ -64,8 +93,12 @@ public static class UserEndpoints
         int? page,
         int? pageSize,
         AuthDbContext db,
+        ClaimsPrincipal actor,
         CancellationToken cancellationToken)
     {
+        if (!TryResolveDirectoryCampus(actor, campus, out var scopedCampus))
+            return Results.Forbid();
+
         var resolvedPage = Math.Max(page ?? 1, 1);
         var resolvedPageSize = Math.Clamp(pageSize ?? 20, 1, 500);
 
@@ -82,14 +115,8 @@ public static class UserEndpoints
                 x.UserRoles.Any(userRole => userRole.Role.Name.Contains(term)));
         }
 
-        if (!string.IsNullOrWhiteSpace(campus))
-        {
-            var normalizedCampus = CampusCodes.Normalize(campus);
-            if (normalizedCampus != CampusCodes.Global)
-            {
-                query = query.Where(x => x.CampusCode == normalizedCampus);
-            }
-        }
+        if (scopedCampus is not null)
+            query = query.Where(x => x.CampusCode == scopedCampus);
 
         var total = await query.CountAsync(cancellationToken);
         var usersResult = await query

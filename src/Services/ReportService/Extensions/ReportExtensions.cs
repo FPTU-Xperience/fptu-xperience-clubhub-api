@@ -11,6 +11,8 @@ namespace ReportService.Extensions;
 
 public static class ReportExtensions
 {
+    internal static readonly string[] FinancialReportTypes = ["FINANCE", "FINANCIAL", "FINANCIAL_REPORT", "TÀI_CHÍNH"];
+
     public static async Task<ClubAccessSnapshot?> GetAuthorAccessAsync(
         int clubId,
         string reportTag,
@@ -71,8 +73,7 @@ public static class ReportExtensions
 
         var normalizedTag = Normalize(tag);
         var normalizedType = Normalize(reportType);
-        return normalizedTag is "FINANCE" or "FINANCIAL" or "FINANCIAL_REPORT" or "TÀI_CHÍNH"
-            || normalizedType is "FINANCE" or "FINANCIAL" or "FINANCIAL_REPORT" or "TÀI_CHÍNH";
+        return FinancialReportTypes.Contains(normalizedTag) || FinancialReportTypes.Contains(normalizedType);
     }
 
     public static bool IsFutureEventReport(string? reportType) =>
@@ -120,10 +121,12 @@ public static class ReportExtensions
 
         var access = await clubAccess.GetMyAccessAsync(httpContext.GetBearerToken(), cancellationToken, true);
         var firstAccess = access.FirstOrDefault(x => x.ClubId == report.ClubId);
+        var financialReport = IsFinancialReport(report.Tag, report.ReportType);
         return firstAccess is not null
             && (firstAccess.CanManage
-                || ((firstAccess.CanManageFinance || firstAccess.HasCapability("club.finance.read")) && IsFutureEventReportModel(report) && report.Status != ReportStatuses.Draft)
-                || (firstAccess.CanView && report.Status == ReportStatuses.Approved));
+                || ((firstAccess.CanManageFinance || firstAccess.HasCapability("club.finance.read")) &&
+                    (financialReport || IsFutureEventReportModel(report) && report.Status != ReportStatuses.Draft))
+                || (!financialReport && firstAccess.CanView && report.Status == ReportStatuses.Approved));
     }
 
     public static async Task<bool> CanViewFinanceAsync(
@@ -133,7 +136,7 @@ public static class ReportExtensions
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        if (!IsFutureEventReportModel(report) || IsReportReviewer(user) || report.CreatedByUserId == user.GetUserId())
+        if (IsReportReviewer(user) || report.CreatedByUserId == user.GetUserId())
         {
             return true;
         }
@@ -343,9 +346,9 @@ public static class ReportExtensions
     {
         ActivityName = request.ActivityName.Trim(),
         ActivityDate = request.ActivityDate,
-        Description = request.Description.Trim(),
+        Description = request.Description?.Trim() ?? string.Empty,
         ParticipantCount = Math.Max(0, request.ParticipantCount),
-        Outcome = request.Outcome.Trim(),
+        Outcome = request.Outcome?.Trim() ?? string.Empty,
         ActivityType = request.ActivityType?.Trim(),
         Location = request.Location?.Trim(),
         PartnerUnit = request.PartnerUnit?.Trim(),

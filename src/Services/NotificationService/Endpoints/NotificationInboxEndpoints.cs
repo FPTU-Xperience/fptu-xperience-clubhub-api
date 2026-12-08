@@ -22,10 +22,6 @@ internal static class NotificationInboxEndpoints
             => MarkRead(db, http, access, null, ct));
     }
 
-    private static IQueryable<Notification> ForInbox(NotificationDbContext db, int userId, string[] roles) =>
-        db.Notifications.AsNoTracking().Where(row => row.RecipientUserId == userId ||
-            (row.RecipientUserId == null && row.RecipientRole != null && roles.Contains(row.RecipientRole)));
-
     private static IQueryable<int> ReadIds(NotificationDbContext db, int userId) =>
         db.NotificationReadReceipts.Where(row => row.UserId == userId).Select(row => row.NotificationId);
 
@@ -34,7 +30,7 @@ internal static class NotificationInboxEndpoints
         http.Response.Headers.CacheControl = "no-store";
         var userId = http.User.GetUserId();
         var roles = await NotificationExtensions.GetRecipientRolesAsync(http.User, access, http, ct);
-        var inbox = ForInbox(db, userId, roles);
+        var inbox = NotificationExtensions.ScopeInbox(db.Notifications.AsNoTracking(), http.User, roles);
         var read = ReadIds(db, userId);
         var unreadCount = await inbox.CountAsync(row => !row.IsRead && !read.Contains(row.Id), ct);
         var rows = await inbox.OrderByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).Take(100)
@@ -55,7 +51,7 @@ internal static class NotificationInboxEndpoints
             db.ChangeTracker.Clear();
             await using var transaction = db.Database.IsRelational()
                 ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
-            var scope = ForInbox(db, userId, roles);
+            var scope = NotificationExtensions.ScopeInbox(db.Notifications.AsNoTracking(), http.User, roles);
             if (id.HasValue)
             {
                 scope = scope.Where(row => row.Id == id.Value);

@@ -42,7 +42,9 @@ public static class RawFundingEndpoints
             if (!staff)
             {
                 var scopes = await http.RequestServices.GetRequiredService<ClubAccessClient>().GetMyAccessAsync(http.GetBearerToken(), ct, true);
-                Require(scopes.Any(x => x.ClubId == clubId && x.HasCapability("club.finance.read")), "RAW_FUNDING_ACCESS_DENIED", "Current club finance authority is required.", 403);
+                Require(scopes.Any(x => x.ClubId == clubId && (x.HasCapability("club.finance.read")
+                    || (x.IsTreasurer && x.IsApprovedMember && x.Capabilities is null))),
+                    "RAW_FUNDING_ACCESS_DENIED", "Current club finance authority is required.", 403);
             }
         }
         else Require(clubId == 0 && staff, "RAW_FUNDING_ACCESS_DENIED", "Campus raw pools require current staff authority.", 403);
