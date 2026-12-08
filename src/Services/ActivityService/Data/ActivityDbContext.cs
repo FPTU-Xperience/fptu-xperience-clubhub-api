@@ -9,6 +9,7 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
     public DbSet<ClubActivity> Activities => Set<ClubActivity>();
     public DbSet<ActivityParticipant> ActivityParticipants => Set<ActivityParticipant>();
     public DbSet<ActivityAttendance> ActivityAttendances => Set<ActivityAttendance>();
+    public DbSet<AttendanceQrCode> AttendanceQrCodes => Set<AttendanceQrCode>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<ActivitySession> Sessions => Set<ActivitySession>();
     public DbSet<ActivitySessionAudit> SessionAudits => Set<ActivitySessionAudit>();
@@ -118,6 +119,14 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
 
         modelBuilder.ApplyOutboxConfiguration();
         modelBuilder.ApplyApiOperationConfiguration();
+        modelBuilder.Entity<AttendanceQrCode>(entity =>
+        {
+            entity.HasKey(x => x.CodeHash);
+            entity.Property(x => x.CodeHash).HasMaxLength(64).IsUnicode(false);
+            entity.Property(x => x.RedeemedAt).IsConcurrencyToken();
+            entity.HasIndex(x => new { x.ActivityId, x.SessionId, x.IssuedAt });
+            entity.HasOne<ActivitySession>().WithMany().HasForeignKey(x => x.SessionId).OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<ActivitySession>(entity =>
         {
             entity.HasIndex(x => new { x.ActivityId, x.StartTimeUtc, x.EndTimeUtc }).IsUnique();

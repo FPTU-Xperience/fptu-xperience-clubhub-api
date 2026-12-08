@@ -20,10 +20,10 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
         var data = await manager.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions");
         Assert.True(data.GetProperty("capabilities").GetProperty("canCreate").GetBoolean());
-        Assert.True(data.GetProperty("items")[0].GetProperty("capabilities").GetProperty("canIssueChallenge").GetBoolean());
+        Assert.True(data.GetProperty("items")[0].GetProperty("capabilities").GetProperty("canRedeemAttendanceCode").GetBoolean());
         var own = await member.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions");
         Assert.False(own.GetProperty("capabilities").GetProperty("canManage").GetBoolean());
-        Assert.False(own.GetProperty("items")[0].GetProperty("capabilities").GetProperty("canIssueChallenge").GetBoolean());
+        Assert.False(own.GetProperty("items")[0].GetProperty("capabilities").GetProperty("canRedeemAttendanceCode").GetBoolean());
         await using var scope = app.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
         var activity = await db.Activities.SingleAsync(); activity.ScoringSnapshotJson = null; await db.SaveChangesAsync();
         data = await manager.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions");

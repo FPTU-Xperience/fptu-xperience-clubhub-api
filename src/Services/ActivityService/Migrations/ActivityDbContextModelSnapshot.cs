@@ -1523,6 +1523,47 @@ namespace ActivityService.Migrations
                     b.ToTable("ActivityStaffAssignment");
                 });
 
+            modelBuilder.Entity("ActivityService.Models.AttendanceQrCode", b =>
+                {
+                    b.Property<string>("CodeHash")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<int>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("IssuedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("ParticipantUserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("RedeemedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("RedeemedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SessionId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("SessionVersion")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("CodeHash");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("ActivityId", "SessionId", "IssuedAt");
+
+                    b.ToTable("AttendanceQrCodes");
+                });
+
             modelBuilder.Entity("ActivityService.Models.CampusActivityDuty", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2375,6 +2416,15 @@ namespace ActivityService.Migrations
                         .WithMany()
                         .HasForeignKey("PositionId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ActivityService.Models.AttendanceQrCode", b =>
+                {
+                    b.HasOne("ActivityService.Models.ActivitySession", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("ActivityService.Models.CampusActivityDuty", b =>

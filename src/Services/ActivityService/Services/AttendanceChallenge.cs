@@ -1,47 +1,69 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using ActivityService.Contracts;
+using ActivityService.Data;
 using ActivityService.Models;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 
 namespace ActivityService.Services;
 
 public static class AttendanceChallenge
 {
+    public const int RotationSeconds = 300;
+
     public static bool Configured(IConfiguration configuration) =>
         Encoding.UTF8.GetByteCount(configuration["Attendance:SigningKey"] ?? string.Empty) >= 32;
 
-    public static string Issue(ActivitySession session, DateTimeOffset now, IConfiguration configuration)
+    private static DateTimeOffset SlotStart(DateTimeOffset now) =>
+        DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds() / RotationSeconds * RotationSeconds);
+
+    private static string Issue(ActivitySession session, int participantId, DateTimeOffset slot, IConfiguration configuration)
     {
-        if (!Configured(configuration)) throw new InvalidOperationException("Attendance signing key is not configured.");
-        var text = FormattableString.Invariant($"attendance-v1|{session.ActivityId}|{session.Id}|{session.Version:N}|{now.ToUnixTimeSeconds() / 30}");
-        var bytes = Encoding.UTF8.GetBytes(text);
-        var signature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), bytes);
-        return WebEncoders.Base64UrlEncode(bytes) + "." + WebEncoders.Base64UrlEncode(signature);
+        var context = FormattableString.Invariant($"attendance-personal-v1|{session.ActivityId}|{session.Id}|{session.Version:N}|{participantId}|{slot.ToUnixTimeSeconds()}");
+        return WebEncoders.Base64UrlEncode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), Encoding.UTF8.GetBytes(context)));
     }
 
-    public static bool Validate(string? challenge, ActivitySession session, DateTimeOffset now, IConfiguration configuration)
+    private static string Hash(string code) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
+
+    internal static async Task<(string Code, AttendanceQrCode Record)> IssueAsync(ActivitySession session, int participantId, DateTimeOffset now,
+        IConfiguration configuration, ActivityDbContext db, CancellationToken cancellationToken)
     {
-        if (!Configured(configuration) || string.IsNullOrWhiteSpace(challenge) || challenge.Length > 512) return false;
-        try
+        var issuedAt = SlotStart(now);
+        var code = Issue(session, participantId, issuedAt, configuration);
+        var hash = Hash(code);
+        var existing = await FindByHashAsync(hash, session.ActivityId, db, cancellationToken);
+        if (existing is not null) return (code, existing);
+        var slotEnd = issuedAt.AddSeconds(RotationSeconds);
+        var sessionEnd = session.ClosesAt < session.EndTimeUtc ? session.ClosesAt : session.EndTimeUtc;
+        var record = new AttendanceQrCode
         {
-            var parts = challenge.Split('.');
-            if (parts.Length != 2) return false;
-            var bytes = WebEncoders.Base64UrlDecode(parts[0]);
-            var actual = WebEncoders.Base64UrlDecode(parts[1]);
-            var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), bytes);
-            if (actual.Length != expected.Length || !CryptographicOperations.FixedTimeEquals(actual, expected)) return false;
-            var fields = Encoding.UTF8.GetString(bytes).Split('|');
-            return fields.Length == 5 && fields[0] == "attendance-v1"
-                && fields[1] == session.ActivityId.ToString(CultureInfo.InvariantCulture)
-                && fields[2] == session.Id.ToString(CultureInfo.InvariantCulture)
-                && fields[3] == session.Version.ToString("N")
-                && long.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out var slot)
-                && slot == now.ToUnixTimeSeconds() / 30;
+            CodeHash = hash, ActivityId = session.ActivityId, SessionId = session.Id, SessionVersion = session.Version,
+            ParticipantUserId = participantId, IssuedAt = issuedAt, ExpiresAt = slotEnd < sessionEnd ? slotEnd : sessionEnd
+        };
+        db.AttendanceQrCodes.Add(record);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateException)
+        {
+            // Two organizers can open the same session in the same slot.
+            db.Entry(record).State = EntityState.Detached;
+            existing = await FindByHashAsync(hash, session.ActivityId, db, cancellationToken);
+            if (existing is null) throw;
+            return (code, existing);
         }
-        catch (FormatException) { return false; }
+        return (code, record);
     }
+
+    private static Task<AttendanceQrCode?> FindByHashAsync(string hash, int activityId, ActivityDbContext db, CancellationToken cancellationToken) =>
+        db.AttendanceQrCodes.AsNoTracking().SingleOrDefaultAsync(row => row.CodeHash == hash && row.ActivityId == activityId, cancellationToken);
+
+    internal static Task<AttendanceQrCode?> FindAsync(string? code, int activityId, ActivityDbContext db, CancellationToken cancellationToken) =>
+        code is { Length: 43 } && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+            ? FindByHashAsync(Hash(code), activityId, db, cancellationToken) : Task.FromResult<AttendanceQrCode?>(null);
+
+    internal static bool IsCurrent(AttendanceQrCode? record, ActivitySession session, DateTimeOffset now, IConfiguration configuration) =>
+        record?.ParticipantUserId is int participantId && record.ActivityId == session.ActivityId && record.SessionId == session.Id && record.SessionVersion == session.Version
+        && record.IssuedAt == SlotStart(now) && now < record.ExpiresAt && record.CodeHash == Hash(Issue(session, participantId, record.IssuedAt, configuration));
 
     public static bool InsideGeofence(ActivitySession session, AttendanceLocation? location, IConfiguration configuration)
     {
