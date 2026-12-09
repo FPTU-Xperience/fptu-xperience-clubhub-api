@@ -135,8 +135,8 @@ def compose_references(folder, required, diagnostics=True):
         if path.is_symlink() or not path.is_file():
             raise ValueError("Compose path is not a regular file")
         args.extend(("-f", str(path)))
-    default = docker(*args, "config", "--images")
-    if default.returncode and diagnostics:
+    default = docker(*args, "config", "--images") if diagnostics else None
+    if default is not None and default.returncode:
         diagnostics = list(compose_error_lines(default.stderr))
         print(
             "COMPOSE_DEFAULT_ERROR", folder.name, f"exit={default.returncode}",
@@ -176,7 +176,7 @@ def compose_references(folder, required, diagnostics=True):
         if not isinstance(image, str) or not REFERENCE.fullmatch(image):
             raise ValueError(f"Unresolved image field for Compose service {name}")
         by_service[name] = image
-    if default.returncode == 0:
+    if default is not None and default.returncode == 0:
         actual_refs = set(default.stdout.splitlines())
         if not actual_refs.issubset(set(by_service.values())):
             raise ValueError("Literal and resolved Compose image fields disagree")

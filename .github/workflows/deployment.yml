@@ -1,79 +1,65 @@
-name: Verify or remove one historical API image group
+name: Plan API artifact cleanup with one rollback
 on:
   push:
     branches:
-      - ops/orphan-api-image-cleanup-20261209
+      - ops/api-artifact-retention-one-rollback-20261210
   workflow_dispatch:
     inputs:
       apply:
-        description: Remove only the ten pinned orphan image tags
+        description: Apply a reviewed exact production artifact plan
         required: true
         default: false
         type: boolean
+      approved_plan:
+        description: SHA-256 printed by a reviewed dry-run plan
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deployment' || 'validate-orphan-api-image-cleanup' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deployment' || 'validate-api-artifact-retention' }}
   cancel-in-progress: false
 
 jobs:
   validate:
-    if: github.ref == 'refs/heads/ops/orphan-api-image-cleanup-20261209'
+    if: github.ref == 'refs/heads/ops/api-artifact-retention-one-rollback-20261210'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test exact tag removal and protection gates
-        run: python3 -B -m unittest discover -s ops -p test_orphan_api_image_cleanup.py
+          fetch-depth: 0
+      - name: Verify fixture data and Git tree package
+        run: |
+          python3 -B -m unittest discover -s ops -p test_api_artifact_retention.py
+          python3 -B ops/prepare_api_artifact_retention.py | sed '1d;$d' | bash -n
 
   inspect_or_apply:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ops/orphan-api-image-cleanup-20261209'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ops/api-artifact-retention-one-rollback-20261210'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 30
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Stage the reviewed image protection script
+          fetch-depth: 0
+      - name: Package verified Git trees and retention plan script
         id: package
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          if grep -qxE 'FPTUX_IMAGE_OBSERVER_PY|FPTUX_IMAGE_OBSERVER_OUTPUT' ops/observe_orphan_api_images.py; then
-            exit 1
-          fi
-          {
-            printf '%s\n' 'remote_script<<FPTUX_IMAGE_OBSERVER_OUTPUT'
-            cat <<'REMOTE_HEADER'
-          set -Eeuo pipefail
-          release_root="/${USER}/fptux/legacy/legacy-api"
-          case "${APPLY:-false}" in
-            false|true) apply="${APPLY:-false}" ;;
-            *) echo 'Unexpected apply input' >&2; exit 2 ;;
-          esac
-          printf 'ORPHAN_IMAGE_MODE apply=%s\n' "$apply"
-          echo 'CAPACITY_BEFORE'
-          df -PB1 -- "$release_root/releases"
-          trap 'echo CAPACITY_AFTER; df -PB1 -- "$release_root/releases" || true' EXIT
-          python3 -B - "$release_root" "$apply" <<'FPTUX_IMAGE_OBSERVER_PY'
-          REMOTE_HEADER
-            cat ops/observe_orphan_api_images.py
-            printf '%s\n' 'FPTUX_IMAGE_OBSERVER_PY' 'FPTUX_IMAGE_OBSERVER_OUTPUT'
-          } >> "$GITHUB_OUTPUT"
-      - name: Verify pinned image IDs and remove only if requested
+        run: python3 -B ops/prepare_api_artifact_retention.py >> "$GITHUB_OUTPUT"
+      - name: Check exact retirement scope and apply only an approved plan
         uses: appleboy/ssh-action@v1.0.3
         env:
           APPLY: ${{ inputs.apply }}
+          APPROVED_PLAN: ${{ inputs.approved_plan }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          envs: APPLY
-          command_timeout: 15m
+          envs: APPLY,APPROVED_PLAN
+          command_timeout: 25m
           script: ${{ steps.package.outputs.remote_script }}
