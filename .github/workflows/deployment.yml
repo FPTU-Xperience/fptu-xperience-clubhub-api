@@ -1,81 +1,48 @@
-name: Inspect or clear two failed API transport archives
+name: Observe one historical API image group
 on:
-  push:
-    branches:
-      - ops/failed-api-transport-cleanup-20261209
   workflow_dispatch:
-    inputs:
-      apply:
-        description: Unlink the two verified failed release transport archives
-        required: true
-        default: false
-        type: boolean
-
 permissions:
   contents: read
-
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deployment' || 'validate-failed-api-transport-cleanup' }}
+  group: production-deployment
   cancel-in-progress: false
 
 jobs:
-  validate:
-    if: github.ref == 'refs/heads/ops/failed-api-transport-cleanup-20261209'
+  observe:
+    if: github.ref == 'refs/heads/ops/orphan-api-image-observe-20261209'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Test cleanup gates with temporary fixture files
-        run: python3 -B -m unittest discover -s ops -p test_cleanup_failed_transport.py
-
-  inspect_or_apply:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ops/failed-api-transport-cleanup-20261209'
-    needs: validate
-    runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 9
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Stage the fixed-scope script for the SSH action
+      - name: Stage read-only image protection and size inspection
         id: package
         shell: bash
         run: |
           set -Eeuo pipefail
-          if grep -qxE 'FPTUX_FAILED_TRANSPORT_PY|FPTUX_FAILED_TRANSPORT_OUTPUT' ops/cleanup_failed_transport.py; then
+          if grep -qxE 'FPTUX_IMAGE_OBSERVER_PY|FPTUX_IMAGE_OBSERVER_OUTPUT' ops/observe_orphan_api_images.py; then
             exit 1
           fi
           {
-            printf '%s\n' 'remote_script<<FPTUX_FAILED_TRANSPORT_OUTPUT'
+            printf '%s\n' 'remote_script<<FPTUX_IMAGE_OBSERVER_OUTPUT'
             cat <<'REMOTE_HEADER'
           set -Eeuo pipefail
-          case "${APPLY:-false}" in
-            false|true) apply="${APPLY:-false}" ;;
-            *) echo 'Unexpected apply input' >&2; exit 2 ;;
-          esac
           release_root="/${USER}/fptux/legacy/legacy-api"
-          printf 'TRANSPORT_MODE apply=%s\n' "$apply"
-          echo 'CAPACITY_BEFORE'
           df -PB1 -- "$release_root/releases"
-          trap 'echo CAPACITY_AFTER; df -PB1 -- "$release_root/releases" || true' EXIT
-          python3 -B - "$release_root" "$apply" <<'FPTUX_FAILED_TRANSPORT_PY'
+          python3 -B - "$release_root" <<'FPTUX_IMAGE_OBSERVER_PY'
           REMOTE_HEADER
-            cat ops/cleanup_failed_transport.py
-            printf '%s\n' 'FPTUX_FAILED_TRANSPORT_PY' 'FPTUX_FAILED_TRANSPORT_OUTPUT'
+            cat ops/observe_orphan_api_images.py
+            printf '%s\n' 'FPTUX_IMAGE_OBSERVER_PY' 'FPTUX_IMAGE_OBSERVER_OUTPUT'
           } >> "$GITHUB_OUTPUT"
-      - name: Verify both cached archives and apply only if requested
+      - name: Inspect stored tags, retained manifests, and live container IDs
         uses: appleboy/ssh-action@v1.0.3
-        env:
-          APPLY: ${{ inputs.apply }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          envs: APPLY
-          command_timeout: 4m
+          command_timeout: 6m
           script: ${{ steps.package.outputs.remote_script }}
