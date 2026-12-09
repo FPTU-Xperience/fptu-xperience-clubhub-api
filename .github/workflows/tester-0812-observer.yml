@@ -1,4 +1,4 @@
-name: Recover production database service
+name: Recover saturated production VM
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 16
     environment: production
     steps:
-      - name: Recover SQL under confirmed VM pressure
+      - name: Relieve database VM pressure and recover connectivity
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -25,155 +25,85 @@ jobs:
           script: |
             set -eu
             python3 -u - <<'PY'
-            from datetime import datetime, timezone
+            from concurrent.futures import ThreadPoolExecutor
             import json
+            import os
             import re
-            import shutil
             import subprocess
             import time
 
-            SQL = "clubreporthub-sqlserver"
-            MONGO = "fptux-recommendation-recommendation-mongo-1"
-            ENGINE = "fptux-recommendation-recommendation-service-1"
-            MIB = 1024 * 1024
-            VOLUME = "/var/opt/mssql"
+            sql = "clubreporthub-sqlserver"
+            helpers = ("fptux-recommendation-recommendation-service-1", "fptux-recommendation-recommendation-mongo-1")
 
-            def run(args, seconds=20, sql=None):
+            def run(args, timeout=18):
                 try:
-                    p = subprocess.run(args, input=sql, capture_output=True, text=True, errors="replace", timeout=seconds)
-                    return p.returncode, p.stdout + p.stderr
+                    result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+                    return result.returncode, result.stdout + result.stderr
                 except subprocess.TimeoutExpired:
                     return 124, ""
 
-            def inspect(names):
-                code, output = run(["docker", "inspect", *names])
-                return {row["Name"][1:]: row for row in json.loads(output)} if code == 0 else {}
+            def vm_sample():
+                with open("/proc/meminfo") as source:
+                    memory = dict((line.split()[0][:-1], int(line.split()[1])) for line in source)
+                with open("/proc/pressure/memory") as source:
+                    stall = float(re.search(r"some avg10=([0-9.]+)", source.read()).group(1))
+                with open("/proc/sys/kernel/random/boot_id") as source:
+                    boot_id = source.read().strip()
+                return memory["MemAvailable"] // 1024, memory["SwapFree"] // 1024, stall, boot_id
 
-            def health(row):
-                return row["State"].get("Health", {}).get("Status", "none")
+            def sql_probe():
+                command = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 6 -t 6 -d ClubReportHub_Admin -h -1 -Q "SET NOCOUNT ON; SELECT 1"'
+                code, output = run(["docker", "exec", sql, "sh", "-c", command], 15)
+                categories = {
+                    "login_timeout": r"login timeout|timeout expired|timed out",
+                    "authentication": r"login failed|18456",
+                    "server_unavailable": r"could not open|server.*not found|connection.*refused|TCP Provider|SQL Server is not ready",
+                    "database_unavailable": r"cannot open database|recovery pending|4060",
+                    "engine_timeout": r"context deadline exceeded",
+                }
+                print("sql_probe", code, json.dumps([name for name, pattern in categories.items() if re.search(pattern, output, re.I)]))
+                return code == 0 and "1" in output.strip().splitlines()
 
-            def memory():
-                with open("/proc/meminfo") as f:
-                    rows = dict((line.split()[0][:-1], int(line.split()[1])) for line in f)
-                with open("/proc/pressure/memory") as f:
-                    stall = float(re.search(r"some avg10=([0-9.]+)", f.read()).group(1))
-                return rows["MemAvailable"] // 1024, rows["SwapFree"] // 1024, stall
-
-            def sql(statement, timeout=15, database="master"):
-                inner = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t "$1" -d "$2" -h -1 -W -s "|"'
-                return run(["docker", "exec", "-i", SQL, "sh", "-c", inner, "sh", str(timeout), database], timeout + 8, statement)
-
-            def restart_recommendation(containers):
-                for name in (MONGO, ENGINE):
-                    current = inspect([name]).get(name)
-                    if current is None or current["Id"] != containers[name]["Id"]:
-                        raise RuntimeError("Recommendation container identity changed")
-                    if not current["State"]["Running"]:
-                        code, _ = run(["docker", "start", name], 35)
-                        print("start", name, code)
-                        if code:
-                            return False
-                    for _ in range(16):
-                        current = inspect([name]).get(name)
-                        if current and current["State"]["Running"] and health(current) == "healthy":
-                            break
-                        time.sleep(4)
-                    else:
-                        print("recommendation_readiness_failed", name)
-                        return False
-                return True
-
-            containers = inspect([SQL, MONGO, ENGINE])
-            if set(containers) != {SQL, MONGO, ENGINE}:
-                raise RuntimeError("Expected SQL and recommendation containers not observable")
-            for name in (MONGO, ENGINE):
-                if containers[name]["Config"]["Labels"].get("com.docker.compose.project") != "fptux-recommendation":
-                    raise RuntimeError("Unexpected recommendation Compose project")
-            mount = next(m for m in containers[SQL]["Mounts"] if m["Destination"] == VOLUME)
-            if mount["Type"] != "volume" or not mount["Source"].startswith("/var/lib/docker/volumes/"):
-                raise RuntimeError("Unexpected SQL data volume")
-            available, swap, stall = memory()
-            print("before", json.dumps({"memory_mib": available, "swap_free_mib": swap, "memory_stall": stall,
-                "free_mib": shutil.disk_usage(mount["Source"]).free // MIB,
-                "sql": health(containers[SQL]), "mongo": health(containers[MONGO]), "engine": health(containers[ENGINE])}))
-
-            relieved = False
-            if health(containers[SQL]) != "healthy" and (available < 384 or stall >= 75) and swap < 128:
-                relieved = True
-                for name in (ENGINE, MONGO):
-                    if containers[name]["State"]["Running"]:
-                        code, _ = run(["docker", "stop", "--time", "35", name], 62)
-                        print("graceful_stop", name, code)
-                        if code:
-                            break
-
-            check = """
-            SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 4000;
-            SELECT 'DB', d.name, d.state_desc, d.log_reuse_wait_desc,
-                   CONVERT(bigint, CEILING(s.log_since_last_log_backup_mb)),
-                   CONVERT(bigint, CEILING(s.active_log_size_mb)),
-                   CONVERT(varchar(33), s.log_backup_time, 126),
-                   CONVERT(bigint, CEILING(s.total_log_size_mb))
-            FROM sys.databases AS d
-            OUTER APPLY sys.dm_db_log_stats(d.database_id) AS s
-            WHERE d.name LIKE 'ClubReportHub[_]%' AND d.recovery_model_desc='FULL'
-            ORDER BY d.name;
-            """
-            for _ in range(5):
-                code, output = sql(check, 12)
-                if not code:
-                    break
-                print("sql_probe", code)
-                time.sleep(4)
-            else:
-                print("core_sql_unavailable", json.dumps(memory()))
-                raise RuntimeError("SQL query unavailable after memory-pressure mitigation")
-
-            allowed = {"Activity", "Admin", "Auth", "Club", "Export", "Finance", "Notification", "Report"}
-            databases = {}
-            for line in output.splitlines():
-                fields = line.strip().split("|")
-                if len(fields) == 8 and fields[0] == "DB" and fields[1].removeprefix("ClubReportHub_") in allowed:
-                    print("sql_db", line.strip())
-                    databases[fields[1]] = fields
-            if len(databases) != len(allowed):
-                raise RuntimeError("Unexpected application database inventory")
-            _, errors = run(["docker", "exec", SQL, "tail", "-n", "120", VOLUME + "/log/errorlog"])
-            affected = set(re.findall(r"transaction log for database '([A-Za-z0-9_]+)' is full due to 'LOG_BACKUP'", errors, re.I))
-            for name, fields in databases.items():
-                if name not in affected or fields[2:4] != ["ONLINE", "LOG_BACKUP"] or not fields[4].isdigit():
-                    continue
-                if int(fields[4]) < 8:
-                    continue
-                raw_limit = (int(fields[4]) * 2 + 128) * MIB
-                if shutil.disk_usage(mount["Source"]).free < raw_limit + 768 * MIB:
-                    print("log_backup_capacity_insufficient", name, fields[4])
-                    continue
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-                destination = f"{VOLUME}/incident_{stamp}_{name}.trn"
-                statement = (f"BACKUP LOG [{name}] TO DISK=N'{destination}' WITH NOINIT, COMPRESSION, CHECKSUM, STOP_ON_ERROR, BUFFERCOUNT=4;\n"
-                             f"RESTORE VERIFYONLY FROM DISK=N'{destination}' WITH CHECKSUM;\n"
-                             "PRINT 'VERIFIED_INCIDENT_LOG';")
-                result, backup_stdout = sql(statement, 95)
-                if result or "VERIFIED_INCIDENT_LOG" not in backup_stdout:
-                    print("log_backup_needs_attention", name, result)
-                    raise RuntimeError("Log backup did not report verification")
-                print("verified_log_backup", name, destination.rsplit("/", 1)[1])
-
-            for name in sorted(databases):
-                code, _ = sql("SET NOCOUNT ON; SELECT 1;", 5, name)
-                if code:
-                    raise RuntimeError("Application database connection failed: " + name)
-            code, output = sql(check, 12)
-            if not code:
-                for line in output.splitlines():
-                    if line.startswith("DB|"):
-                        print("after_sql", line)
-            print("after_memory", json.dumps(memory()))
-            if relieved:
-                if memory()[0] < 520 or memory()[2] >= 35:
-                    print("recommendation_paused_for_resource_recovery")
+            def helper_stop(name):
+                code, output = run(["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.project"}}|{{.State.Running}}', name])
+                if code or output.strip() not in ("fptux-recommendation|true", "fptux-recommendation|false"):
+                    print("helper_state_unconfirmed", name, code)
+                    return
+                if output.strip().endswith("|true"):
+                    result, _ = run(["docker", "stop", "--time", "30", name], 58)
+                    print("graceful_stop", name, result)
                 else:
-                    print("recommendation_restored", restart_recommendation(containers))
+                    print("helper_already_stopped", name)
+
+            initial = vm_sample()
+            print("initial", json.dumps(initial))
+            responding = sql_probe()
+            if responding and initial[2] < 75:
+                print("sql_responding_no_reboot")
+            else:
+                if initial[1] < 128 and initial[2] >= 75:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        list(pool.map(helper_stop, helpers))
+                else:
+                    print("reboot_skipped_pressure_gate")
+                    raise RuntimeError("SQL unavailable without a matching VM pressure signature")
+                for attempt in range(3):
+                    time.sleep(6)
+                    current = vm_sample()
+                    print("after_relief", json.dumps(current))
+                    if sql_probe():
+                        print("sql_responding_no_reboot")
+                        break
+                else:
+                    if current[3] != initial[3] or current[1] >= 128 or current[2] < 85:
+                        raise RuntimeError("Reboot gate failed; investigate SQL without VM restart")
+                    code, result = run(["systemctl", "is-system-running"])
+                    if result.strip() not in ("running", "degraded"):
+                        raise RuntimeError("Host is already transitioning")
+                    prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+                    code, _ = run([*prefix, "systemd-run", "--unit=fptux-incident-graceful-reboot",
+                                   "--on-active=15s", "/usr/bin/systemctl", "--no-wall", "reboot"])
+                    if code:
+                        raise RuntimeError("Unable to schedule a graceful reboot through systemd")
+                    print("graceful_reboot_scheduled", current[3])
             PY
