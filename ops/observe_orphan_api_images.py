@@ -1,6 +1,7 @@
-"""Read-only protection and space estimates for one exact historical API image group."""
+"""Guard and optionally unlink the ten pinned image tags of one retired release."""
 
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 import re
@@ -10,17 +11,17 @@ import sys
 
 OLD = "1daaeac978e32f4ddb47a9a16fae1c33f1453774"
 INTENDED = "225e1f5e89c38766848de1c03a4fc5ee51fe84e4"
-EXPECTED_PREFIXES = {
-    "report-service": "6032310c0d5c",
-    "notification-service": "dd30260c51cc",
-    "kpi-grpc-service": "5731ced03457",
-    "finance-service": "bf4829c81bba",
-    "export-service": "953a3e64dfc9",
-    "club-service": "a44456bc2f93",
-    "auth-service": "db72ab3179eb",
-    "api-gateway": "0043b543825a",
-    "admin-service": "a9e2107eed3d",
-    "activity-service": "c58034ed9e7b",
+PINNED = {
+    f"fptux-api-activity-service:{OLD}": "sha256:c58034ed9e7b081bc586b8dffdee4a3fe04f21f941e32fae910f72c34f8ace52",
+    f"fptux-api-admin-service:{OLD}": "sha256:a9e2107eed3df9cdf323b46cf55e7fb4d034c9d3620163d130491e042e1714be",
+    f"fptux-api-api-gateway:{OLD}": "sha256:0043b543825abb7f8de90f89829f29a164210d3b759c94a0564087bb25abd557",
+    f"fptux-api-auth-service:{OLD}": "sha256:db72ab3179eb5d4841c481af002bf1168de549ae86c0c427f3501c189239085b",
+    f"fptux-api-club-service:{OLD}": "sha256:a44456bc2f933d945a3a16e5eafd479504c73d58308d09cfbc1bb3d59d48791b",
+    f"fptux-api-export-service:{OLD}": "sha256:953a3e64dfc90edab4493089e42fc5d35e5eb996d1fe3f2192b27fb3a061fcc0",
+    f"fptux-api-finance-service:{OLD}": "sha256:bf4829c81bba7972e2ddbc813b1de802606b3062b9e09264ea8057f465237f47",
+    f"fptux-api-kpi-grpc-service:{OLD}": "sha256:5731ced03457bdd3079c6ab7f3e8148e703eb029dc1db875fab6568b9ffbb636",
+    f"fptux-api-notification-service:{OLD}": "sha256:dd30260c51cc6a24be79e3fa26e9d1102df525ebb937354d232d5b6762562e7d",
+    f"fptux-api-report-service:{OLD}": "sha256:6032310c0d5c477c1a2f8d964d1bb4a941f24c893dd2ec8cd09d65da46c5ebd0",
 }
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -47,13 +48,38 @@ def lines(*args):
 
 
 def image_details(tag):
-    records = lines("image", "inspect", "--format", "{{json .Id}}|{{json .RepoTags}}|{{json .RepoDigests}}", tag)
+    inspected = docker("image", "inspect", "--format", "{{json .Id}}|{{json .RepoTags}}|{{json .RepoDigests}}", tag)
+    if inspected.returncode:
+        if "No such image" in inspected.stderr:
+            return None
+        raise ValueError(f"Could not verify image {tag}")
+    records = inspected.stdout.splitlines()
     if len(records) != 1:
         raise ValueError(f"Unexpected image inspection response: {tag}")
     image_id, tags, digests = map(json.loads, records[0].split("|"))
     if not IMAGE_ID.fullmatch(image_id):
         raise ValueError(f"Image ID is missing: {tag}")
     return image_id, tags or [], digests or []
+
+
+def verified_candidate(tag):
+    if tag not in PINNED:
+        raise ValueError(f"Tag outside the pinned group: {tag}")
+    details = image_details(tag)
+    if details is None:
+        return None
+    image_id, aliases, digests = details
+    if image_id != PINNED[tag]:
+        raise ValueError(f"Changed full image ID for {tag}")
+    if aliases != [tag]:
+        raise ValueError(f"Image has an outside alias or a missing exact tag: {tag}")
+    repo = tag.rsplit(":", 1)[0]
+    if len(digests) != 1:
+        raise ValueError(f"Unexpected digest count for {tag}")
+    match = REPO_DIGEST.fullmatch(digests[0])
+    if not match or canonical_repository(match.group(1)) != repo or match.group(2) != image_id:
+        raise ValueError(f"Unexpected repository digest for {tag}")
+    return image_id, digests[0]
 
 
 def reported_unique_sizes():
@@ -93,7 +119,7 @@ def compose_error_lines(stderr):
                 break
 
 
-def compose_references(folder, required):
+def compose_references(folder, required, diagnostics=True):
     bases = [folder / name for name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")]
     overrides = [
         folder / name for name in ("docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml")
@@ -110,7 +136,7 @@ def compose_references(folder, required):
             raise ValueError("Compose path is not a regular file")
         args.extend(("-f", str(path)))
     default = docker(*args, "config", "--images")
-    if default.returncode:
+    if default.returncode and diagnostics:
         diagnostics = list(compose_error_lines(default.stderr))
         print(
             "COMPOSE_DEFAULT_ERROR", folder.name, f"exit={default.returncode}",
@@ -154,7 +180,8 @@ def compose_references(folder, required):
         actual_refs = set(default.stdout.splitlines())
         if not actual_refs.issubset(set(by_service.values())):
             raise ValueError("Literal and resolved Compose image fields disagree")
-    print("COMPOSE_LITERAL_IMAGES", folder.name, json.dumps(by_service, sort_keys=True), flush=True)
+    if diagnostics:
+        print("COMPOSE_LITERAL_IMAGES", folder.name, json.dumps(by_service, sort_keys=True), flush=True)
     return by_service
 
 
@@ -184,67 +211,58 @@ def retained_manifest(folder):
     return refs, ids
 
 
-def observe(root):
+@dataclass
+class Protection:
+    refs: set
+    ids: set
+    audit: dict
+
+    def require_unreferenced(self, tag, candidate):
+        image_id, digest = candidate
+        digest_alias = canonical_repository(digest)
+        if tag in self.refs or image_id in self.ids or digest_alias in {canonical_repository(ref) for ref in self.refs}:
+            raise ValueError(f"Container or retained release protects {tag}")
+
+
+def read_protection(root, diagnostics=True):
     releases = root / "releases"
     if root.resolve(strict=True) != root or releases.resolve(strict=True) != releases or not releases.is_dir():
         raise ValueError("Release root must be real and absolute")
 
     blockers = []
-    estimates = reported_unique_sizes()
-    candidates = {}
-    candidate_digests = {}
-    for service, expected_id in sorted(EXPECTED_PREFIXES.items()):
-        tag = f"fptux-api-{service}:{OLD}"
-        try:
-            image_id, aliases, digests = image_details(tag)
-        except ValueError as error:
-            blockers.append(str(error))
-            continue
-        candidates[tag] = image_id
-        if not all(isinstance(item, str) and REFERENCE.fullmatch(item) for item in aliases + digests):
-            blockers.append(f"Invalid alias or digest syntax for {tag}")
-            continue
-        print(
-            "IMAGE_METADATA",
-            json.dumps({"candidate": tag, "id": image_id, "repoTags": aliases, "repoDigests": digests}),
-            flush=True,
-        )
-        print("CANDIDATE_IMAGE", tag, image_id, f"individual_unique_lower_display_bytes={estimates.get(tag, 'unavailable')}", flush=True)
-        if not image_id.startswith("sha256:" + expected_id):
-            blockers.append(f"Observed image ID changed for {tag}")
-        if aliases != [tag]:
-            blockers.append(f"Image has other tags or is missing its exact tag: {tag}")
-        repo = tag.rsplit(":", 1)[0]
-        for digest in digests:
-            match = REPO_DIGEST.fullmatch(digest)
-            if not match or canonical_repository(match.group(1)) != repo:
-                blockers.append(f"Image has a digest in a different repository: {tag}")
-        candidate_digests[tag] = set(digests)
-    if len(set(candidates.values())) != len(EXPECTED_PREFIXES):
-        blockers.append("The ten expected full image IDs are not distinct and complete")
-
-    protected_refs = {f"fptux-api-{service}:{INTENDED}" for service in EXPECTED_PREFIXES}
+    protected_refs = {f"{tag.rsplit(':', 1)[0]}:{INTENDED}" for tag in PINNED}
     protected_ids = set()
-    container_ids = lines("ps", "-aq")
+    container_audit = []
+    release_links = {}
+    retained_audit = {}
+    container_ids = lines("ps", "-aq", "--no-trunc")
+    if not container_ids:
+        blockers.append("The production daemon reported no containers")
     if container_ids:
-        images = lines("inspect", "--format", "{{.Image}}|{{.Config.Image}}", *container_ids)
+        images = lines("inspect", "--format", "{{.Id}}|{{.Image}}|{{.Config.Image}}", *container_ids)
         if len(images) != len(container_ids):
             blockers.append("Could not verify every container image ID")
         for entry in images:
-            image, delimiter, ref = entry.partition("|")
-            if not delimiter or not IMAGE_ID.fullmatch(image) or not REFERENCE.fullmatch(ref):
+            fields = entry.split("|")
+            if len(fields) != 3:
+                blockers.append("Unrecognized container inspection record")
+                continue
+            container, image, ref = fields
+            if not IMAGE_ID.fullmatch(image) or not REFERENCE.fullmatch(ref) or not re.fullmatch(r"[0-9a-f]{64}", container):
                 blockers.append("Could not verify every container image ID and reference")
                 continue
+            container_audit.append((container, image, ref))
             protected_ids.add(image)
             protected_refs.add(ref)
-    print("CONTAINER_IMAGES_CHECKED", len(container_ids), len(protected_ids), flush=True)
+    if {row[0] for row in container_audit} != set(container_ids):
+        blockers.append("Inspected container IDs differ from the full container listing")
 
     for name in ("current", "previous"):
         link = root / name
         if not link.exists() and not link.is_symlink():
             if name == "current":
                 blockers.append("Current release link is missing")
-            print("RELEASE_REFERENCE", name, "absent", flush=True)
+            release_links[name] = None
             continue
         if not link.is_symlink() or not link.exists():
             blockers.append(f"Unexpected {name} release reference")
@@ -252,41 +270,42 @@ def observe(root):
         destination = link.resolve()
         if destination.parent != releases or not destination.is_dir() or not REVISION.fullmatch(destination.name):
             blockers.append(f"Unexpected {name} release target")
-        print("RELEASE_REFERENCE", name, destination.name, flush=True)
+        release_links[name] = destination.name
         if destination.name == OLD:
             blockers.append(f"Candidate release is {name}")
     if (releases / OLD).exists() or (releases / OLD).is_symlink():
         blockers.append("Candidate release path exists")
-    print("INTENDED_RELEASE_PROTECTED", INTENDED, f"retained_dir={(releases / INTENDED).is_dir()}", flush=True)
-
     for folder in sorted(releases.iterdir()):
         if folder.is_symlink() or not folder.is_dir() or not REVISION.fullmatch(folder.name):
             blockers.append(f"Unrecognized retained release path {folder.name}")
             continue
         manifest_refs = {}
+        manifest_ids = set()
         try:
-            manifest_refs, ids = retained_manifest(folder)
+            manifest_refs, manifest_ids = retained_manifest(folder)
             protected_refs.update(manifest_refs.values())
-            protected_ids.update(ids)
-            print("RETAINED_MANIFEST", folder.name, len(ids), flush=True)
+            protected_ids.update(manifest_ids)
         except (OSError, ValueError) as error:
             blockers.append(f"{folder.name}: {error}")
         try:
-            refs = compose_references(folder, required=True)
+            refs = compose_references(folder, required=True, diagnostics=diagnostics)
             protected_refs.update(refs.values())
             if any(refs.get(service) != image for service, image in manifest_refs.items()):
                 blockers.append(f"{folder.name}: Compose override does not pin all manifest image fields")
-            print("RETAINED_COMPOSE", folder.name, len(refs), flush=True)
+            retained_audit[folder.name] = {
+                "manifest": manifest_refs, "imageIds": sorted(manifest_ids), "compose": refs,
+            }
         except (OSError, ValueError) as error:
             blockers.append(f"{folder.name}: {error}")
 
     try:
-        refs = compose_references(root, required=False)
-        protected_refs.update(refs.values() if refs else ())
-        print("ROOT_COMPOSE", "absent" if not refs else str(len(refs)), flush=True)
+        root_refs = compose_references(root, required=False, diagnostics=diagnostics)
+        protected_refs.update(root_refs.values() if root_refs else ())
     except (OSError, ValueError) as error:
         blockers.append(f"root Compose: {error}")
+        root_refs = {}
 
+    resolved_refs = {}
     for ref in sorted(protected_refs):
         # A Compose reference may use another spelling of the same local image ID.
         resolved = docker("image", "inspect", "--format", "{{.Id}}", ref)
@@ -294,25 +313,83 @@ def observe(root):
             identity = resolved.stdout.strip()
             if IMAGE_ID.fullmatch(identity):
                 protected_ids.add(identity)
+                resolved_refs[ref] = identity
             else:
                 blockers.append("A retained image reference resolved to an invalid ID")
+        elif "No such image" in resolved.stderr:
+            resolved_refs[ref] = None
+        else:
+            blockers.append(f"Protected image reference lookup failed: {ref}")
 
-    for tag, image_id in candidates.items():
-        if tag in protected_refs or image_id in protected_ids or candidate_digests.get(tag, set()).intersection(protected_refs):
-            blockers.append(f"Container or retained release protects {tag}")
+    local_ids = set(lines("image", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"))
+    if not local_ids or not all(IMAGE_ID.fullmatch(identity) for identity in local_ids):
+        blockers.append("Could not verify local image ID presence")
+    if blockers:
+        raise ValueError("; ".join(blockers))
+    audit = {
+        "containers": sorted(container_audit),
+        "releaseLinks": release_links,
+        "retainedReleases": retained_audit,
+        "rootCompose": root_refs,
+        "protectedResolution": resolved_refs,
+        "protectedLocalIds": sorted(local_ids.intersection(protected_ids)),
+    }
+    return Protection(protected_refs, protected_ids, audit)
+
+
+def remove_exact_tag(tag):
+    if tag not in PINNED:
+        raise ValueError(f"Refusing a Docker removal outside the exact tag allowlist: {tag}")
+    return lines("image", "rm", "--no-prune", tag)
+
+
+def execute(root, apply=False):
+    protection = read_protection(root)
+    candidates = {}
+    for tag in sorted(PINNED):
+        detail = verified_candidate(tag)
+        if detail is None:
+            print("TARGET_ALREADY_ABSENT", tag, flush=True)
+            continue
+        protection.require_unreferenced(tag, detail)
+        candidates[tag] = detail
+        print("VERIFIED_TARGET", tag, *detail, flush=True)
+
+    estimates = reported_unique_sizes()
     estimate = sum(estimates.get(tag, 0) for tag in candidates)
     print(
         "GROUP_REPORTED_NONSHARED_LOWER_ESTIMATE", estimate, "bytes",
         f"images_with_measurements={sum(tag in estimates for tag in candidates)}",
         "individual_nonshared_layers_only", flush=True,
     )
-    for reason in blockers:
-        print("PLAN_BLOCKED", reason, flush=True)
-    print("READ_ONLY_RESULT", "blocked" if blockers else "all_guards_pass", flush=True)
-    return bool(blockers)
+    print("PROTECTED_IMAGE_AUDIT_BEFORE", json.dumps(protection.audit, sort_keys=True), flush=True)
+    print("ORPHAN_IMAGE_PLAN all_guards_pass", f"apply={apply}", f"present={len(candidates)}", flush=True)
+    if not apply:
+        return
+    try:
+        for tag in sorted(candidates):
+            fresh = read_protection(root, diagnostics=False)
+            if fresh.audit != protection.audit:
+                raise ValueError("Protected image audit changed before removal")
+            detail = verified_candidate(tag)
+            if detail is None:
+                print("TARGET_ALREADY_ABSENT", tag, flush=True)
+                continue
+            fresh.require_unreferenced(tag, detail)
+            for line in remove_exact_tag(tag):
+                print("DOCKER_REMOVE_OUTPUT", line, flush=True)
+            if verified_candidate(tag) is not None:
+                raise ValueError(f"Tag still exists after removal: {tag}")
+            print("EXACT_TAG_REMOVED", tag, detail[0], flush=True)
+    finally:
+        after = read_protection(root)
+        print("PROTECTED_IMAGE_AUDIT_AFTER", json.dumps(after.audit, sort_keys=True), flush=True)
+        if after.audit != protection.audit:
+            raise ValueError("Protected image audit changed after removal attempt")
+        print("PROTECTED_IMAGE_AUDIT_UNCHANGED", flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Expected release root")
-    sys.exit(int(observe(Path(sys.argv[1]))))
+    if len(sys.argv) != 3 or sys.argv[2] not in {"true", "false"}:
+        sys.exit("Expected release root and explicit boolean apply")
+    execute(Path(sys.argv[1]), apply=sys.argv[2] == "true")

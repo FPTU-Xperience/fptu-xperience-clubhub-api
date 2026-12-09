@@ -1,23 +1,44 @@
-name: Observe one historical API image group
+name: Verify or remove one historical API image group
 on:
+  push:
+    branches:
+      - ops/orphan-api-image-cleanup-20261209
   workflow_dispatch:
+    inputs:
+      apply:
+        description: Remove only the ten pinned orphan image tags
+        required: true
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
-  group: production-deployment
+  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deployment' || 'validate-orphan-api-image-cleanup' }}
   cancel-in-progress: false
 
 jobs:
-  observe:
-    if: github.ref == 'refs/heads/ops/orphan-api-image-observe-20261209'
+  validate:
+    if: github.ref == 'refs/heads/ops/orphan-api-image-cleanup-20261209'
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test exact tag removal and protection gates
+        run: python3 -B -m unittest discover -s ops -p test_orphan_api_image_cleanup.py
+
+  inspect_or_apply:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ops/orphan-api-image-cleanup-20261209'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Stage read-only image protection and size inspection
+      - name: Stage the reviewed image protection script
         id: package
         shell: bash
         run: |
@@ -30,19 +51,29 @@ jobs:
             cat <<'REMOTE_HEADER'
           set -Eeuo pipefail
           release_root="/${USER}/fptux/legacy/legacy-api"
+          case "${APPLY:-false}" in
+            false|true) apply="${APPLY:-false}" ;;
+            *) echo 'Unexpected apply input' >&2; exit 2 ;;
+          esac
+          printf 'ORPHAN_IMAGE_MODE apply=%s\n' "$apply"
+          echo 'CAPACITY_BEFORE'
           df -PB1 -- "$release_root/releases"
-          python3 -B - "$release_root" <<'FPTUX_IMAGE_OBSERVER_PY'
+          trap 'echo CAPACITY_AFTER; df -PB1 -- "$release_root/releases" || true' EXIT
+          python3 -B - "$release_root" "$apply" <<'FPTUX_IMAGE_OBSERVER_PY'
           REMOTE_HEADER
             cat ops/observe_orphan_api_images.py
             printf '%s\n' 'FPTUX_IMAGE_OBSERVER_PY' 'FPTUX_IMAGE_OBSERVER_OUTPUT'
           } >> "$GITHUB_OUTPUT"
-      - name: Inspect stored tags, retained manifests, and live container IDs
+      - name: Verify pinned image IDs and remove only if requested
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          APPLY: ${{ inputs.apply }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 6m
+          envs: APPLY
+          command_timeout: 15m
           script: ${{ steps.package.outputs.remote_script }}
