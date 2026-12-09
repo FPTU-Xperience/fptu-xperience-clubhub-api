@@ -1,65 +1,59 @@
-name: Plan API artifact cleanup with one rollback
+name: Diagnose retired API source provenance
 on:
-  push:
-    branches:
-      - ops/api-artifact-retention-one-rollback-20261210
   workflow_dispatch:
-    inputs:
-      apply:
-        description: Apply a reviewed exact production artifact plan
-        required: true
-        default: false
-        type: boolean
-      approved_plan:
-        description: SHA-256 printed by a reviewed dry-run plan
-        required: false
-        type: string
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deployment' || 'validate-api-artifact-retention' }}
+  group: production-deployment
   cancel-in-progress: false
 
 jobs:
-  validate:
-    if: github.ref == 'refs/heads/ops/api-artifact-retention-one-rollback-20261210'
+  observe:
+    if: github.ref == 'refs/heads/ops/api-retired-git-provenance-20261210'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Verify fixture data and Git tree package
-        run: |
-          python3 -B -m unittest discover -s ops -p test_api_artifact_retention.py
-          python3 -B ops/prepare_api_artifact_retention.py | sed '1d;$d' | bash -n
-
-  inspect_or_apply:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ops/api-artifact-retention-one-rollback-20261210'
-    needs: validate
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 7
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Package verified Git trees and retention plan script
+      - name: Stage the narrow read-only Git metadata probe
         id: package
-        run: python3 -B ops/prepare_api_artifact_retention.py >> "$GITHUB_OUTPUT"
-      - name: Check exact retirement scope and apply only an approved plan
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -B - <<'PACKAGE_PY' >> "$GITHUB_OUTPUT"
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "ops")
+          from prepare_api_artifact_retention import encode
+          names = ("observe_orphan_api_images", "api_artifact_retention", "probe_api_retired_git")
+          blobs = tuple(encode(Path(f"ops/{name}.py").read_bytes()) for name in names)
+          print("remote_script<<FPTUX_GIT_PROBE_OUTPUT")
+          print("""set -Eeuo pipefail
+          release_root="/${USER}/fptux/legacy/legacy-api"
+          df -PB1 -- "$release_root/releases"
+          python3 -B - "$release_root" <<'FPTUX_GIT_PROBE_PY'
+          import base64, gzip, sys, types
+          def source(blob):
+              return gzip.decompress(base64.b64decode(blob))
+          """)
+          print(f"names = {names!r}\nblobs = {blobs!r}")
+          print("""for name, blob in zip(names[:2], blobs[:2]):
+              module = types.ModuleType(name)
+              sys.modules[name] = module
+              exec(compile(source(blob), name + ".py", "exec"), module.__dict__)
+          exec(compile(source(blobs[2]), names[2] + ".py", "exec"), globals())
+          FPTUX_GIT_PROBE_PY
+          FPTUX_GIT_PROBE_OUTPUT""")
+          PACKAGE_PY
+      - name: Check Git executable, HEAD metadata, and ownership safely
         uses: appleboy/ssh-action@v1.0.3
-        env:
-          APPLY: ${{ inputs.apply }}
-          APPROVED_PLAN: ${{ inputs.approved_plan }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          envs: APPLY,APPROVED_PLAN
-          command_timeout: 25m
+          command_timeout: 4m
           script: ${{ steps.package.outputs.remote_script }}
