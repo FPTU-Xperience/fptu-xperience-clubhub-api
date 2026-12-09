@@ -14,6 +14,7 @@ public sealed class NotificationDbContext(DbContextOptions<NotificationDbContext
         modelBuilder.Entity<Notification>(entity =>
         {
             entity.Property(x => x.RecipientRole).HasMaxLength(60);
+            entity.Property(x => x.RecipientCampus).HasMaxLength(8);
             entity.Property(x => x.EventType).HasMaxLength(100);
             entity.Property(x => x.Title).HasMaxLength(250);
             entity.Property(x => x.Message).HasMaxLength(2000);

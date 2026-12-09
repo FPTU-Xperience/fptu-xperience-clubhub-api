@@ -29,7 +29,7 @@ public static class ClubSemesterPlanEndpoints
     private static async Task<IResult> GetAsync(int clubId, string semesterId, ClubDbContext db,
         ClaimsPrincipal user, HttpContext http, [FromServices] SemesterCatalogClient catalog, CancellationToken cancellationToken)
     {
-        if (!await db.CanManageMembershipsAsync(clubId, user, cancellationToken)) return Results.Forbid();
+        if (!await db.CanManageMembershipsAsync(clubId, user, cancellationToken, http)) return Results.Forbid();
         SemesterReference? semester;
         try { semester = await catalog.ResolveAsync(semesterId, http, cancellationToken); }
         catch (HttpRequestException) { return ApiOperations.Error(503, "SEMESTER_SERVICE_UNAVAILABLE", "Semester catalog is unavailable."); }
@@ -42,7 +42,7 @@ public static class ClubSemesterPlanEndpoints
     private static async Task<IResult> SaveAsync(int clubId, string semesterId, SaveClubSemesterPlanRequest request,
         ClubDbContext db, ClaimsPrincipal user, HttpContext http, [FromServices] SemesterCatalogClient catalog, CancellationToken cancellationToken)
     {
-        if (!await db.CanManageMembershipsAsync(clubId, user, cancellationToken)) return Results.Forbid();
+        if (!await db.CanManageMembershipsAsync(clubId, user, cancellationToken, http)) return Results.Forbid();
         if (!await db.Clubs.AnyAsync(x => x.Id == clubId && x.IsActive && x.DeletedAtUtc == null, cancellationToken))
             return ApiOperations.Error(409, "CLUB_INACTIVE", "The club must be active.");
         if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Trim().Length > 200

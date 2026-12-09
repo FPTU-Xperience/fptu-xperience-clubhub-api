@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Messaging;
 using ClubService.Data;
 using ClubService.Endpoints;
 using ClubService.Models;
@@ -24,9 +25,11 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NotificationService.Data;
+using NotificationService.Consumers;
 using NotificationService.Endpoints;
 using NotificationService.Models;
 using NSubstitute;
+using ReportService.Clients;
 using ReportService.Data;
 using ReportService.Endpoints;
 using ReportService.Models;
@@ -186,6 +189,38 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.Equal(HttpStatusCode.NoContent, (await owner.PutAsync(path + "/read-all", null)).StatusCode);
         Assert.Equal(0, await Unread(owner));
         Assert.Equal(1, await Unread(other));
+    }
+
+    [Fact]
+    public async Task ReportNotificationsAreVisibleOnlyToStudentAffairsOfTheReportsCampus()
+    {
+        await using var app = await CreateAdminContractAppAsync();
+        using var payload = JsonDocument.Parse("""{"workflowStage":"FinalReview","campusCode":"HAN","clubName":"Club one","period":"FALL2026"}""");
+        var notification = Assert.Single(RedisStreamNotificationConsumer.CreateNotifications(EventRoutingKeys.ReportSubmitted, payload.RootElement));
+        Assert.Equal(CampusCodes.Hanoi, notification.RecipientCampus);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();
+            db.Notifications.AddRange(notification,
+                new Notification { RecipientRole = AuthRoles.StudentAffairsAdmin, EventType = EventRoutingKeys.ReportSubmitted, Title = "Legacy report" },
+                new Notification { RecipientRole = AuthRoles.StudentAffairsAdmin, EventType = EventRoutingKeys.ReportDeadlineReminder, Title = "Shared reminder" });
+            await db.SaveChangesAsync();
+        }
+
+        using var local = CreateAdminContractClient(app, 100, AuthRoles.StudentAffairsAdmin, CampusCodes.Hanoi);
+        using var foreign = CreateAdminContractClient(app, 101, AuthRoles.StudentAffairsAdmin, CampusCodes.Danang);
+        const string inbox = "/api/notifications/inbox";
+        var localItems = (await local.GetFromJsonAsync<JsonElement>(inbox)).GetProperty("items");
+        Assert.Equal(notification.Id, Assert.Single(localItems.EnumerateArray(),
+            item => item.GetProperty("eventType").GetString() == EventRoutingKeys.ReportSubmitted).GetProperty("id").GetInt32());
+        var foreignItems = (await foreign.GetFromJsonAsync<JsonElement>(inbox)).GetProperty("items");
+        Assert.DoesNotContain(foreignItems.EnumerateArray(), item => item.GetProperty("eventType").GetString() == EventRoutingKeys.ReportSubmitted);
+        Assert.Contains(foreignItems.EnumerateArray(), item => item.GetProperty("eventType").GetString() == EventRoutingKeys.ReportDeadlineReminder);
+        Assert.DoesNotContain((await foreign.GetFromJsonAsync<JsonElement>("/api/notifications")).EnumerateArray(),
+            item => item.GetProperty("eventType").GetString() == EventRoutingKeys.ReportSubmitted);
+        Assert.Equal(HttpStatusCode.Forbidden, (await foreign.GetAsync($"/api/notifications/{notification.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await foreign.PutAsync($"{inbox}/{notification.Id}/read", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await local.PutAsync($"{inbox}/{notification.Id}/read", null)).StatusCode);
     }
 
     [SkippableTheory]
@@ -454,11 +489,70 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.Equal("general-api", deadlines.GetProperty("RateLimiterPolicy").GetString());
     }
 
-    private static HttpClient CreateAdminContractClient(WebApplication app, int userId, string role)
+    private static HttpClient CreateAdminContractClient(WebApplication app, int userId, string role, string? campus = null)
     {
         var client = app.GetTestClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(userId, role));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(userId, role, campus));
         return client;
+    }
+
+    [Fact]
+    public async Task ReportListUsesCampusAndMatchesLegacySemesterCodes()
+    {
+        await using var app = await CreateAdminContractAppAsync();
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ReportDbContext>();
+            db.Reports.AddRange(
+                new Report { Id = 2, ClubId = 1, Period = "FA26", Status = ReportStatuses.Approved },
+                new Report { Id = 3, ClubId = 1, Period = "FALL2026", Status = ReportStatuses.Approved },
+                new Report { Id = 4, ClubId = 2, Period = "FALL2026", Status = ReportStatuses.Approved },
+                new Report { Id = 5, ClubId = 1, Period = "FA25", Status = ReportStatuses.Approved });
+            await db.SaveChangesAsync();
+        }
+
+        var tokens = new JwtTokenFactory(Microsoft.Extensions.Options.Options.Create(new JwtOptions
+        {
+            Issuer = "ClubReportHub",
+            Audience = "ClubReportHub.Client",
+            SigningKey = SigningKey
+        }));
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            tokens.CreateToken(101, "staff", "Campus staff", [AuthRoles.StudentAffairsAdmin],
+                campusCode: CampusCodes.Hanoi).AccessToken);
+
+        var list = await client.GetFromJsonAsync<JsonElement>("/api/reports?page=1&pageSize=20&period=FALL2026");
+        Assert.Equal(2, list.GetProperty("total").GetInt32());
+        Assert.All(list.GetProperty("items").EnumerateArray(),
+            report => Assert.Equal(1, report.GetProperty("clubId").GetInt32()));
+
+        var summary = await client.GetFromJsonAsync<JsonElement>("/api/reports/aggregate?period=FA2026");
+        Assert.Single(summary.GetProperty("clubs").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task OrdinaryMemberCanReadApprovedActivityReportsWithoutFinancialAmountsOrPrivateFinancialReports()
+    {
+        await using var app = await CreateAdminContractAppAsync(new ClubAccessSnapshot(1, "Club one", false, false, true, []));
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ReportDbContext>();
+            db.Reports.AddRange(
+                new Report { Id = 2, ClubId = 1, Status = ReportStatuses.Approved, Details = [new ReportDetail { BudgetSpent = 500m }] },
+                new Report { Id = 3, ClubId = 1, Status = ReportStatuses.Approved, ReportType = "Financial Report", ExecutiveSummary = "Private expenses" });
+            await db.SaveChangesAsync();
+        }
+
+        using var member = CreateAdminContractClient(app, 101, AuthRoles.ClubMember);
+        var payload = await member.GetFromJsonAsync<JsonElement>("/api/reports?page=1&pageSize=20");
+        var report = Assert.Single(payload.GetProperty("items").EnumerateArray());
+        Assert.Equal(2, report.GetProperty("id").GetInt32());
+        Assert.Equal(0m, report.GetProperty("totalBudgetSpent").GetDecimal());
+        Assert.False(report.GetProperty("canViewFinance").GetBoolean());
+        var summary = await member.GetFromJsonAsync<JsonElement>("/api/reports/summary");
+        Assert.Equal(1, summary.GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/reports/3")).StatusCode);
     }
 
     private static Task<WebApplication> CreateAdminContractAppAsync(params ClubAccessSnapshot[] access) =>
@@ -482,6 +576,24 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         builder.Services.AddDbContext<ReportDbContext>(options => options.UseInMemoryDatabase(dbName + "-report"));
         builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
         builder.Services.AddSingleton(CreateClubAccessClient(access));
+        builder.Services.AddSingleton(new ClubDirectoryClient(CreateFakeHttpClient(request =>
+        {
+            var clubs = new[]
+            {
+                new ClubDirectorySnapshot(1, "Club one", true) { CampusCode = CampusCodes.Hanoi },
+                new ClubDirectorySnapshot(2, "Club two", true) { CampusCode = CampusCodes.HoChiMinh }
+            };
+            if (int.TryParse(request.RequestUri?.Segments.LastOrDefault(), out var clubId))
+            {
+                var club = clubs.FirstOrDefault(item => item.Id == clubId);
+                return club is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(club) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(clubs)
+            };
+        }), Microsoft.Extensions.Logging.Abstractions.NullLogger<ClubDirectoryClient>.Instance));
         if (redis is not null) builder.Services.AddSingleton(redis);
         var app = builder.Build();
         app.UseAuthentication();

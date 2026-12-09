@@ -23,6 +23,7 @@ public sealed record ActivityResponse(
     public Guid? FundingReservationId { get; init; }
     public decimal? RawBudget { get; init; }
     public bool IsInternal { get; init; } = true;
+    public bool UsesCampusOperations { get; init; }
     public ActivityTimeline? Timeline { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PublicationStatus { get; init; } = "LEGACY";

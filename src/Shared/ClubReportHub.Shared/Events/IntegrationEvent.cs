@@ -77,7 +77,8 @@ public sealed record ReportSubmittedEvent(
     string Status,
     int? RecipientUserId,
     string WorkflowStage = "Standard",
-    IReadOnlyCollection<int>? RecipientUserIds = null)
+    IReadOnlyCollection<int>? RecipientUserIds = null,
+    string? CampusCode = null)
     : IntegrationEvent(EventId, OccurredAtUtc), ICorrelatedEvent
 {
     string? ICorrelatedEvent.EntityId => ReportId.ToString();

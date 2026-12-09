@@ -147,6 +147,8 @@ public static class MembershipEndpoints
                     existing.DeletedByUserId = userId;
                     await db.SaveChangesAsync(cancellationToken);
                 }
+                else if (existing.Status == ClubMembershipStatuses.Pending)
+                    return ApiOperations.Error(409, "CLUB_APPLICATION_PENDING", "Hồ sơ gia nhập đã được gửi và đang chờ xét duyệt.");
                 else return Results.Conflict(new { message = $"Membership request already exists with status {existing.Status}." });
             }
             var previousId = existing?.Id ?? await db.ClubMemberships.IgnoreQueryFilters()

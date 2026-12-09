@@ -12,6 +12,19 @@ namespace AdminService.IntegrationTests;
 public sealed class AuditAndHealthRegressionTests
 {
     [Fact]
+    public async Task AuditSearch_RejectsLongInputAndTreatsEmojiAsARealFilter()
+    {
+        await using var factory = new AdminApiFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "admin");
+        const string endpoint = "/api/v1/admin/audit-events?search=";
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(endpoint + new string('x', 500))).StatusCode);
+        var matches = await client.GetFromJsonAsync<JsonElement>(endpoint + Uri.EscapeDataString("🧪"));
+        Assert.Equal(0, matches.GetProperty("pagination").GetProperty("totalItems").GetInt32());
+    }
+
+    [Fact]
     public async Task AuditEvents_WithNumericBooleanAndNullMetadata_Returns200AndStringifiedMetadata()
     {
         await using var factory = new AdminApiFactory();

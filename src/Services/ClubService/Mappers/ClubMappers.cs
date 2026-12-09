@@ -7,6 +7,20 @@ namespace ClubService.Mappers;
 
 public static class ClubMappers
 {
+    private static string? DisplayScheduleLabel(string? label)
+    {
+        const string prefix = "Hằng tuần: ";
+        if (label is null || !label.StartsWith(prefix, StringComparison.Ordinal)) return label;
+        var separator = label.IndexOf(" | ", StringComparison.Ordinal);
+        if (separator < prefix.Length) return label;
+
+        var days = label[prefix.Length..separator].Split(", ");
+        if (days.Any(day => day.Length != 1 || day[0] is < '1' or > '7')) return label;
+
+        return prefix + string.Join(", ", days.Select(day => day == "7" ? "Chủ nhật" : $"Thứ {day[0] - '0' + 1}"))
+            + label[separator..];
+    }
+
     // ========================================================================
     // Club Mappers
     // ========================================================================
@@ -42,7 +56,7 @@ public static class ClubMappers
             club.ContactEmail,
             club.ContactPhone,
             club.IsActive,
-            club.ScheduleLabel,
+            DisplayScheduleLabel(club.ScheduleLabel),
             club.IsRecruiting,
             managers,
             members,
@@ -93,7 +107,7 @@ public static class ClubMappers
             club.LogoUrl,
             club.ContactEmail,
             club.ContactPhone,
-            club.ScheduleLabel,
+            DisplayScheduleLabel(club.ScheduleLabel),
             club.IsRecruiting,
             memberCount,
             club.IsActive,
@@ -126,7 +140,7 @@ public static class ClubMappers
             club.Category,
             club.Description,
             club.LogoUrl,
-            club.ScheduleLabel,
+            DisplayScheduleLabel(club.ScheduleLabel),
             club.IsRecruiting,
             club.CoverImageUrl,
             club.ExpectedLocation,

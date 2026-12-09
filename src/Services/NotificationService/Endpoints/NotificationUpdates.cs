@@ -9,7 +9,9 @@ namespace NotificationService.Endpoints;
 internal static class NotificationUpdates
 {
     internal static string UserChannel(int id) => $"notifications:inbox:user:{id}";
-    internal static string RoleChannel(string role) => $"notifications:inbox:role:{role.ToUpperInvariant()}";
+    internal static string RoleChannel(string role, string? campus = null) => campus is null
+        ? $"notifications:inbox:role:{role.ToUpperInvariant()}"
+        : $"notifications:inbox:role:{role.ToUpperInvariant()}:{campus}";
 
     internal static async Task PublishAsync(ISubscriber redis, IEnumerable<string> channels, ILogger logger)
     {
@@ -32,7 +34,10 @@ internal static class NotificationUpdates
             return;
         }
         var roles = await NotificationExtensions.GetRecipientRolesAsync(http.User, access, http, ct);
-        var channels = roles.Select(RoleChannel).Append(UserChannel(http.User.GetUserId())).Distinct()
+        var roleChannels = roles.Select(role => RoleChannel(role));
+        if (roles.Contains(AuthRoles.StudentAffairsAdmin) && NotificationExtensions.RecipientCampus(http.User) is { } campus)
+            roleChannels = roleChannels.Append(RoleChannel(AuthRoles.StudentAffairsAdmin, campus));
+        var channels = roleChannels.Append(UserChannel(http.User.GetUserId())).Distinct()
             .Select(RedisChannel.Literal).ToArray();
         var updates = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
         void OnUpdate(RedisChannel channel, RedisValue value) => updates.Writer.TryWrite(true);

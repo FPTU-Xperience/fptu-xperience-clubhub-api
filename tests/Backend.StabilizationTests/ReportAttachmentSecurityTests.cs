@@ -7,6 +7,25 @@ namespace Backend.StabilizationTests;
 
 public sealed class ReportAttachmentSecurityTests
 {
+    [Fact]
+    public void ReportMappers_RedactsFinancialDataForOrdinaryActivityReports()
+    {
+        var report = new Report
+        {
+            ReportType = "CLUB_ACTIVITY",
+            BudgetProposalId = 12,
+            BudgetRequestedAmount = 250m,
+            Details = [new ReportDetail { ActivityName = "Activity", BudgetSpent = 250m }]
+        };
+
+        var restricted = ReportMappers.ToResponse(report, includeFinance: false);
+        Assert.False(restricted.CanViewFinance);
+        Assert.Null(restricted.BudgetProposalId);
+        Assert.Null(restricted.BudgetRequestedAmount);
+        Assert.Equal(0m, restricted.TotalBudgetSpent);
+        Assert.Null(Assert.Single(restricted.Details).BudgetSpent);
+        Assert.Equal(250m, ReportMappers.ToResponse(report, includeFinance: true).TotalBudgetSpent);
+    }
     private static readonly string TestStorageRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "test_attachments"));
 
     [Fact]

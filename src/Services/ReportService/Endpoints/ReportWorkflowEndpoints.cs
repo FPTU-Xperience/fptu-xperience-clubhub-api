@@ -101,6 +101,10 @@ public static class ReportWorkflowEndpoints
         report.UpdatedAtUtc = DateTimeOffset.UtcNow;
         report.Version++;
 
+        var directory = httpContext.RequestServices.GetService<ClubDirectoryClient>();
+        var campus = report.Status == ReportStatuses.UnderReview && directory is not null
+            ? await directory.GetClubCampusAsync(report.ClubId, httpContext)
+            : null;
         db.AddOutboxMessage(new ReportSubmittedEvent(
             Guid.NewGuid(),
             DateTimeOffset.UtcNow,
@@ -114,7 +118,8 @@ public static class ReportWorkflowEndpoints
                 ? authorAccess.ManagerUserIds.Cast<int?>().FirstOrDefault()
                 : null,
             isFutureEvent ? "FinanceReview" : "Standard",
-            isFutureEvent ? authorAccess.TreasurerUserIds : null), EventRoutingKeys.ReportSubmitted, httpContext.GetCorrelationId());
+            isFutureEvent ? authorAccess.TreasurerUserIds : null,
+            CampusCode: campus), EventRoutingKeys.ReportSubmitted, httpContext.GetCorrelationId());
 
         AuditHelper.AddAudit(db, report.Id, "Submit", user.GetUserId(), "Report submitted for review.");
         await db.SaveChangesAsync(cancellationToken);
@@ -259,6 +264,8 @@ public static class ReportWorkflowEndpoints
             }
         }
 
+        var directory = httpContext.RequestServices.GetService<ClubDirectoryClient>();
+        var campus = directory is null ? null : await directory.GetClubCampusAsync(report.ClubId, httpContext);
         report.Status = ReportStatuses.UnderReview;
         report.ReviewedByUserId = user.GetUserId();
         report.ReviewedAtUtc = DateTimeOffset.UtcNow;
@@ -275,7 +282,7 @@ public static class ReportWorkflowEndpoints
             user.GetUserId(),
             report.Status,
             null,
-            isFutureEvent ? "FinalReview" : "Standard"), EventRoutingKeys.ReportSubmitted, httpContext.GetCorrelationId());
+            isFutureEvent ? "FinalReview" : "Standard", CampusCode: campus), EventRoutingKeys.ReportSubmitted, httpContext.GetCorrelationId());
 
         AuditHelper.AddAudit(db, report.Id, "ManagerReview", user.GetUserId(), "Report forwarded to Student Affairs for final approval.");
         await db.SaveChangesAsync(cancellationToken);

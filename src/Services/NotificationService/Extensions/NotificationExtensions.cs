@@ -1,4 +1,5 @@
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Messaging;
 using NotificationService.Contracts;
 using NotificationService.Models;
 using System.Security.Claims;
@@ -47,8 +48,26 @@ public static class NotificationExtensions
             return null;
         }
 
-        query = query.Where(x => x.RecipientUserId == userId || (x.RecipientRole != null && roles.Contains(x.RecipientRole)));
+        query = ScopeInbox(query, user, roles);
         return ApplyRequestedRecipientFilters(query, recipientUserId, normalizedRole);
+    }
+
+    public static string? RecipientCampus(ClaimsPrincipal user)
+    {
+        var campus = CampusCodes.Normalize(user.FindFirstValue("campus"), "");
+        return CampusCodes.FiveCampuses.Contains(campus) ? campus : null;
+    }
+
+    public static IQueryable<Notification> ScopeInbox(
+        IQueryable<Notification> query, ClaimsPrincipal user, IReadOnlyCollection<string> roles)
+    {
+        var userId = user.GetUserId();
+        var campus = RecipientCampus(user);
+        return query.Where(row => row.RecipientUserId == userId ||
+            (row.RecipientUserId == null && row.RecipientRole != null && roles.Contains(row.RecipientRole) &&
+                ((row.RecipientCampus == null &&
+                    (row.RecipientRole != AuthRoles.StudentAffairsAdmin || row.EventType != EventRoutingKeys.ReportSubmitted)) ||
+                    (campus != null && row.RecipientCampus == campus))));
     }
 
     public static IQueryable<Notification> ApplyRequestedRecipientFilters(
@@ -85,8 +104,12 @@ public static class NotificationExtensions
         }
 
         var userId = user.GetUserId();
+        var campus = RecipientCampus(user);
         return notification.RecipientUserId == userId
-            || (notification.RecipientRole is not null && roles.Contains(notification.RecipientRole));
+            || (notification.RecipientUserId is null && notification.RecipientRole is not null &&
+                roles.Contains(notification.RecipientRole) &&
+                (notification.RecipientCampus is { } scope ? scope == campus :
+                    notification.RecipientRole != AuthRoles.StudentAffairsAdmin || notification.EventType != EventRoutingKeys.ReportSubmitted));
     }
 
     public static bool IsNotificationAdmin(ClaimsPrincipal user)

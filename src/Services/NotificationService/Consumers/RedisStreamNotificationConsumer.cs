@@ -339,10 +339,12 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
 
                 await db.SaveChangesAsync(cancellationToken);
                 await NotificationUpdates.PublishAsync(_redis.GetSubscriber(), notifications
-                    .Where(notification => notification.RecipientUserId.HasValue || notification.RecipientRole is not null)
+                    .Where(notification => notification.RecipientUserId.HasValue || (notification.RecipientRole is not null &&
+                        (notification.RecipientRole != AuthRoles.StudentAffairsAdmin || notification.EventType != EventRoutingKeys.ReportSubmitted ||
+                            notification.RecipientCampus is not null)))
                     .Select(notification => notification.RecipientUserId is int id
                         ? NotificationUpdates.UserChannel(id)
-                        : NotificationUpdates.RoleChannel(notification.RecipientRole!)), _logger);
+                        : NotificationUpdates.RoleChannel(notification.RecipientRole!, notification.RecipientCampus)), _logger);
                 await AcknowledgeMessageAsync(redisEntryId);
 
                 msgStopwatch.Stop();
@@ -533,6 +535,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 return [new Notification
                 {
                     RecipientRole = AuthRoles.StudentAffairsAdmin,
+                    RecipientCampus = GetReportCampus(root),
                     EventType = routingKey,
                     Title = "Hồ sơ sự kiện đang chờ phê duyệt cuối",
                     Message = $"{GetString(root, "clubName")} đã nộp hồ sơ sự kiện và ngân sách cho kỳ {GetString(root, "period")}."
@@ -585,6 +588,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 RecipientRole = GetInt(root, "recipientUserId") is null
                     ? (GetString(root, "status") == "Submitted" ? AuthRoles.ClubManager : AuthRoles.StudentAffairsAdmin)
                     : null,
+                RecipientCampus = GetString(root, "status") == "Submitted" ? null : GetReportCampus(root),
                 EventType = routingKey,
                 Title = GetString(root, "status") == "Submitted" ? "Báo cáo đang chờ chủ nhiệm xét duyệt" : "Báo cáo đang chờ phê duyệt cuối",
                 Message = $"{GetString(root, "clubName")} đã nộp báo cáo kỳ {GetString(root, "period")}."
@@ -646,6 +650,12 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
                 Message = "Hệ thống vừa ghi nhận một sự kiện mới."
             }
         }];
+    }
+
+    private static string? GetReportCampus(JsonElement root)
+    {
+        var campus = CampusCodes.Normalize(GetString(root, "campusCode"), "");
+        return CampusCodes.FiveCampuses.Contains(campus) ? campus : null;
     }
 
     internal static string? NotificationTargetPath(string routingKey, JsonElement root)

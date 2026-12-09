@@ -14,6 +14,30 @@ public sealed class SettingsTests(AdminApiFactory factory) : IClassFixture<Admin
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    [Theory]
+    [InlineData("/api/v1/admin/settings")]
+    [InlineData("/api/settings")]
+    [InlineData("/api/admin/settings")]
+    [InlineData("/api/v1/admin/health/stats")]
+    [InlineData("/api/health/stats")]
+    [InlineData("/api/admin/health/stats")]
+    public async Task SystemConfigurationAndHealth_AreRestrictedToSystemAdmin(string path)
+    {
+        using var affairs = CreateClient("student-affairs");
+        Assert.Equal(HttpStatusCode.Forbidden, (await affairs.GetAsync(path)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("invalid-domain", "https://fap.fpt.edu.vn")]
+    [InlineData("fpt.edu.vn", "javascript:invalid")]
+    [InlineData("fpt.edu.vn", "http://fap.fpt.edu.vn")]
+    public async Task Admin_CannotSaveInvalidDomainOrTimetableUrl(string googleDomain, string timetableUrl)
+    {
+        using var admin = CreateClient("admin");
+        var response = await admin.PutAsJsonAsync("/api/v1/admin/settings", new { googleDomain, timetableUrl });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     [Fact]
     public async Task DiscoveryCaptureSettingsApplyToStudentInteractionsWithRoleAndVersionChecks()
     {
