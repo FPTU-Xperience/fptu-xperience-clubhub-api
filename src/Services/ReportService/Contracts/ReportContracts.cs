@@ -131,7 +131,7 @@ public sealed record AddAttachmentRequest(
     long SizeBytes,
     string? StoragePath = null);
 
-public sealed record ReviewRequest(string? Feedback);
+public sealed record ReviewRequest(string? Feedback, int? ExpectedVersion = null);
 
 public sealed record LinkFutureEventBudgetRequest(
     int BudgetProposalId,

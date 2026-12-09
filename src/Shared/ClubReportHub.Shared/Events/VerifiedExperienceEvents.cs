@@ -35,6 +35,9 @@ public sealed record ExperienceNotificationEvent(Guid EventId, DateTimeOffset Oc
 public sealed record ClubPausedEvent(Guid EventId, DateTimeOffset OccurredAtUtc, int ClubId,
     string CampusCode, int ActorId, string Reason) : IntegrationEvent(EventId, OccurredAtUtc);
 
+public sealed record ClubDisbandedEvent(Guid EventId, DateTimeOffset OccurredAtUtc, int ClubId,
+    int RequestId, string CampusCode, int ActorId, string Reason) : IntegrationEvent(EventId, OccurredAtUtc);
+
 public static class ExperienceRoutingKeys
 {
     public const string ClosingDutyXp = "experience.closing-duty.review";
@@ -44,4 +47,5 @@ public static class ExperienceRoutingKeys
     public const string SourceCancelled = "experience.source.cancelled";
     public const string Notification = "experience.notification";
     public const string ClubPaused = "club.lifecycle.paused";
+    public const string ClubDisbanded = "club.lifecycle.disbanded";
 }

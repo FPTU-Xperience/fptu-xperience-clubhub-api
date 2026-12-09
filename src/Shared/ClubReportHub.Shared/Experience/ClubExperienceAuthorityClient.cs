@@ -8,8 +8,20 @@ public sealed record ClubExperienceAuthority(int ClubId, string Name, string Cam
     bool IsApprovedMember, DateTimeOffset? JoinedAt);
 public sealed record ClubMembersAtRequest(DateTimeOffset AtUtc, int[] UserIds);
 public sealed record ClubPauseProof(Guid TransitionId, int ClubId, string CampusCode, DateTimeOffset PausedAtUtc, DateTimeOffset? ReactivatedAtUtc);
+public sealed record ClubDisbandProof(int RequestId, int ClubId, string CampusCode, int ActorId, DateTimeOffset ExecutedAtUtc);
 public sealed class ClubExperienceAuthorityClient(HttpClient client, IConfiguration configuration)
 {
+    public async Task<ClubDisbandProof> DisbandAsync(int clubId, int requestId, CancellationToken ct)
+    {
+        var secret = configuration["Security:InternalWorkflowToken"];
+        if (string.IsNullOrWhiteSpace(secret)) throw new HttpRequestException("Club authority is unconfigured.");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"api/internal/experience/clubs/{clubId}/disbands/{requestId}");
+        request.Headers.Add("X-Internal-Workflow-Token", secret);
+        using var response = await client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<ClubDisbandProof>(ct) ?? throw new HttpRequestException("Invalid club disband proof.");
+    }
+
     public async Task<ClubPauseProof> PauseAsync(int clubId, Guid id, CancellationToken ct)
     {
         var secret = configuration["Security:InternalWorkflowToken"];

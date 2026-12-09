@@ -255,7 +255,8 @@ public sealed record JoinClubRequest(
     IReadOnlyDictionary<string, string>? AdditionalInfo,
     bool AcceptedClubRules,
     bool CommittedToParticipate,
-    [StringLength(1000)] string? Message);
+    [StringLength(1000)] string? Message,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? InvitationId = null);
 
 public sealed record ReviewClubMembershipRequest([StringLength(1000)] string? Note, Guid? ExpectedVersion = null);
 

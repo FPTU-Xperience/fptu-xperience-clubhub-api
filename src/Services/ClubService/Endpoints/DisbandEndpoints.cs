@@ -1,5 +1,8 @@
 using System.Security.Claims;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Data;
+using ClubReportHub.Shared.Events;
+using ClubReportHub.Shared.Experience;
 using ClubService.Contracts;
 using ClubService.Data;
 using ClubService.Extensions;
@@ -17,6 +20,8 @@ public static class DisbandEndpoints
 {
     public static void MapDisbandEndpoints(this WebApplication app)
     {
+        app.MapGet("/api/internal/experience/clubs/{clubId:int}/disbands/{requestId:int}", Proof)
+            .AllowAnonymous().ExcludeFromDescription();
         var clubs = app.MapGroup("/api/clubs")
             .WithTags("Club Disband")
             .RequireAuthorization(AuthPolicies.BusinessAccess);
@@ -76,6 +81,10 @@ public static class DisbandEndpoints
         if (!isOwner)
             return Results.Forbid();
 
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason) || reason.Length > 1000)
+            return Results.BadRequest(new { message = "Enter a disband reason of up to 1000 characters." });
+
         var existingRequest = await db.ClubDisbandRequests
             .AnyAsync(x => x.ClubId == clubId && x.Status == ClubDisbandStatuses.Pending, ct);
 
@@ -87,27 +96,21 @@ public static class DisbandEndpoints
             ClubId = clubId,
             RequesterUserId = userId,
             RequesterName = userName,
-            Reason = request.Reason,
+            Reason = reason,
             Status = ClubDisbandStatuses.Pending,
             RequestedAtUtc = DateTimeOffset.UtcNow
         };
 
-        club.ConcurrencyToken = Guid.NewGuid();
-
-        try
+        return await ApiOperations.ExecuteAsync(http, db, new { clubId, reason }, async () =>
         {
+            club.ConcurrencyToken = Guid.NewGuid();
             await db.SaveChangesAsync(ct);
             db.ClubDisbandRequests.Add(disbandRequest);
             await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException)
-        {
-            return Results.Conflict(new { message = "A pending disband request already exists for this club" });
-        }
-
-        return Results.Created(
-            $"/api/clubs/disband-requests/{disbandRequest.Id}",
-            ClubMappers.ToDisbandRequestResponse(disbandRequest, club.Name));
+            return Results.Created(
+                $"/api/clubs/disband-requests/{disbandRequest.Id}",
+                ClubMappers.ToDisbandRequestResponse(disbandRequest, club.Name));
+        }, ct, required: false);
     }
 
     /// <summary>
@@ -190,20 +193,36 @@ public static class DisbandEndpoints
         disbandRequest.Status = ClubDisbandStatuses.Approved;
         disbandRequest.AdminNote = request.AdminNote;
         disbandRequest.ReviewedByUserId = reviewerUserId;
-        disbandRequest.ReviewedAtUtc = DateTimeOffset.UtcNow;
-        disbandRequest.ExecutedAtUtc = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        disbandRequest.ReviewedAtUtc = now;
+        disbandRequest.ExecutedAtUtc = now;
 
         disbandRequest.Club.IsActive = false;
-        disbandRequest.Club.DeletedAtUtc = DateTimeOffset.UtcNow;
+        disbandRequest.Club.DeletedAtUtc = now;
         disbandRequest.Club.DeletedByUserId = reviewerUserId;
+        disbandRequest.Club.ConcurrencyToken = Guid.NewGuid();
+        db.AddOutboxMessage(new ClubDisbandedEvent(Guid.NewGuid(), now, disbandRequest.ClubId, disbandRequest.Id,
+            disbandRequest.Club.CampusCode, reviewerUserId, disbandRequest.Reason ?? "Club disbanded"), ExperienceRoutingKeys.ClubDisbanded);
 
-        await db.SaveChangesAsync(ct);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return ApiOperations.Error(409, "DISBAND_CHANGED", "Reload the disband request before deciding."); }
 
         logger.LogInformation(
             "Club {ClubId} ({ClubName}) disbanded and approved by admin {AdminId}",
             disbandRequest.ClubId, disbandRequest.Club.Name, reviewerUserId);
 
         return Results.Ok(ClubMappers.ToDisbandRequestResponse(disbandRequest, disbandRequest.Club.Name));
+    }
+
+    private static async Task<IResult> Proof(int clubId, int requestId, ClubDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct)
+    {
+        if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+        var proof = await db.ClubDisbandRequests.IgnoreQueryFilters().AsNoTracking()
+            .Where(row => row.Id == requestId && row.ClubId == clubId && row.Status == ClubDisbandStatuses.Approved
+                && row.ExecutedAtUtc.HasValue && row.ReviewedByUserId.HasValue && row.Club.DeletedAtUtc == row.ExecutedAtUtc)
+            .Select(row => new ClubDisbandProof(row.Id, row.ClubId, row.Club.CampusCode, row.ReviewedByUserId!.Value, row.ExecutedAtUtc!.Value))
+            .SingleOrDefaultAsync(ct);
+        return proof is null ? Results.NotFound() : Results.Ok(proof);
     }
 
     /// <summary>
@@ -236,8 +255,10 @@ public static class DisbandEndpoints
         disbandRequest.AdminNote = request.AdminNote;
         disbandRequest.ReviewedByUserId = reviewerUserId;
         disbandRequest.ReviewedAtUtc = DateTimeOffset.UtcNow;
+        disbandRequest.Club.ConcurrencyToken = Guid.NewGuid();
 
-        await db.SaveChangesAsync(ct);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return ApiOperations.Error(409, "DISBAND_CHANGED", "Reload the disband request before deciding."); }
 
         logger.LogInformation(
             "Club {ClubId} disband request rejected by admin {AdminId}",
