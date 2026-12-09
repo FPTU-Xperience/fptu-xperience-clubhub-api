@@ -1,4 +1,4 @@
-name: Check production volume capacity
+name: Inventory production storage artifacts
 on:
   workflow_dispatch:
 permissions:
@@ -8,12 +8,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   observe:
-    if: github.ref == 'refs/heads/ops/personal-attendance-storage-20261209'
+    if: github.ref == 'refs/heads/ops/production-storage-inventory-20261209'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 7
     steps:
-      - name: Read storage and unused build artifacts
+      - name: Read filesystem, SQL backup, and release artifact inventory
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -25,6 +25,7 @@ jobs:
           script: |
             set -Eeuo pipefail
             df -PB1 / /tmp /dev/shm /var/lib/docker
+            df -Pi / /tmp /var/lib/docker
             findmnt -no SOURCE,FSTYPE,OPTIONS /
             lsblk -bo NAME,PKNAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS
             if [ "$(id -u)" -eq 0 ]; then
@@ -39,13 +40,116 @@ jobs:
             "${admin[@]}" vgs --noheadings --units b -o vg_name,vg_size,vg_free
             "${admin[@]}" lvs --noheadings --units b -o vg_name,lv_name,lv_size
             journalctl --disk-usage || true
-            docker image ls --filter dangling=true --format 'DANGLING_IMAGE {{.ID}} {{.Size}}'
             docker system df
             release_root="/${USER}/fptux/legacy/legacy-api"
-            for link in current previous; do
-              if [ -L "${release_root}/${link}" ]; then
-                echo "PROTECTED_RELEASE ${link} $(basename "$(readlink -f "${release_root}/${link}")")"
-              fi
-            done
-            docker ps -a --format 'CONTAINER_IMAGE {{.Names}} {{.Image}} {{.Status}}'
-            docker image ls --format 'STORED_IMAGE {{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}'
+            docker_root="$(docker info --format '{{.DockerRootDir}}')"
+            sql_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}' clubreporthub-sqlserver)"
+            test -n "$sql_mount"
+            printf 'SQL_BACKUP_MOUNT %s -> /var/opt/mssql\n' "$sql_mount"
+            df -PB1 -- "$sql_mount" "$docker_root" "$release_root"
+            df -Pi -- "$sql_mount" "$docker_root" "$release_root"
+            running_images="$(docker ps --format '{{.Image}}')"
+            docker ps --format 'RUNNING_CONTAINER_IMAGE {{.Names}} {{.Image}} {{.Status}}'
+            failed_sha=3e05f12d61c1b751332663c5815a4e8601705fca
+            docker image ls --filter "reference=fptux-api-*:$failed_sha" --format 'FAILED_RELEASE_STORED_IMAGE {{.Repository}}:{{.Tag}} {{.ID}}'
+            "${admin[@]}" python3 -B - "$release_root" "$sql_mount" "$failed_sha" "$running_images" <<'PY'
+            from collections import defaultdict
+            import hashlib
+            import json
+            from pathlib import Path
+            import re
+            import stat
+            import sys
+            import time
+
+            root, sql_mount = map(Path, sys.argv[1:3])
+            failed_sha = sys.argv[3]
+            active_shas = {
+                image.rsplit(":", 1)[-1]
+                for image in sys.argv[4].splitlines()
+                if re.fullmatch(r"fptux-api-[^:]+:[0-9a-f]{40}", image)
+            }
+            protected = set(active_shas)
+            print("ACTIVE_API_SHAS", *sorted(active_shas), flush=True)
+            for link in ("current", "previous"):
+                link_path = root / link
+                if link_path.is_symlink():
+                    sha = link_path.resolve().name
+                    protected.add(sha)
+                    print("PROTECTED_RELEASE", link, sha, flush=True)
+                else:
+                    print("PROTECTED_RELEASE", link, "link_absent", flush=True)
+
+            releases = root / "releases"
+            found_failed_archive = False
+            for release in sorted(releases.iterdir()):
+                if release.is_symlink() or not release.is_dir():
+                    continue
+                archive = release / "release-images.tar.gz"
+                if archive.is_symlink() or not archive.is_file():
+                    continue
+                saved = archive.stat()
+                print("RELEASE_ARCHIVE", saved.st_size, saved.st_blocks * 512, archive, flush=True)
+                if release.name != failed_sha:
+                    continue
+                found_failed_archive = True
+                if failed_sha in protected:
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", "protected", flush=True)
+                    continue
+                manifest_path = release / "release-images.json"
+                if manifest_path.is_symlink() or not manifest_path.is_file():
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", "manifest_missing", flush=True)
+                    continue
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if not isinstance(manifest, dict) or manifest.get("sha") != failed_sha:
+                        print("FAILED_RELEASE_ARCHIVE_CHECK", "invalid_manifest", flush=True)
+                        continue
+                    expected = manifest.get("archiveSha256")
+                    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+                        print("FAILED_RELEASE_ARCHIVE_CHECK", "invalid_manifest", flush=True)
+                        continue
+                    checksum = hashlib.sha256()
+                    with archive.open("rb") as source:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                            checksum.update(chunk)
+                    actual = checksum.hexdigest()
+                    print(
+                        "FAILED_RELEASE_ARCHIVE_CHECK",
+                        "match" if actual == expected else "mismatch",
+                        f"expected={expected}", f"actual={actual}", flush=True,
+                    )
+                except (OSError, TypeError, ValueError) as error:
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", type(error).__name__, flush=True)
+            if not found_failed_archive:
+                print("FAILED_RELEASE_ARCHIVE_CHECK", "archive_absent_or_not_regular", flush=True)
+
+            backups = defaultdict(list)
+            backup_name = re.compile(r"backup_(ClubReportHub_[A-Za-z0-9_]+)_(\d{8}_\d{6})\.bak")
+            recent = time.time() - 24 * 60 * 60
+            for path in sql_mount.iterdir():
+                match = backup_name.fullmatch(path.name)
+                if not match:
+                    continue
+                saved = path.lstat()
+                if stat.S_ISREG(saved.st_mode):
+                    backups[match[1]].append((match[2], saved.st_mtime, saved.st_size, saved.st_blocks * 512))
+
+            def totals(rows):
+                return len(rows), sum(row[2] for row in rows), sum(row[3] for row in rows)
+
+            aggregate = []
+            eligible_total = []
+            print("SQL_BACKUP_COLUMNS total_count total_bytes total_allocated_bytes older_unretained_count older_unretained_bytes older_unretained_allocated_bytes", flush=True)
+            for database, rows in sorted(backups.items()):
+                rows.sort(reverse=True)
+                eligible = [row for row in rows[2:] if row[1] < recent]
+                aggregate.extend(rows)
+                eligible_total.extend(eligible)
+                print("SQL_BACKUP", database, *totals(rows), *totals(eligible), flush=True)
+            print("SQL_BACKUP_TOTAL", *totals(aggregate), *totals(eligible_total), flush=True)
+            PY
+            echo 'TOP_DOCKER_VOLUMES allocated_bytes path'
+            "${admin[@]}" du -x -B1 -d1 -- "$docker_root/volumes" | sort -nr | sed -n '1,16p'
+            echo 'TOP_RELEASE_DIRECTORIES allocated_bytes path'
+            "${admin[@]}" du -x -B1 -d1 -- "$release_root/releases" | sort -nr | sed -n '1,16p'
