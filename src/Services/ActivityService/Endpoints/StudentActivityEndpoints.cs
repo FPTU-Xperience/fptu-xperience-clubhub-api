@@ -171,6 +171,7 @@ public static class StudentActivityEndpoints
                 DiscoveryTags = DiscoveryTags.ForActivity(a.TagSelectionJson, weights, a.ClubId, club?.ClubName ?? a.ClubName),
                 NextSessionStartTimeUtc = timeline?.NextSessionStartTimeUtc,
                 IsInternal = a.IsInternal,
+                OrganizerCampusCode = a.OrganizerCampusCode,
                 IsRegistered = registered.Contains(a.Id),
                 RegistrationVersion = registrationVersions.TryGetValue(a.Id, out var registrationVersion) ? registrationVersion : null,
                 CanCancelRegistration = registered.Contains(a.Id) && (a.Status == ActivityStatuses.Postponed || a.Status == ActivityStatuses.Scheduled && a.StartTimeUtc > now) && !attendanceActivities.Contains(a.Id),

@@ -107,6 +107,8 @@ public static class MembershipEndpoints
 
         var currentInvitation = await db.ClubMemberships.AsNoTracking().FirstOrDefaultAsync(x => x.ClubId == id
             && x.UserId == userId && x.Source == ClubMembershipSources.Invitation, cancellationToken);
+        if (request.InvitationId.HasValue && currentInvitation?.Id != request.InvitationId)
+            return ApiOperations.Error(409, "INVITATION_CHANGED", "This invitation is no longer current. Open your invitations again.");
         if (currentInvitation is not null)
         {
             var eligibility = await ClubRosterEligibility.Invitation(currentInvitation, club, http, cancellationToken);
@@ -116,6 +118,9 @@ public static class MembershipEndpoints
         {
             var existing = await db.ClubMemberships
                 .FirstOrDefaultAsync(x => x.ClubId == id && x.UserId == userId, cancellationToken);
+
+            if (request.InvitationId.HasValue && (existing is null || existing.Id != request.InvitationId || existing.Source != ClubMembershipSources.Invitation))
+                return ApiOperations.Error(409, "INVITATION_CHANGED", "This invitation is no longer current. Open your invitations again.");
 
             if (existing is not null)
             {

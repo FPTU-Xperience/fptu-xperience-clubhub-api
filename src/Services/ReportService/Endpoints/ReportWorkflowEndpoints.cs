@@ -299,6 +299,10 @@ public static class ReportWorkflowEndpoints
             return Results.NotFound();
         }
 
+        if (report.CreatedByUserId == user.GetUserId()) return Results.Forbid();
+        if (request.ExpectedVersion is int expectedVersion && report.Version != expectedVersion)
+            return ApiOperations.Error(409, "REPORT_CHANGED", "Reload the report before deciding.");
+
         if (report.Status != ReportStatuses.UnderReview)
         {
             return Results.BadRequest(new { message = "Only reports forwarded by the club manager can be approved." });
@@ -367,7 +371,8 @@ public static class ReportWorkflowEndpoints
             report.CreatedByUserId), EventRoutingKeys.ReportApproved, httpContext.GetCorrelationId());
 
         AuditHelper.AddAudit(db, report.Id, "Approve", user.GetUserId(), "Report approved.");
-        await db.SaveChangesAsync(cancellationToken);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException) { return ApiOperations.Error(409, "REPORT_CHANGED", "Reload the report before deciding."); }
 
         return Results.Ok(ReportMappers.ToResponse(report));
     }
@@ -389,6 +394,11 @@ public static class ReportWorkflowEndpoints
             return Results.NotFound();
         }
 
+        if (report.CreatedByUserId == user.GetUserId()) return Results.Forbid();
+        if (request.ExpectedVersion is int expectedVersion && report.Version != expectedVersion
+            && ReportExtensions.IsReportReviewer(user))
+            return ApiOperations.Error(409, "REPORT_CHANGED", "Reload the report before deciding.");
+
         if (report.Status is not (ReportStatuses.Submitted or ReportStatuses.UnderReview))
         {
             return Results.BadRequest(new { message = "Only submitted or under-review reports can be rejected." });
@@ -402,6 +412,9 @@ public static class ReportWorkflowEndpoints
         {
             return Results.Forbid();
         }
+
+        if (request.ExpectedVersion.HasValue && report.Version != request.ExpectedVersion.Value)
+            return ApiOperations.Error(409, "REPORT_CHANGED", "Reload the report before deciding.");
 
         if (ReportExtensions.IsFutureEventReportModel(report) && report.BudgetProposalId.HasValue)
         {
@@ -453,7 +466,8 @@ public static class ReportWorkflowEndpoints
             feedback), EventRoutingKeys.ReportRejected, httpContext.GetCorrelationId());
 
         AuditHelper.AddAudit(db, report.Id, "Reject", user.GetUserId(), feedback);
-        await db.SaveChangesAsync(cancellationToken);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException) { return ApiOperations.Error(409, "REPORT_CHANGED", "Reload the report before deciding."); }
 
         return Results.Ok(ReportMappers.ToResponse(report));
     }
