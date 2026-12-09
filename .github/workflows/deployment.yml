@@ -103,5 +103,16 @@ jobs:
             done
             containers="$(docker ps -aq)"
             test -n "$containers"
-            printf '%s\n' "$containers" | xargs -r docker inspect --type container --format 'STATE|{{.Name}}|{{.Id}}|{{.State.Status}}|{{.State.Paused}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+            printf '%s\n' "$containers" |
+              xargs -r docker inspect --type container --format '{{printf "%s\t%s\t" .Name .Id}}{{json .State}}' |
+              python3 -c '
+            import json
+            import sys
+
+            for line in sys.stdin:
+                name, identity, value = line.rstrip("\n").split("\t", 2)
+                state = json.loads(value)
+                health = (state.get("Health") or {}).get("Status", "none")
+                print("STATE", name, identity, state["Status"], str(state["Paused"]).lower(), health, sep="|")
+            '
             test "$success" = true
