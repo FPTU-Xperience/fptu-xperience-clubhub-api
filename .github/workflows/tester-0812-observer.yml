@@ -1,4 +1,4 @@
-name: Recover SQL Server availability
+name: Verify production database recovery
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 16
     environment: production
     steps:
-      - name: Recover SQL container on existing data volume
+      - name: Verify backend dependencies and safely resume recommendation
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -25,87 +25,145 @@ jobs:
           script: |
             set -eu
             python3 -u - <<'PY'
+            import concurrent.futures
+            import ipaddress
             import json
             import re
-            import shutil
             import subprocess
             import time
+            import urllib.request
 
             sql = "clubreporthub-sqlserver"
-            helpers = ["fptux-recommendation-recommendation-mongo-1", "fptux-recommendation-recommendation-service-1"]
-            def run(args, seconds=18, text=None):
+            mongo = "fptux-recommendation-recommendation-mongo-1"
+            engine = "fptux-recommendation-recommendation-service-1"
+            core = {
+                "clubreporthub-auth": "/health",
+                "clubreporthub-club": "/health",
+                "clubreporthub-activity": "/health",
+                "clubreporthub-admin": "/health/ready",
+                "clubreporthub-report": "/health",
+                "clubreporthub-finance": "/health",
+                "clubreporthub-export": "/health",
+                "clubreporthub-notification": "/health",
+                "clubreporthub-gateway": "/health/ready",
+            }
+
+            def run(args, timeout=18):
                 try:
-                    p = subprocess.run(args, input=text, text=True, errors="replace", capture_output=True, timeout=seconds)
+                    p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
                     return p.returncode, p.stdout + p.stderr
                 except subprocess.TimeoutExpired:
                     return 124, ""
 
-            def containers():
-                code, output = run(["docker", "inspect", sql, *helpers], 30)
-                if code:
-                    raise RuntimeError("Cannot verify SQL and recommendation instance identity")
-                return {row["Name"][1:]: row for row in json.loads(output)}
+            def inspect(names):
+                code, output = run(["docker", "inspect", *names])
+                return {row["Name"][1:]: row for row in json.loads(output)} if code == 0 else {}
 
-            def sql_probe(database="master"):
-                command = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S tcp:127.0.0.1,1433 -U sa -C -b -l 7 -t 8 -d "$1" -h -1 -Q "SET NOCOUNT ON; SELECT 1"'
-                code, output = run(["docker", "exec", sql, "sh", "-c", command, "sh", database], 18)
-                markers = {"login_timeout": "login timeout", "auth": "login failed", "refused": "connection refused",
-                           "transport": "TCP Provider", "startup": "server is not ready", "requested_db": "cannot open database"}
-                print("sql_probe", database, code, [name for name, marker in markers.items() if marker.lower() in output.lower()])
-                return code == 0 and "1" in output.strip().splitlines()
+            def memory():
+                with open("/proc/meminfo") as f:
+                    fields = dict((line.split()[0][:-1], int(line.split()[1])) for line in f)
+                with open("/proc/pressure/memory") as f:
+                    stall = float(re.search(r"some avg10=([0-9.]+)", f.read()).group(1))
+                return [fields["MemAvailable"] // 1024, fields["SwapFree"] // 1024, stall]
 
-            def error_summary():
-                code, output = run(["docker", "exec", sql, "tail", "-n", "80", "/var/opt/mssql/log/errorlog"], 16)
-                markers = {
-                    "read_only": r"read.only file system",
-                    "disk_full": r"no space left on device|error: 112",
-                    "disk_io": r"(?:operating system error 1117|\berror: 82[345]\b|I/O error)",
-                    "log_full": r"error: 9002|transaction log for database .* is full",
-                    "startup": r"starting up database|starting sql server",
-                    "ready": r"ready for client connections",
-                    "recovery_complete": r"recovery is complete",
-                    "startup_failed": r"could not start|failed to initialize",
-                }
-                result = {name: len(re.findall(pattern, output, re.I)) for name, pattern in markers.items()}
-                print("sql_errorlog", code, json.dumps(result))
-                return result
+            def health(container):
+                return container["State"].get("Health", {}).get("Status", "none")
 
-            before = containers()
-            db = before[sql]
-            labels = db["Config"]["Labels"]
-            mounts = [row for row in db["Mounts"] if row["Destination"] == "/var/opt/mssql" and row["Type"] == "volume"]
-            if labels.get("com.docker.compose.service") != "sqlserver" or len(mounts) != 1 or not mounts[0]["Source"].startswith("/var/lib/docker/volumes/"):
-                raise RuntimeError("Unexpected SQL instance or data mount")
-            for name, row in before.items():
-                state = row["State"]
-                print("before", name, state["Status"], state.get("Health", {}).get("Status", "none"), row["RestartCount"])
-            available = shutil.disk_usage("/").free // (1024 * 1024)
-            print("root_available_mib", available)
+            def probe(container, path):
+                ips = [detail.get("IPAddress", "") for detail in container["NetworkSettings"]["Networks"].values()]
+                for candidate in filter(None, ips):
+                    address = ipaddress.ip_address(candidate)
+                    if address.version != 4 or not address.is_private:
+                        continue
+                    try:
+                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        with opener.open(f"http://{address}:8080{path}", timeout=5) as response:
+                            return response.status
+                    except OSError:
+                        pass
+                return 0
 
-            if not sql_probe():
-                time.sleep(5)
-                if not sql_probe():
-                    health = db["State"].get("Health", {}).get("Status", "none")
-                    errors = error_summary()
-                    if health not in ("unhealthy", "starting") or available < 768 or any(errors[key] for key in ("read_only", "disk_full")):
-                        raise RuntimeError("SQL restart blocked by observed storage or instance state")
-                    code, _ = run(["docker", "restart", "--time", "40", sql], 80)
-                    print("sql_restart", code)
-                    if code and code != 124:
-                        raise RuntimeError("Docker rejected the SQL restart")
-                    for _ in range(14):
-                        time.sleep(6)
-                        if sql_probe():
+            def core_health():
+                info = inspect(list(core))
+                if set(info) != set(core):
+                    return {}
+                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                    return dict(zip(core, pool.map(lambda name: probe(info[name], core[name]), core)))
+
+            with open("/proc/sys/kernel/random/boot_id") as f:
+                print("boot_id", f.read().strip())
+            for index in range(10):
+                result = core_health()
+                print("core_health", json.dumps(result), "memory", json.dumps(memory()))
+                if len(result) == len(core) and all(code == 200 for code in result.values()):
+                    break
+                time.sleep(8)
+            else:
+                raise RuntimeError("Core backend dependencies did not all reach healthy state")
+
+            inspection = """
+            SET NOCOUNT ON;
+            SET LOCK_TIMEOUT 3000;
+            SELECT 'SQL', d.name, d.state_desc, d.log_reuse_wait_desc,
+                   CONVERT(decimal(18,2), l.log_since_last_log_backup_mb),
+                   CONVERT(varchar(33), l.log_backup_time, 126)
+              FROM sys.databases d
+              OUTER APPLY sys.dm_db_log_stats(d.database_id) l
+              WHERE d.name LIKE 'ClubReportHub[_]%'
+              ORDER BY d.name;
+            USE ClubReportHub_Admin;
+            SELECT CASE WHEN c.Id='53b2a700-8864-430b-8836-6944bb576165' THEN 'A' ELSE 'B' END,
+                   c.Status, c.RevisionOrdinal, COALESCE(r.max_ordinal, -1), COALESCE(r.row_count, 0),
+                   (SELECT COUNT(*) FROM dbo.ContributionDecisions AS d WHERE d.ContributionId=c.Id AND d.TargetRevisionId=c.CurrentRevisionId)
+              FROM dbo.Contributions AS c
+              OUTER APPLY (SELECT MAX(Ordinal) AS max_ordinal, COUNT(*) AS row_count FROM dbo.ContributionRevisions AS r WHERE r.ContributionId=c.Id) AS r
+              WHERE c.Id IN ('53b2a700-8864-430b-8836-6944bb576165','dafd17b4-977c-40e9-9361-99fa588a1b40');
+            """
+            command = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 10 -d master -h -1 -W -s "|" -Q "$1"'
+            code, output = run(["docker", "exec", sql, "sh", "-c", command, "sh", inspection], 28)
+            for line in output.splitlines():
+                if re.fullmatch(r"SQL\|ClubReportHub_[A-Za-z]+\|[A-Z_]+\|[A-Z_]+\|(?:\d+\.\d+|NULL)\|(?:[0-9T:. -]+|NULL)|[AB]\|[A-Z_]+\|(?:-?[0-9]+\|){2}[0-9]+\|[0-9]+", line.strip()):
+                    print("sql_observation", line.strip())
+            print("sql_observation_exit", code)
+
+            restarted = []
+            def restore():
+                for name, needed in ((mongo, 625), (engine, 275)):
+                    row = inspect([name]).get(name)
+                    if row is None or row["Config"]["Labels"].get("com.docker.compose.project") != "fptux-recommendation":
+                        return False
+                    if not row["State"]["Running"]:
+                        available, swap, pressure = memory()
+                        if available < needed or pressure >= 35:
+                            print("recommendation_start_deferred", name, json.dumps(memory()))
+                            return False
+                        result, _ = run(["docker", "start", name], 35)
+                        print("recommendation_start", name, result)
+                        if result:
+                            return False
+                        restarted.append(name)
+                    for _ in range(20):
+                        current = inspect([name]).get(name)
+                        if current and health(current) == "healthy":
                             break
+                        if memory()[2] >= 80:
+                            return False
+                        time.sleep(4)
                     else:
-                        error_summary()
-                        raise RuntimeError("SQL did not recover after the service restart")
-            after = containers()[sql]
-            mount = next(row for row in after["Mounts"] if row["Destination"] == "/var/opt/mssql")
-            if after["Id"] != db["Id"] or mount["Source"] != mounts[0]["Source"]:
-                raise RuntimeError("SQL identity or storage changed during recovery")
-            for suffix in ("Activity", "Admin", "Auth", "Club", "Export", "Finance", "Notification", "Report"):
-                if not sql_probe("ClubReportHub_" + suffix):
-                    raise RuntimeError("An application database cannot answer a read after recovery")
-            print("sql_core_reachable")
+                        return False
+                if probe(inspect([engine])[engine], "/health/ready") != 200:
+                    return False
+                time.sleep(12)
+                result = core_health()
+                print("core_after_recommendation", json.dumps(result), "memory", json.dumps(memory()))
+                return len(result) == len(core) and all(code == 200 for code in result.values()) and memory()[2] < 55
+
+            ready = restore()
+            if not ready:
+                for name in reversed(restarted):
+                    status, _ = run(["docker", "stop", "--time", "30", name], 50)
+                    print("revert_recommendation_start", name, status)
+            print("recommendation_ready", ready)
+            if not ready:
+                raise RuntimeError("Recommendation has not satisfied readiness without pressuring core services")
             PY
