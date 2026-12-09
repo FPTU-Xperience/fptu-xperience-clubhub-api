@@ -435,6 +435,35 @@ public sealed class ReportWorkflowAtomicityAndOutboxConcurrencyTests
         Assert.Equal(reviewerUserId, auditLog.ActorUserId);
     }
 
+    [Theory]
+    [InlineData("approve", "reject")]
+    [InlineData("reject", "approve")]
+    public async Task ReportWorkflow_OnlyOneDecisionCanUseTheSameVersion(string winningDecision, string losingDecision)
+    {
+        const int clubId = 5;
+        await using var app = await CreateReportTestAppAsync(clubId, 501);
+        var reportId = await SeedUnderReviewReportAsync(app, clubId);
+        using var first = app.GetTestClient();
+        using var second = app.GetTestClient();
+        first.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(501, AuthRoles.StudentAffairsAdmin));
+        second.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(502, AuthRoles.StudentAffairsAdmin));
+
+        int version;
+        await using (var read = app.Services.CreateAsyncScope())
+            version = (await read.ServiceProvider.GetRequiredService<ReportDbContext>().Reports.FindAsync(reportId))!.Version;
+        var firstResponse = await first.PostAsJsonAsync($"/api/reports/{reportId}/{winningDecision}", new ReviewRequest("First decision", version));
+        var staleResponse = await second.PostAsJsonAsync($"/api/reports/{reportId}/{losingDecision}", new ReviewRequest("Stale decision", version));
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, staleResponse.StatusCode);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ReportDbContext>();
+        var saved = await db.Reports.Include(row => row.Feedback).SingleAsync(row => row.Id == reportId);
+        Assert.Equal(version + 1, saved.Version);
+        Assert.Equal("First decision", Assert.Single(saved.Feedback).Message);
+        Assert.Single(await db.OutboxMessages.Where(row => row.EventType == EventRoutingKeys.ReportApproved || row.EventType == EventRoutingKeys.ReportRejected).ToListAsync());
+    }
+
     [Fact]
     public async Task RejectReport_ReportStateOutboxFeedbackAndAudit_SavedAtomically()
     {

@@ -7,6 +7,7 @@ public static class ClubMembershipStatuses
     public const string Rejected = "Rejected";
     public const string Inactive = "Inactive";
     public const string Withdrawn = "Withdrawn";
+    public const string Declined = "Declined";
 }
 
 public static class ClubMemberRoles

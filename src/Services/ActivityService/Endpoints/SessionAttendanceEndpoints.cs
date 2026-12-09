@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Infrastructure;
@@ -8,86 +7,176 @@ using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
 using ClubReportHub.Shared.Experience;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using static ActivityService.Endpoints.ActivityEndpointHelpers;
 
 namespace ActivityService.Endpoints;
 
 internal static class SessionAttendanceEndpoints
 {
+    private static IResult InvalidCode() => ApiOperations.Error(400, "INVALID_ATTENDANCE_CHALLENGE", "The QR is invalid, expired or belongs to another session.");
+    private static IResult UsedCode() => ApiOperations.Error(409, "ATTENDANCE_CODE_USED", "This one-time attendance code was already used.");
+    private static IResult NotRegistered() => ApiOperations.Error(409, "REGISTRATION_REQUIRED", "Register before attending this activity.");
+    private static IResult Closed() => ApiOperations.Error(409, "ATTENDANCE_CLOSED", "The attendance window is closed.");
+    private static IResult Unconfigured() => ApiOperations.Error(503, "ATTENDANCE_UNCONFIGURED", "Attendance signing key is unavailable.");
+
+    internal static bool IsOpen(ActivitySession session, DateTimeOffset now) =>
+        session.Status == "SCHEDULED" && session.Activity.Status == ActivityStatuses.Scheduled
+        && session.Activity.PublicationStatus is "PUBLISHED" or "CLOSED"
+        && now >= session.StartTimeUtc && now < session.EndTimeUtc && now >= session.OpensAt && now < session.ClosesAt;
+
+    internal static bool IsConfigured(ActivitySession session) => session.Mode switch
+    {
+        "ONLINE" => !string.IsNullOrEmpty(session.ScoringSnapshotJson),
+        "ONSITE" => !string.IsNullOrEmpty(session.ScoringSnapshotJson) && session.Latitude.HasValue
+            && session.Longitude.HasValue && session.RadiusMeters is > 0,
+        _ => false
+    };
+
+    private static async Task<bool> CanRedeemAsync(ClubActivity activity, HttpContext http, ClubAccessClient access, CancellationToken ct)
+    {
+        if (!await CanManageClubOrReviewAllAsync(activity.ClubId, http.User, access, http, ct, true)) return false;
+        if (activity.ClubId != 0) return true;
+        var actor = http.User.GetUserId();
+        var profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
+        return profile is { IsActive: true, IsLocked: false } && activity.OrganizerCampusCode is not null
+            && profile.CampusCode == activity.OrganizerCampusCode;
+    }
+
+    internal static async Task<IResult> IssueCodeAsync(int activityId, int sessionId, PersonalAttendanceCodeRequest request,
+        ActivityDbContext db, HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var session = await db.Sessions.AsNoTracking().Include(x => x.Activity)
+            .SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == activityId, ct);
+        if (session is null) return Results.NotFound();
+        if (!IsOpen(session, ActivitySessionEndpoints.Now(http))) return Closed();
+        if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
+        if (!IsConfigured(session)) return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
+        var actor = http.User.GetUserId();
+        if (!await db.ActivityParticipants.AnyAsync(x => x.ActivityId == activityId && x.UserId == actor, ct)) return NotRegistered();
+        try
+        {
+            if (!await IsEligibleAsync(session, actor, http, roster, issuing: true, ct)) return Results.Forbid();
+        }
+        catch (HttpRequestException) { return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Attendance authority is unavailable."); }
+        if (session.Mode == "ONSITE" && !AttendanceChallenge.InsideGeofence(session, request.Location, configuration))
+            return ApiOperations.Error(403, "LOCATION_OUTSIDE_POLICY", "Provide an accurate location inside the geofence or request manual confirmation.");
+        if (await db.ActivityAttendances.AnyAsync(x => x.SessionId == sessionId && x.UserId == actor
+                && (x.VerificationStatus == "VERIFIED" || x.VerificationStatus == "REVOKED"), ct)) return UsedCode();
+
+        var now = ActivitySessionEndpoints.Now(http);
+        if (!IsOpen(session, now)) return Closed();
+        var (code, record) = await AttendanceChallenge.IssueAsync(session, actor, now, configuration, db, ct);
+        if (record.RedeemedAt.HasValue) return UsedCode();
+        return Results.Ok(new { challenge = code, sessionId, expiresAt = record.ExpiresAt, serverTime = now });
+    }
+
+    internal static async Task<IResult> ResolveCodeAsync(int activityId, ResolveAttendanceCodeRequest request,
+        ActivityDbContext db, HttpContext http, ClubAccessClient access, IConfiguration configuration, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var activity = await db.Activities.AsNoTracking().SingleOrDefaultAsync(x => x.Id == activityId, ct);
+        if (activity is null) return Results.NotFound();
+        try
+        {
+            if (!await CanRedeemAsync(activity, http, access, ct)) return Results.Forbid();
+        }
+        catch (HttpRequestException) { return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Attendance authority is unavailable."); }
+        if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
+        var code = await AttendanceChallenge.FindAsync(request.Code, activityId, db, ct);
+        if (code?.ParticipantUserId is not int participantId || participantId == http.User.GetUserId()) return InvalidCode();
+        var session = await db.Sessions.AsNoTracking().Include(x => x.Activity)
+            .SingleOrDefaultAsync(x => x.Id == code.SessionId && x.ActivityId == activityId, ct);
+        var now = ActivitySessionEndpoints.Now(http);
+        if (session is null || !IsOpen(session, now) || !AttendanceChallenge.IsCurrent(code, session, now, configuration)) return InvalidCode();
+        if (code.RedeemedAt.HasValue) return UsedCode();
+        var participant = await db.ActivityParticipants.AsNoTracking().SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == participantId, ct);
+        if (participant is null) return NotRegistered();
+        return Results.Ok(new { activityId, sessionId = session.Id, participantName = participant.FullName,
+            expiresAt = code.ExpiresAt, serverTime = now });
+    }
+
     internal static object Response(ActivityAttendance row) => new
     {
-        attendanceId = row.Id,
-        activityId = row.ActivityId,
-        sessionId = row.SessionId,
-        status = row.VerificationStatus,
-        attendanceStatus = row.Status,
-        verificationMethod = row.VerificationMethod,
-        verifiedAt = row.CheckedInAtUtc,
-        contributionId = row.ContributionId,
-        recognitionStatus = row.RecognitionStatus,
-        version = row.Version
+        attendanceId = row.Id, activityId = row.ActivityId, sessionId = row.SessionId, status = row.VerificationStatus,
+        attendanceStatus = row.Status, verificationMethod = row.VerificationMethod, verifiedAt = row.CheckedInAtUtc,
+        contributionId = row.ContributionId, recognitionStatus = row.RecognitionStatus, version = row.Version
     };
 
     internal static async Task<IResult> CheckInAsync(int activityId, SessionCheckInRequest request, ActivityDbContext db,
-        HttpContext http, ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken cancellationToken)
+        HttpContext http, ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
     {
-        if (request.SessionId <= 0 || string.IsNullOrWhiteSpace(request.Challenge))
-            return ApiOperations.Error(400, "QR_REQUIRED", "Provide sessionId and its attendance challenge.");
-        var session = await db.Sessions.Include(x => x.Activity).SingleOrDefaultAsync(
-            x => x.Id == request.SessionId && x.ActivityId == activityId, cancellationToken);
+        if (request.SessionId <= 0 || string.IsNullOrWhiteSpace(request.Challenge)) return InvalidCode();
+        var session = await db.Sessions.Include(x => x.Activity)
+            .SingleOrDefaultAsync(x => x.Id == request.SessionId && x.ActivityId == activityId, ct);
         if (session is null) return Results.NotFound();
         var actor = http.User.GetUserId();
-        MyClubMembership? member;
         try
         {
-            if (!session.Activity.IsInternal)
-            {
-                var account = await ActivityEligibility.ResolveAsync(session.Activity, actor, session.StartTimeUtc,
-                    http.RequestServices.GetRequiredService<CurrentUserProfileClient>(), http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>(), cancellationToken);
-                member = account is null ? null : new MyClubMembership(0, session.Activity.ClubId, actor, account.DisplayName, "Approved", DateTimeOffset.MinValue, DateTimeOffset.MinValue);
-            }
-            else member = await roster.GetMyApprovedMembershipAsync(session.Activity.ClubId, actor, http.GetBearerToken(), cancellationToken);
+            if (!await CanRedeemAsync(session.Activity, http, http.RequestServices.GetRequiredService<ClubAccessClient>(), ct))
+                return Results.Forbid();
         }
-        catch (HttpRequestException) { return ApiOperations.Error(503, "MEMBERSHIP_SERVICE_UNAVAILABLE", "Membership service is unavailable."); }
-        if (member is null || (member.ReviewedAtUtc ?? member.RequestedAtUtc) > session.StartTimeUtc) return Results.Forbid();
-        if (!await db.ActivityParticipants.AnyAsync(x => x.ActivityId == activityId && x.UserId == actor, cancellationToken))
-            return ApiOperations.Error(409, "REGISTRATION_REQUIRED", "Register before attending this activity.");
+        catch (HttpRequestException) { return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Attendance authority is unavailable."); }
+        if (!IsOpen(session, ActivitySessionEndpoints.Now(http))) return Closed();
+        if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
+        var code = await AttendanceChallenge.FindAsync(request.Challenge, activityId, db, ct);
+        if (code?.ParticipantUserId is not int participantId || participantId == actor ||
+            !AttendanceChallenge.IsCurrent(code, session, ActivitySessionEndpoints.Now(http), configuration)) return InvalidCode();
+        try
+        {
+            if (!await IsEligibleAsync(session, participantId, http, roster, issuing: false, ct)) return Results.Forbid();
+        }
+        catch (HttpRequestException) { return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Attendance authority is unavailable."); }
+        if (!await db.ActivityParticipants.AnyAsync(x => x.ActivityId == activityId && x.UserId == participantId, ct)) return NotRegistered();
+
         return await ApiOperations.ExecuteAsync(http, db, request, async () =>
         {
-            // Serializable source reads prevent cancellation/closure from racing
-            // the verified attendance transaction without rotating a shared QR.
-            await db.Entry(session).ReloadAsync(cancellationToken);
-            await db.Entry(session.Activity).ReloadAsync(cancellationToken);
+            await db.Entry(session).ReloadAsync(ct);
+            await db.Entry(session.Activity).ReloadAsync(ct);
             var now = ActivitySessionEndpoints.Now(http);
-            if (session.Status != "SCHEDULED" || session.Activity.Status != ActivityStatuses.Scheduled
-                || session.Activity.PublicationStatus is not ("PUBLISHED" or "CLOSED") || now < session.OpensAt || now >= session.ClosesAt)
-                return ApiOperations.Error(409, "ATTENDANCE_CLOSED", "The attendance window is closed.");
-            if (!AttendanceChallenge.Configured(configuration)) return ApiOperations.Error(503, "ATTENDANCE_UNCONFIGURED", "Attendance signing key is unavailable.");
-            if (!AttendanceChallenge.Validate(request.Challenge, session, now, configuration))
-                return ApiOperations.Error(400, "INVALID_ATTENDANCE_CHALLENGE", "The QR is invalid, expired or belongs to another session.");
-            if (session.Mode == "ONSITE" && !AttendanceChallenge.InsideGeofence(session, request.Location, configuration))
-                return ApiOperations.Error(403, "LOCATION_OUTSIDE_POLICY", "Provide an accurate location inside the geofence or request manual confirmation.");
-            var existing = await db.ActivityAttendances.SingleOrDefaultAsync(x => x.SessionId == session.Id && x.UserId == actor, cancellationToken);
-            if (existing is not null && existing.VerificationStatus == "VERIFIED") return Results.Ok(Response(existing));
-            if (existing is not null && existing.VerificationStatus == "REVOKED") return ApiOperations.Error(409, "ATTENDANCE_REVOKED", "A revoked attendance cannot be restored by check-in.");
+            if (!IsOpen(session, now)) return Closed();
+            var currentCode = await db.AttendanceQrCodes.SingleOrDefaultAsync(x => x.CodeHash == code.CodeHash, ct);
+            if (!AttendanceChallenge.IsCurrent(currentCode, session, now, configuration)) return InvalidCode();
+            if (currentCode!.RedeemedAt.HasValue) return UsedCode();
+            var participant = await db.ActivityParticipants.SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == participantId, ct);
+            if (participant is null) return NotRegistered();
+            var existing = await db.ActivityAttendances.SingleOrDefaultAsync(x => x.SessionId == session.Id && x.UserId == participantId, ct);
+            if (existing?.VerificationStatus is "VERIFIED" or "REVOKED") return UsedCode();
             var row = existing ?? new ActivityAttendance
             {
-                ActivityId = activityId,
-                SessionId = session.Id,
-                UserId = actor,
-                FullName = member.FullName,
-                AttendanceDate = WeeklyAttendanceRules.GetVietnamDate(session.StartTimeUtc),
-                CreatedAtUtc = now
+                ActivityId = activityId, SessionId = session.Id, UserId = participantId, FullName = participant.FullName,
+                AttendanceDate = WeeklyAttendanceRules.GetVietnamDate(session.StartTimeUtc), CreatedAtUtc = now
             };
+            currentCode.RedeemedAt = now;
+            currentCode.RedeemedByUserId = actor;
             row.Status = AttendanceStatuses.Present; row.VerificationStatus = "VERIFIED"; row.VerificationMethod = "ROTATING_QR";
             row.RecognitionStatus = "PENDING"; row.CheckedInAtUtc = now; row.CheckedInByUserId = actor; row.Version = Guid.NewGuid();
             row.Note = null;
             if (existing is null) db.ActivityAttendances.Add(row);
-            await db.SaveChangesAsync(cancellationToken);
-            db.AddOutboxMessage(new AttendanceVerifiedEvent(Guid.NewGuid(), now, actor, row.Id,
+            await db.SaveChangesAsync(ct);
+            db.AddOutboxMessage(new AttendanceVerifiedEvent(Guid.NewGuid(), now, participantId, row.Id,
                 row.VerificationMethod, null, ActivitySessionEndpoints.Source(session)), ExperienceRoutingKeys.AttendanceVerified);
-            await db.SaveChangesAsync(cancellationToken);
             return Results.Ok(Response(row));
-        }, cancellationToken);
+        }, ct);
+    }
+
+    private static async Task<bool> IsEligibleAsync(ActivitySession session, int participantId, HttpContext http,
+        ClubMemberRosterClient roster, bool issuing, CancellationToken ct)
+    {
+        var profiles = http.RequestServices.GetRequiredService<CurrentUserProfileClient>();
+        if (!session.Activity.IsInternal)
+            return await ActivityEligibility.ResolveAsync(session.Activity, participantId, session.StartTimeUtc, profiles,
+                http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>(), ct) is not null;
+        var profile = (await profiles.GetAsync([participantId], ct)).GetValueOrDefault(participantId);
+        if (profile is not { IsActive: true, IsLocked: false }) return false;
+        if (issuing)
+        {
+            var member = await roster.GetMyApprovedMembershipAsync(session.Activity.ClubId, participantId, http.GetBearerToken(), ct);
+            return member is not null && (member.ReviewedAtUtc ?? member.RequestedAtUtc) <= session.StartTimeUtc;
+        }
+        var members = await roster.ResolveByUserIdsAsync(session.Activity.ClubId, [participantId], http.GetBearerToken(), ct);
+        return members.Any(x => x.UserId == participantId && x.Status == "Approved" && x.JoinedAtUtc <= session.StartTimeUtc);
     }
 }

@@ -291,17 +291,29 @@ internal static class CampusActivityEndpoints
                 && row.Status == ActivityStatuses.Scheduled && row.StartTimeUtc > now,
                 409, "HANDOVER_LOCKED", "Only an upcoming unpublished campus activity can be offered.");
             var offer = await db.Set<ActivityHandover>().SingleOrDefaultAsync(x => x.ActivityId == id, ct);
-            Require(offer is null, 409, "HANDOVER_EXISTS", "This activity already has a handover decision or a pending offer.");
-            offer = new ActivityHandover
+            Require(offer is null || offer.Status == "REJECTED", 409, "HANDOVER_EXISTS", "This activity already has a pending or accepted offer.");
+            if (offer is null)
             {
-                ActivityId = id,
-                ClubId = input.ClubId,
-                ClubName = scope.Club.Name,
-                Version = Guid.NewGuid(),
-                OfferedBy = actor.Id,
-                OfferedAtUtc = now
-            };
-            db.Add(offer);
+                offer = new ActivityHandover { ActivityId = id };
+                db.Add(offer);
+            }
+            else
+            {
+                db.SessionAudits.Add(new ActivitySessionAudit
+                {
+                    ActivityId = id, Action = "HANDOVER_REOFFERED", ActorId = actor.Id,
+                    Version = offer.Version, CreatedAtUtc = now,
+                    SnapshotJson = JsonSerializer.Serialize(new { previous = offer, nextClubId = input.ClubId })
+                });
+            }
+            offer.ClubId = input.ClubId;
+            offer.ClubName = scope.Club.Name;
+            offer.Status = "PENDING";
+            offer.Version = Guid.NewGuid();
+            offer.OfferedBy = actor.Id;
+            offer.OfferedAtUtc = now;
+            offer.DecidedBy = null;
+            offer.DecidedAtUtc = null;
             db.AddOutboxMessage(new ExperienceNotificationEvent(Guid.NewGuid(), now, input.ClubId, managers,
                 "ACTIVITY_HANDOVER_OFFERED", $"Đề nghị bàn giao hoạt động: {row.Title}", "/v2/my-clubs"),
                 ExperienceRoutingKeys.Notification);

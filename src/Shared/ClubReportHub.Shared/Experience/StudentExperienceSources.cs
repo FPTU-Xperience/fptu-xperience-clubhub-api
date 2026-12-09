@@ -30,6 +30,7 @@ public sealed record StudentActivityItem(int Id, int ClubId, string ClubCode, st
     public RecommendationActivitySource? RecommendationSource { get; init; }
     public IReadOnlyList<DiscoveryTag> DiscoveryTags { get; init; } = [];
     public bool IsInternal { get; init; } = true;
+    public string? OrganizerCampusCode { get; init; }
     public bool IsRegistered { get; init; }
     public bool CanCancelRegistration { get; init; }
     public Guid? RegistrationVersion { get; init; }

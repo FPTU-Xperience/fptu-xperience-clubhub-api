@@ -17,7 +17,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddClubReportTracing();
 builder.Services.AddDbContext<NotificationDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"), sql => sql.EnableRetryOnFailure()));
 builder.Services.Configure<RedisStreamOptions>(
     builder.Configuration.GetSection(RedisStreamOptions.SectionName));
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
@@ -84,6 +84,9 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();
     var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseStartup");
     await db.ApplyMigrationsWithRetryAsync(logger);
+    var pendingMigrations = await db.Database.GetPendingMigrationsAsync();
+    if (pendingMigrations.Any())
+        throw new InvalidOperationException("Notification database migrations are still pending after startup migration.");
     await NotificationSeeder.SeedAsync(db);
 }
 

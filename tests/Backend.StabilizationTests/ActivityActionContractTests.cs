@@ -987,6 +987,44 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
+    public async Task PublicRecapAllowsOnlyRegisteredNonmembersToWriteAndReadTheirOwnFeedback()
+    {
+        await using var f = await Fixture.Create();
+        var (_, id) = await f.Approved();
+        using var member = f.Client(100);
+        using var outsider = f.Client(101);
+        var path = $"/api/activities/{id}/recap";
+        await f.WithDb(async db =>
+        {
+            var activity = await db.Activities.SingleAsync();
+            activity.Status = ActivityStatuses.Completed;
+            activity.PublicationStatus = "COMPLETED";
+            activity.IsInternal = false;
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(member, HttpMethod.Put, $"{path}/my-feedback",
+            new { strengths = "Member-only feedback" }, "member-feedback")).StatusCode);
+        await f.WithDb(async db =>
+        {
+            db.ActivityParticipants.Add(new ActivityParticipant { ActivityId = id, UserId = 101, FullName = "Student 101" });
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.OK, (await Send(outsider, HttpMethod.Put, $"{path}/my-feedback",
+            new { strengths = "Registered participant feedback" }, "participant-feedback")).StatusCode);
+        var own = await outsider.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal("Registered participant feedback", own.GetProperty("myFeedback").GetProperty("strengths").GetString());
+        Assert.Empty(own.GetProperty("items").EnumerateArray());
+        await f.WithDb(async db =>
+        {
+            var registration = await db.ActivityParticipants.SingleAsync(x => x.UserId == 101);
+            registration.CancelledAtUtc = Instant;
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
     public async Task ClosingReportUsesTheCampusPolicyAtCompletionAndApprovalClosesRecap()
     {
         await using var f = await Fixture.Create();
