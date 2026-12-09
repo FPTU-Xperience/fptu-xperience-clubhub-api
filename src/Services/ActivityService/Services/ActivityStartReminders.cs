@@ -7,9 +7,11 @@ using static ClubReportHub.Shared.Events.InboxDeadlineReminderEvent;
 
 namespace ActivityService.Services;
 
-internal sealed class ActivityStartReminders(IServiceScopeFactory scopes, TimeProvider clock,
+internal sealed class ActivityStartReminders(IServiceScopeFactory scopes, TimeProvider clock, IConfiguration configuration,
     ILogger<ActivityStartReminders> logger) : BackgroundService
 {
+    private static readonly int[] DefaultLeadMinutes = [15, 30];
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
@@ -19,7 +21,8 @@ internal sealed class ActivityStartReminders(IServiceScopeFactory scopes, TimePr
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
-                await QueueAsync(db, clock.GetUtcNow(), stoppingToken);
+                var leadMinutes = configuration.GetSection("Activities:StartReminderLeadMinutes").Get<int[]>();
+                await QueueAsync(db, clock.GetUtcNow(), stoppingToken, leadMinutes);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception ex)
@@ -29,9 +32,12 @@ internal sealed class ActivityStartReminders(IServiceScopeFactory scopes, TimePr
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    internal static async Task QueueAsync(ActivityDbContext db, DateTimeOffset now, CancellationToken ct)
+    internal static async Task QueueAsync(ActivityDbContext db, DateTimeOffset now, CancellationToken ct,
+        int[]? configuredLeadMinutes = null)
     {
-        var latestStart = now.AddMinutes(30);
+        var windows = configuredLeadMinutes?.Where(minutes => minutes > 0).Distinct().Order().ToArray();
+        if (windows is not { Length: > 0 }) windows = DefaultLeadMinutes;
+        var latestStart = now.AddMinutes(windows[^1]);
         var activities = await db.Activities.AsNoTracking()
             .Where(row => row.Status == ActivityStatuses.Scheduled && row.StartTimeUtc > now && row.StartTimeUtc <= latestStart
                 && (row.PublicationStatus == "LEGACY" || row.PublicationStatus == "PUBLISHED" || row.PublicationStatus == "CLOSED"))
@@ -39,9 +45,9 @@ internal sealed class ActivityStartReminders(IServiceScopeFactory scopes, TimePr
 
         foreach (var activity in activities)
         {
-            var lead = LeadMinutes(now, activity.StartTimeUtc);
-            if (lead is null) continue;
-            var eventId = IdFor(ActivityStarting, activity.Id, activity.StartTimeUtc, lead.Value);
+            var remainingMinutes = (activity.StartTimeUtc - now).TotalMinutes;
+            var lead = windows.First(minutes => minutes >= remainingMinutes);
+            var eventId = IdFor(ActivityStarting, activity.Id, activity.StartTimeUtc, lead);
             if (await db.OutboxMessages.AnyAsync(row => row.Id == eventId, ct)) continue;
 
             var participants = await db.ActivityParticipants.AsNoTracking()
