@@ -54,6 +54,8 @@ jobs:
                     scope = {"feed.students.0.campusCode": campus}
                     live = {**scope, "dirty": False, "resultExpiresAt": {"$gt": now}, "result.status": {"$in": ["READY", "PARTIAL"]}}
                     print("campus", campus, json.dumps({"fresh": jobs.count_documents(live, maxTimeMS=4000),
+                        "club_candidates": jobs.count_documents({**live, "feed.clubs.0": {"$exists": True}}, maxTimeMS=4000),
+                        "activity_candidates": jobs.count_documents({**live, "feed.activities.0": {"$exists": True}}, maxTimeMS=4000),
                         "clubs": jobs.count_documents({**live, "result.clubs.0": {"$exists": True}}, maxTimeMS=4000),
                         "activities": jobs.count_documents({**live, "result.activities.0": {"$exists": True}}, maxTimeMS=4000)}))
             '''
