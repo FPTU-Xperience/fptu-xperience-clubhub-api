@@ -205,6 +205,8 @@ jobs:
             for directory in / /var /var/lib /var/log "$docker_root" "$docker_root/containers" /root "/${USER}"; do
               if "${admin[@]}" test -d "$directory"; then
                 printf 'TOP_DIRECTORIES %s allocated_bytes path\n' "$directory"
-                "${admin[@]}" du -x -B1 -d1 -- "$directory" | sort -nr | sed -n '1,20p' +                  || printf 'TOP_DIRECTORIES_PARTIAL %s\n' "$directory"
+                if ! "${admin[@]}" du -x -B1 -d1 -- "$directory" | sort -nr | sed -n '1,20p'; then
+                  printf 'TOP_DIRECTORIES_PARTIAL %s\n' "$directory"
+                fi
               fi
             done
