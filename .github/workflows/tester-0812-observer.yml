@@ -1,4 +1,4 @@
-name: Restore Admin transaction log headroom
+name: Verify warmed production recommendation
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -10,10 +10,10 @@ concurrency:
 jobs:
   observe:
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 7
     environment: production
     steps:
-      - name: Verify and back up the Admin transaction log
+      - name: Check warmed rankings by campus without reading student records
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -21,95 +21,62 @@ jobs:
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 12m
+          command_timeout: 4m
           script: |
             set -eu
             python3 -u - <<'PY'
-            from datetime import datetime, timezone
             import json
             import re
             import subprocess
 
-            sql = "clubreporthub-sqlserver"
-            name = "ClubReportHub_Admin"
-            mib = 1024 * 1024
-            reserve = 640 * mib
-            mount = "/var/opt/mssql"
+            engine = "fptux-recommendation-recommendation-service-1"
+            admin = "clubreporthub-admin"
 
-            def run(args, timeout=30, text=None):
+            def run(args, timeout=28):
                 try:
-                    p = subprocess.run(args, input=text, capture_output=True, text=True, errors="replace", timeout=timeout)
-                    return p.returncode, p.stdout + p.stderr
+                    proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+                    return proc.returncode, proc.stdout, proc.stderr
                 except subprocess.TimeoutExpired:
-                    return 124, ""
+                    return 124, "", ""
 
-            def query(statement, timeout=20):
-                shell = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S tcp:127.0.0.1,1433 -U sa -C -b -l 6 -t "$1" -d master -W -s "|" -h -1'
-                return run(["docker", "exec", "-i", sql, "sh", "-c", shell, "sh", str(timeout)], timeout + 10, statement)
-
-            code, data = run(["docker", "inspect", sql])
+            mongo_check = '''from datetime import datetime, timedelta, timezone
+            import json, os, urllib.request
+            from pymongo import MongoClient
+            now = datetime.now(timezone.utc)
+            with urllib.request.urlopen("http://127.0.0.1:8080/health/ready", timeout=6) as response:
+                print("engine_readiness", response.status)
+            with MongoClient(os.environ["MONGODB_URI"], serverSelectionTimeoutMS=6500, socketTimeoutMS=11000) as client:
+                jobs = client[os.environ.get("MONGODB_DATABASE", "recommendation")].recommendations
+                print("current_job_summary", json.dumps({"total": jobs.estimated_document_count(maxTimeMS=4000),
+                    "fresh_results": jobs.count_documents({"dirty": False, "resultExpiresAt": {"$gt": now}}, maxTimeMS=5000),
+                    "feeds_last_10m": jobs.count_documents({"lastFeedAt": {"$gt": now-timedelta(minutes=10)}}, maxTimeMS=5000)}))
+                for campus in ("HAN", "HCM", "DAN", "CAN", "QNH"):
+                    scope = {"feed.students.0.campusCode": campus}
+                    live = {**scope, "dirty": False, "resultExpiresAt": {"$gt": now}, "result.status": {"$in": ["READY", "PARTIAL"]}}
+                    print("campus", campus, json.dumps({"fresh": jobs.count_documents(live, maxTimeMS=4000),
+                        "clubs": jobs.count_documents({**live, "result.clubs.0": {"$exists": True}}, maxTimeMS=4000),
+                        "activities": jobs.count_documents({**live, "result.activities.0": {"$exists": True}}, maxTimeMS=4000)}))
+            '''
+            code, output, _ = run(["docker", "exec", engine, "python", "-c", mongo_check], 44)
             if code:
-                raise RuntimeError("Unable to establish SQL instance identity")
-            row = json.loads(data)[0]
-            actual = [entry for entry in row["Mounts"] if entry["Destination"] == mount and entry["Type"] == "volume"]
-            if row["Config"]["Labels"].get("com.docker.compose.service") != "sqlserver" or len(actual) != 1:
-                raise RuntimeError("Unexpected SQL container or mount")
+                print("recommendation_inspection_exit", code)
+            for line in output.splitlines():
+                if re.fullmatch(r"engine_readiness \d{3}|current_job_summary \{[a-z0-9_\":, {}]+\}|campus [A-Z]{3} \{[a-z0-9_\":, {}]+\}", line):
+                    print(line)
 
-            for version in ("errorlog", "errorlog.1", "errorlog.2"):
-                code, errors = run(["docker", "exec", sql, "tail", "-n", "180", mount + "/log/" + version], 12)
-                latest = {}
-                for line in errors.splitlines():
-                    m = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?) .*The transaction log for database '(ClubReportHub_[A-Za-z]+)' is full due to '([A-Z_]+)'", line, re.I)
-                    if m:
-                        latest[m[2]] = [m[1], m[3]]
-                print("latest_log_full_by_database", version, json.dumps(latest))
-
-            stats = """
-            SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 5000;
-            SELECT d.state_desc, d.recovery_model_desc, d.log_reuse_wait_desc,
-                   CONVERT(bigint, CEILING(s.total_log_size_mb)), CONVERT(bigint, CEILING(s.log_since_last_log_backup_mb)),
-                   CONVERT(varchar(33), s.log_backup_time, 126)
-            FROM sys.databases AS d CROSS APPLY sys.dm_db_log_stats(d.database_id) AS s
-            WHERE d.name = 'ClubReportHub_Admin';
-            """
-            def measure():
-                code, output = query(stats)
-                for line in output.splitlines():
-                    if re.fullmatch(r"[A-Z_]+\|[A-Z_]+\|[A-Z_]+\|[0-9]+\|[0-9]+\|(?:[0-9T:. -]+|NULL)", line.strip()):
-                        return line.strip().split("|")
-                raise RuntimeError("Unable to read Admin SQL log statistics")
-
-            def disk():
-                code, output = run(["docker", "exec", sql, "df", "-PB1", mount])
-                rows = output.strip().splitlines()
-                if code or len(rows) != 2 or len(rows[1].split()) != 6:
-                    raise RuntimeError("Unable to read free space on the SQL volume")
-                return int(rows[1].split()[3])
-
-            before = measure()
-            free = disk()
-            print("before", json.dumps(before), "free_mib", free // mib)
-            if before[:2] != ["ONLINE", "FULL"]:
-                raise RuntimeError("Admin database must be online and in FULL recovery")
-            if before[2] != "LOG_BACKUP":
-                print("admin_log_backup_not_required", before[2])
-            else:
-                required = (int(before[3]) + 64) * mib + reserve
-                if free < required:
-                    raise RuntimeError(f"Admin log backup would exceed the space budget ({free // mib} of {required // mib} MiB)")
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-                destination = f"{mount}/incident_{stamp}_{name}.trn"
-                statement = (f"BACKUP LOG [{name}] TO DISK=N'{destination}' WITH NOINIT, COMPRESSION, CHECKSUM, STOP_ON_ERROR, BUFFERCOUNT=4, MAXTRANSFERSIZE=1048576;\n"
-                             f"RESTORE VERIFYONLY FROM DISK=N'{destination}' WITH CHECKSUM;\n"
-                             "PRINT 'VERIFIED_ADMIN_LOG';")
-                code, output = query(statement, 130)
-                if code or "VERIFIED_ADMIN_LOG" not in output:
-                    print("admin_log_backup_needs_attention", code)
-                    raise RuntimeError("Admin log backup verification failed")
-                print("admin_log_backup_verified", destination.rsplit("/", 1)[1])
-            after = measure()
-            print("after", json.dumps(after), "free_mib", disk() // mib)
-            if after[0] != "ONLINE":
-                raise RuntimeError("Admin database lost online state")
+            for label, name in (("admin", admin), ("recommendation", engine)):
+                status, path, _ = run(["docker", "inspect", "--format", "{{.LogPath}}", name], 8)
+                path = path.strip()
+                if status or not re.fullmatch(r"/var/lib/docker/containers/[a-f0-9]{64}/[a-f0-9]{64}-json\.log", path):
+                    print(label, "log_tail_unavailable")
+                    continue
+                status, output, _ = run(["tail", "-c", "350000", path], 9)
+                definitions = {"feed_failure": r"One recommendation feed failed", "source_reconciliation_failure": r"Recommendation source reconciliation failed",
+                               "engine_worker_failure": r"worker_failure code=", "engine_dependency_failure": r"request_failure code=", "sql_9002": r"transaction log for database|Error Number:9002"}
+                if status:
+                    print(label, "log_tail_unavailable")
+                else:
+                    print(label, "marker_counts", json.dumps({key: len(re.findall(pattern, output, re.I)) for key, pattern in definitions.items()}))
+            if code:
+                raise RuntimeError("Recommendation data-plane inspection failed")
             PY
