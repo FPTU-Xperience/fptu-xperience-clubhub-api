@@ -1,0 +1,130 @@
+name: Investigate Tester 8 December
+on:
+  push:
+    branches: [ops/tester-0812-observer]
+permissions:
+  contents: read
+concurrency:
+  group: production-deployment
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    environment: production
+    steps:
+      - name: Read selected service health and error counters
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          command_timeout: 4m
+          script: |
+            set -eu
+            python3 - <<'PY'
+            from collections import Counter
+            import hmac
+            import json
+            import re
+            import subprocess
+
+            def run(*args, input=None, timeout=35):
+                return subprocess.run(args, input=input, text=True, capture_output=True, timeout=timeout, check=False)
+
+            services = {
+                "admin": "clubreporthub-admin",
+                "gateway": "clubreporthub-gateway",
+                "recommendation": "fptux-recommendation-recommendation-service-1",
+                "mongo": "fptux-recommendation-recommendation-mongo-1",
+                "sql": "clubreporthub-sqlserver",
+            }
+            containers = {}
+            for label, name in services.items():
+                proc = run("docker", "inspect", name)
+                if proc.returncode:
+                    print(label, "missing")
+                    continue
+                info = json.loads(proc.stdout)[0]
+                containers[label] = info
+                state = info["State"]
+                health = state.get("Health", {}).get("Status", "none")
+                print(label, state["Status"], health, "restarts", info["RestartCount"])
+            if "admin" in containers and "recommendation" in containers:
+                def env(info):
+                    return dict(item.split("=", 1) for item in info["Config"]["Env"] if "=" in item)
+                admin, engine = containers["admin"], containers["recommendation"]
+                admin_env, engine_env = env(admin), env(engine)
+                left, right = admin_env.get("Recommendation__Token", ""), engine_env.get("RECOMMENDATION_TOKEN", "")
+                shared_net = set(admin["NetworkSettings"]["Networks"]) & set(engine["NetworkSettings"]["Networks"])
+                aliases = any("recommendation-service" in (engine["NetworkSettings"]["Networks"][net].get("Aliases") or []) for net in shared_net)
+                print("recommendation_binding", json.dumps({
+                    "enabled": admin_env.get("Recommendation__Enabled", "").lower() == "true",
+                    "token_matches": len(left) >= 32 and hmac.compare_digest(left.encode(), right.encode()),
+                    "shared_network": bool(shared_net), "network_alias": aliases,
+                    "base_url_matches": admin_env.get("Recommendation__BaseUrl") == "http://recommendation-service:8080/",
+                    "image": engine["Config"]["Image"] if re.fullmatch(r"fptux-recommendation:[a-f0-9]{40}", engine["Config"]["Image"]) else "other"
+                }))
+
+            patterns = {
+                "db_update": r"DbUpdateException",
+                "db_concurrency": r"DbUpdateConcurrencyException",
+                "sql_error_number": r"Error Number:\s*(\d{1,7})",
+                "db_table": r"\b(ContributionDecisions|ContributionRevisions|SelfDeclarations|ApiOperationReceipts|OutboxMessages|AuditRecords)\b",
+                "recommendation_http": r"recommendation-service:8080",
+                "recommendation_feed_failed": r"recommendation feed failed|Recommendation feed sweep failed",
+                "request_failure_code": r"request_failure code=([A-Z_]{1,60})",
+                "recommendation_worker_code": r"worker_failure code=([A-Z_]{1,60})",
+            }
+            for label in ("admin", "recommendation"):
+                if label not in containers:
+                    continue
+                proc = run("docker", "logs", "--since", "72h", "--tail", "12000", services[label])
+                logs = proc.stdout + "\n" + proc.stderr
+                print(label, "log_markers", json.dumps({key: dict(Counter(re.findall(pattern, logs, re.I if key == "recommendation_feed_failed" else 0))) for key, pattern in patterns.items() if key in {"sql_error_number", "db_table", "request_failure_code", "recommendation_worker_code"}}))
+                print(label, "log_counts", json.dumps({key: len(re.findall(pattern, logs, re.I)) for key, pattern in patterns.items() if key not in {"sql_error_number", "db_table", "request_failure_code", "recommendation_worker_code"}}))
+
+            sql = """
+            SET NOCOUNT ON;
+            SET DEADLOCK_PRIORITY LOW;
+            SET LOCK_TIMEOUT 3000;
+            SELECT 'database_space', log_reuse_wait_desc, CONVERT(int,is_read_only)
+              FROM sys.databases WHERE name=DB_NAME();
+            SELECT CASE WHEN c.Id='53b2a700-8864-430b-8836-6944bb576165' THEN 'A' ELSE 'B' END,
+                CASE WHEN c.Status IN ('SUBMITTED','APPROVED','REJECTED','REVISION_REQUESTED','REVOKED') THEN c.Status ELSE 'OTHER' END,
+                c.RevisionOrdinal, COALESCE(r.max_ordinal, -1), COALESCE(r.row_count, 0),
+                (SELECT COUNT(*) FROM dbo.ContributionDecisions AS d WHERE d.ContributionId=c.Id AND d.TargetRevisionId=c.CurrentRevisionId),
+                (SELECT COUNT(*) FROM dbo.SelfDeclarations AS d WHERE d.Id=c.Id)
+              FROM dbo.Contributions AS c
+              OUTER APPLY (SELECT MAX(Ordinal) AS max_ordinal, COUNT(*) AS row_count FROM dbo.ContributionRevisions AS r WHERE r.ContributionId=c.Id) AS r
+              WHERE c.Id IN ('53b2a700-8864-430b-8836-6944bb576165','dafd17b4-977c-40e9-9361-99fa588a1b40');
+            """
+            proc = run("docker", "exec", "-i", services["sql"], "sh", "-c",
+                'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -d ClubReportHub_Admin -h -1 -W -s "|" -b -l 8 -t 8',
+                input=sql)
+            for line in proc.stdout.splitlines():
+                if re.fullmatch(r"(?:[AB]\|(?:SUBMITTED|APPROVED|REJECTED|REVISION_REQUESTED|REVOKED|OTHER)(?:\|-?[0-9]+){5}|database_space\|[A-Z_]+\|[01])", line.strip()):
+                    print("sql_observation", line.strip())
+            print("sql_query_exit", proc.returncode)
+
+            if "recommendation" in containers:
+                check = '''from datetime import datetime, timezone
+            import json, os
+            from pymongo import MongoClient
+            now = datetime.now(timezone.utc)
+            with MongoClient(os.environ["MONGODB_URI"], serverSelectionTimeoutMS=4000, socketTimeoutMS=8000) as client:
+                jobs = client[os.environ.get("MONGODB_DATABASE", "recommendation")].recommendations
+                queries = {"total": {}, "dirty": {"dirty": True}, "awaiting_feed": {"needsFeed": True},
+                           "available": {"dirty": False, "resultExpiresAt": {"$gt": now}},
+                           "feed_last_hour": {"lastFeedAt": {"$gt": now.replace(minute=0, second=0, microsecond=0)}},
+                           "malformed_scope": {"dirty": False, "$or": [{"result.userId": {"$exists": False}}, {"result.semesterId": {"$exists": False}}]}}
+                print(json.dumps({label: jobs.count_documents(filter, maxTimeMS=4000) for label, filter in queries.items()}))
+            '''
+                proc = run("docker", "exec", services["recommendation"], "python", "-c", check)
+                if not proc.returncode:
+                    print("mongo_job_counts", json.dumps(json.loads(proc.stdout)))
+                else:
+                    print("mongo_query_exit", proc.returncode)
+            PY
