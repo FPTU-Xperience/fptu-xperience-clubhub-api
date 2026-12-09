@@ -11,7 +11,7 @@ jobs:
     if: github.ref == 'refs/heads/ops/production-storage-inventory-20261209'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - name: Read filesystem, SQL backup, and release artifact inventory
         uses: appleboy/ssh-action@v1.0.3
@@ -21,7 +21,7 @@ jobs:
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 4m
+          command_timeout: 7m
           script: |
             set -Eeuo pipefail
             df -PB1 / /tmp /dev/shm /var/lib/docker
@@ -39,6 +39,10 @@ jobs:
             "${admin[@]}" pvs --noheadings --units b -o pv_name,vg_name,pv_size,pv_free
             "${admin[@]}" vgs --noheadings --units b -o vg_name,vg_size,vg_free
             "${admin[@]}" lvs --noheadings --units b -o vg_name,lv_name,lv_size
+            root_device="$(findmnt -no SOURCE /)"
+            if [ -b "$root_device" ] && command -v tune2fs >/dev/null; then
+              "${admin[@]}" tune2fs -l "$root_device" | grep -E '^(Block count|Reserved block count|Free blocks|Block size|Reserved blocks uid|Reserved blocks gid):'
+            fi
             journalctl --disk-usage || true
             docker system df
             release_root="/${USER}/fptux/legacy/legacy-api"
@@ -48,14 +52,20 @@ jobs:
             printf 'SQL_BACKUP_MOUNT %s -> /var/opt/mssql\n' "$sql_mount"
             df -PB1 -- "$sql_mount" "$docker_root" "$release_root"
             df -Pi -- "$sql_mount" "$docker_root" "$release_root"
-            running_images="$(docker ps --format '{{.Image}}')"
-            docker ps --format 'RUNNING_CONTAINER_IMAGE {{.Names}} {{.Image}} {{.Status}}'
-            failed_sha=3e05f12d61c1b751332663c5815a4e8601705fca
-            docker image ls --filter "reference=fptux-api-*:$failed_sha" --format 'FAILED_RELEASE_STORED_IMAGE {{.Repository}}:{{.Tag}} {{.ID}}'
-            "${admin[@]}" python3 -B - "$release_root" "$sql_mount" "$failed_sha" "$running_images" <<'PY'
+            container_images="$(docker ps -a --format '{{.Image}}')"
+            container_logs="$(docker ps -aq | xargs -r docker inspect --format '{{printf "%s\t%s" .Name .LogPath}}')"
+            docker ps -a --format 'CONTAINER_IMAGE {{.Names}} {{.Image}} {{.Status}}'
+            failed_sha_one=3e05f12d61c1b751332663c5815a4e8601705fca
+            failed_sha_two=6fbf87457d20808f956780c0619a153066e352b0
+            for failed_sha in "$failed_sha_one" "$failed_sha_two"; do
+              docker image ls --filter "reference=fptux-api-*:$failed_sha" --format 'FAILED_RELEASE_STORED_IMAGE {{.Repository}}:{{.Tag}} {{.ID}}'
+            done
+            "${admin[@]}" python3 -B - "$release_root" "$sql_mount" "$container_images" "$container_logs" "$failed_sha_one" "$failed_sha_two" <<'PY'
             from collections import defaultdict
             import hashlib
+            import heapq
             import json
+            import os
             from pathlib import Path
             import re
             import stat
@@ -63,14 +73,37 @@ jobs:
             import time
 
             root, sql_mount = map(Path, sys.argv[1:3])
-            failed_sha = sys.argv[3]
-            active_shas = {
+            container_shas = {
                 image.rsplit(":", 1)[-1]
-                for image in sys.argv[4].splitlines()
+                for image in sys.argv[3].splitlines()
                 if re.fullmatch(r"fptux-api-[^:]+:[0-9a-f]{40}", image)
             }
-            protected = set(active_shas)
-            print("ACTIVE_API_SHAS", *sorted(active_shas), flush=True)
+            protected = set(container_shas)
+            failed_shas = set(sys.argv[5:7])
+            print("CONTAINER_API_SHAS", *sorted(container_shas), flush=True)
+            filesystem = os.statvfs("/")
+            print(
+                "ROOT_STATVFS",
+                f"f_bavail={filesystem.f_bavail}",
+                f"f_bfree={filesystem.f_bfree}",
+                f"f_frsize={filesystem.f_frsize}",
+                flush=True,
+            )
+            print("CONTAINER_LOG_COLUMNS name allocated_bytes logical_bytes path", flush=True)
+            for record in sys.argv[4].splitlines():
+                name, _, filename = record.partition("\t")
+                if not filename:
+                    print("CONTAINER_LOG", name, "log_path_absent", flush=True)
+                    continue
+                path = Path(filename)
+                try:
+                    saved = path.lstat()
+                    if stat.S_ISREG(saved.st_mode):
+                        print("CONTAINER_LOG", name, saved.st_blocks * 512, saved.st_size, path, flush=True)
+                    else:
+                        print("CONTAINER_LOG", name, "not_regular", path, flush=True)
+                except OSError as error:
+                    print("CONTAINER_LOG", name, type(error).__name__, path, flush=True)
             for link in ("current", "previous"):
                 link_path = root / link
                 if link_path.is_symlink():
@@ -81,7 +114,7 @@ jobs:
                     print("PROTECTED_RELEASE", link, "link_absent", flush=True)
 
             releases = root / "releases"
-            found_failed_archive = False
+            found_failed_archives = set()
             for release in sorted(releases.iterdir()):
                 if release.is_symlink() or not release.is_dir():
                     continue
@@ -90,24 +123,25 @@ jobs:
                     continue
                 saved = archive.stat()
                 print("RELEASE_ARCHIVE", saved.st_size, saved.st_blocks * 512, archive, flush=True)
-                if release.name != failed_sha:
+                failed_sha = release.name
+                if failed_sha not in failed_shas:
                     continue
-                found_failed_archive = True
+                found_failed_archives.add(failed_sha)
                 if failed_sha in protected:
-                    print("FAILED_RELEASE_ARCHIVE_CHECK", "protected", flush=True)
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, "protected", flush=True)
                     continue
                 manifest_path = release / "release-images.json"
                 if manifest_path.is_symlink() or not manifest_path.is_file():
-                    print("FAILED_RELEASE_ARCHIVE_CHECK", "manifest_missing", flush=True)
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, "manifest_missing", flush=True)
                     continue
                 try:
                     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                     if not isinstance(manifest, dict) or manifest.get("sha") != failed_sha:
-                        print("FAILED_RELEASE_ARCHIVE_CHECK", "invalid_manifest", flush=True)
+                        print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, "invalid_manifest", flush=True)
                         continue
                     expected = manifest.get("archiveSha256")
                     if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
-                        print("FAILED_RELEASE_ARCHIVE_CHECK", "invalid_manifest", flush=True)
+                        print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, "invalid_manifest", flush=True)
                         continue
                     checksum = hashlib.sha256()
                     with archive.open("rb") as source:
@@ -115,14 +149,14 @@ jobs:
                             checksum.update(chunk)
                     actual = checksum.hexdigest()
                     print(
-                        "FAILED_RELEASE_ARCHIVE_CHECK",
+                        "FAILED_RELEASE_ARCHIVE_CHECK", failed_sha,
                         "match" if actual == expected else "mismatch",
                         f"expected={expected}", f"actual={actual}", flush=True,
                     )
                 except (OSError, TypeError, ValueError) as error:
-                    print("FAILED_RELEASE_ARCHIVE_CHECK", type(error).__name__, flush=True)
-            if not found_failed_archive:
-                print("FAILED_RELEASE_ARCHIVE_CHECK", "archive_absent_or_not_regular", flush=True)
+                    print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, type(error).__name__, flush=True)
+            for failed_sha in sorted(failed_shas - found_failed_archives):
+                print("FAILED_RELEASE_ARCHIVE_CHECK", failed_sha, "archive_absent_or_not_regular", flush=True)
 
             backups = defaultdict(list)
             backup_name = re.compile(r"backup_(ClubReportHub_[A-Za-z0-9_]+)_(\d{8}_\d{6})\.bak")
@@ -148,8 +182,29 @@ jobs:
                 eligible_total.extend(eligible)
                 print("SQL_BACKUP", database, *totals(rows), *totals(eligible), flush=True)
             print("SQL_BACKUP_TOTAL", *totals(aggregate), *totals(eligible_total), flush=True)
+
+            def sql_regular_files():
+                for folder, _, names in os.walk(sql_mount, followlinks=False):
+                    for name in names:
+                        path = Path(folder) / name
+                        try:
+                            saved = path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISREG(saved.st_mode):
+                            yield saved.st_blocks * 512, saved.st_size, str(path)
+
+            print("TOP_SQL_FILE_COLUMNS allocated_bytes logical_bytes path", flush=True)
+            for row in heapq.nlargest(20, sql_regular_files()):
+                print("TOP_SQL_FILE", *row, flush=True)
             PY
             echo 'TOP_DOCKER_VOLUMES allocated_bytes path'
             "${admin[@]}" du -x -B1 -d1 -- "$docker_root/volumes" | sort -nr | sed -n '1,16p'
             echo 'TOP_RELEASE_DIRECTORIES allocated_bytes path'
             "${admin[@]}" du -x -B1 -d1 -- "$release_root/releases" | sort -nr | sed -n '1,16p'
+            for directory in / /var /var/lib /var/log "$docker_root" "$docker_root/containers" /root "/${USER}"; do
+              if "${admin[@]}" test -d "$directory"; then
+                printf 'TOP_DIRECTORIES %s allocated_bytes path\n' "$directory"
+                "${admin[@]}" du -x -B1 -d1 -- "$directory" | sort -nr | sed -n '1,20p' +                  || printf 'TOP_DIRECTORIES_PARTIAL %s\n' "$directory"
+              fi
+            done
