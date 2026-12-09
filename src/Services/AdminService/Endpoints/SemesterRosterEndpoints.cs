@@ -15,6 +15,7 @@ namespace AdminService.Endpoints;
 public static partial class SemesterRosterEndpoints
 {
     private const int MaxBytes = 5 * 1024 * 1024;
+    private const int MaxMultipartBytes = MaxBytes + 64 * 1024;
     public static void MapSemesterRosterEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/v1/semesters/{identifier}").RequireAuthorization(AdminPolicies.BackofficeUser)
@@ -41,7 +42,7 @@ public static partial class SemesterRosterEndpoints
         RosterPreviewInput input;
         if (http.Request.HasFormContentType)
         {
-            var bytes = await BoundedJsonRequest.ReadBytesAsync(http.Request.Body, MaxBytes, ct);
+            var bytes = await BoundedJsonRequest.ReadBytesAsync(http.Request.Body, MaxMultipartBytes, ct);
             http.Request.Body = new MemoryStream(bytes); http.Request.ContentLength = bytes.Length;
             var form = await http.Request.ReadFormAsync(ct);
             Check(form.Files.Count == 1 && form.Files[0].Name == "file" && form["mode"] == "replace"

@@ -20,13 +20,14 @@ internal static class ActivityRecapEndpoints
     private static async Task<IResult> Get(int activityId, int? page, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
         var (activity, scope) = await Load(activityId, db, http, ct);
-        Require(scope.Club.IsApprovedMember || scope.Manager, 403, "RECAP_ACCESS_DENIED", "Only current club members and managers can access recap.");
+        var participant = await CanGiveFeedback(activity, scope, db, ct);
+        Require(participant || scope.Manager, 403, "RECAP_ACCESS_DENIED", "An eligible participant or manager is required.");
         var currentPage = page ?? 1;
         Require(currentPage is >= 1 and <= 10000, 400, "INVALID_RECAP_PAGE", "Choose a valid recap page.");
         var available = activity.Status == ActivityStatuses.Completed;
-        var canSubmit = available && scope.Club.IsApprovedMember && !await IsClosed(activityId, db, ct);
+        var canSubmit = available && participant && !await IsClosed(activityId, db, ct);
         var feedback = db.Set<ActivityRecapFeedback>().AsNoTracking().Where(x => x.ActivityId == activityId);
-        var own = available && scope.Club.IsApprovedMember
+        var own = available && participant
             ? await feedback.SingleOrDefaultAsync(x => x.UserId == scope.Account.Id, ct) : null;
         var rows = available && scope.Manager
             ? await feedback.OrderBy(x => x.UserId).Skip((currentPage - 1) * PageSize).Take(PageSize + 1).ToListAsync(ct)
@@ -45,7 +46,8 @@ internal static class ActivityRecapEndpoints
     private static async Task<IResult> Save(int activityId, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
         var (activity, scope) = await Load(activityId, db, http, ct);
-        Require(scope.Club.IsApprovedMember, 403, "RECAP_MEMBERSHIP_REQUIRED", "An approved club membership is required.");
+        Require(await CanGiveFeedback(activity, scope, db, ct), 403, "RECAP_MEMBERSHIP_REQUIRED",
+            "Current club membership or an eligible public activity registration is required.");
         var input = await Body<FeedbackInput>(http, ct);
         var strengths = input.Strengths?.Trim() ?? "";
         var weaknesses = input.Weaknesses?.Trim() ?? "";
@@ -57,6 +59,8 @@ internal static class ActivityRecapEndpoints
         {
             await db.Entry(activity).ReloadAsync(ct);
             Require(activity.Status == ActivityStatuses.Completed, 409, "RECAP_NOT_OPEN", "Recap opens after the activity is completed.");
+            Require(await CanGiveFeedback(activity, scope, db, ct), 403, "RECAP_MEMBERSHIP_REQUIRED",
+                "Current club membership or an eligible public activity registration is required.");
             Require(!await IsClosed(activityId, db, ct), 409, "RECAP_CLOSED", "The closing report was approved or finalized.");
             var own = await db.Set<ActivityRecapFeedback>().SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == scope.Account.Id, ct);
             Require(own?.Version == input.ExpectedVersion, 409, "STALE_RECAP_FEEDBACK", "Reload your feedback before saving.");
@@ -84,6 +88,12 @@ internal static class ActivityRecapEndpoints
 
     private static object Response(ActivityRecapFeedback row) =>
         new { row.Version, row.Strengths, row.Weaknesses, row.Suggestions, row.UpdatedAtUtc };
+
+    private static async Task<bool> CanGiveFeedback(ClubActivity activity, Scope scope, ActivityDbContext db, CancellationToken ct) =>
+        scope.Club.IsApprovedMember || !activity.IsInternal && activity.Status == ActivityStatuses.Completed
+            && scope.Account.CampusCode == scope.Club.CampusCode
+            && await db.ActivityParticipants.AnyAsync(row => row.ActivityId == activity.Id
+                && row.UserId == scope.Account.Id && row.CancelledAtUtc == null, ct);
 
     private static Task<bool> IsClosed(int activityId, ActivityDbContext db, CancellationToken ct) =>
         db.Set<ActivityClosingReport>().AnyAsync(x => x.ActivityId == activityId && (x.Status == "APPROVED" || x.Status == "FINALIZED"), ct);

@@ -130,6 +130,8 @@ internal static class SemesterRosterWorkflow
         RosterErrors.Check(records.Count > 0 && (records[0].SequenceEqual(new[] { "email", "studentCode", "campusCode", "status" })
             || records[0].SequenceEqual(new[] { "email", "studentCode", "campusCode", "status", "userId" })),
             400, "INVALID_CSV_HEADERS", "Use exact headers email,studentCode,campusCode,status with optional trailing userId.");
+        RosterErrors.Check(records.Count > 1, 400, "EMPTY_ROSTER_CSV",
+            "CSV must contain at least one student record.");
         var result = new List<RosterRowInput>();
         foreach (var cells in records.Skip(1))
         {

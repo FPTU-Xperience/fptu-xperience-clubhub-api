@@ -54,6 +54,26 @@ public sealed class DeadlineReminderTests
     }
 
     [Fact]
+    public async Task ActivityReminderUsesConfiguredWindowsAndDeduplicatesEachWindow()
+    {
+        var start = new DateTimeOffset(2026, 12, 7, 12, 30, 0, TimeSpan.Zero);
+        var options = new DbContextOptionsBuilder<ActivityDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new ActivityDbContext(options);
+        db.Activities.Add(new ClubActivity { Id = 1, StartTimeUtc = start, CreatedByUserId = 10, Title = "Workshop" });
+        await db.SaveChangesAsync();
+        var reminders = db.OutboxMessages.Where(row => row.EventType == InboxDeadlineReminderEvent.RoutingKey);
+        int[] configured = [45, 5, 45];
+
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-46), default, configured);
+        Assert.Empty(reminders);
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-45), default, configured);
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-30), default, configured);
+        Assert.Single(reminders);
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-5), default, configured);
+        Assert.Equal(2, await reminders.CountAsync());
+    }
+
+    [Fact]
     public async Task ReportReminderTracksTheActivePeriodAndUsesVietnamTime()
     {
         var day = new DateOnly(2026, 12, 7);

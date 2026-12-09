@@ -211,6 +211,42 @@ public sealed class SemesterRosterContractTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await admin.PostAsync("/api/v1/semesters/FALL2026/roster-imports/preview", oversized)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(",,,\r\n")]
+    public async Task Roster_EmptyCsvCannotReplaceCurrentRoster(string data)
+    {
+        await using var f = await Fixture.Create(); using var admin = f.Admin();
+        await f.Import(admin, "FALL2026", Guid.Empty, [Row()]);
+        var roster = await Json(await admin.GetAsync("/api/v1/semesters/FALL2026/student-roster"));
+        var version = roster.GetProperty("version").GetGuid();
+        using var multipart = new MultipartFormDataContent();
+        multipart.Add(new StringContent("replace"), "mode");
+        multipart.Add(new StringContent(version.ToString()), "expectedRosterVersion");
+        multipart.Add(new StringContent("email,studentCode,campusCode,status\r\n" + data), "file", "students.csv");
+        var response = await admin.PostAsync("/api/v1/semesters/FALL2026/roster-imports/preview", multipart);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("EMPTY_ROSTER_CSV", await response.Content.ReadAsStringAsync());
+        var current = await Json(await admin.GetAsync("/api/v1/semesters/FALL2026/student-roster"));
+        Assert.Equal(version, current.GetProperty("version").GetGuid());
+        Assert.Single(current.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Roster_CsvFileAtFiveMiBFitsInsideMultipartEnvelope()
+    {
+        await using var f = await Fixture.Create(); using var admin = f.Admin();
+        const string csv = "email,studentCode,campusCode,status\nstudent100@fpt.edu.vn,SE100,HAN,ACTIVE\n";
+        var padded = csv.PadRight(5 * 1024 * 1024, '\n');
+        using var multipart = new MultipartFormDataContent();
+        multipart.Add(new StringContent("replace"), "mode");
+        multipart.Add(new StringContent(Guid.Empty.ToString()), "expectedRosterVersion");
+        multipart.Add(new StringContent(padded), "file", "students.csv");
+        var response = await admin.PostAsync("/api/v1/semesters/FALL2026/roster-imports/preview", multipart);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, (await Json(response)).GetProperty("rowCount").GetInt32());
+    }
+
     [Fact]
     public async Task Roster_AdministrationAndInternalAccountsAreNotManagerDirectories()
     {

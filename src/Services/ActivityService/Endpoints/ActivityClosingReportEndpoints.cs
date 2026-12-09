@@ -70,6 +70,7 @@ internal static class ActivityClosingReportEndpoints
         return Results.Ok(new
         {
             available = true, completedAtUtc = completedAt, deadlineUtc = deadline,
+            activity.FundingReservationId,
             isOverdue = (report?.SubmittedAtUtc ?? Now(http)) >= deadline,
             canSubmit = scope.Manager && (report is null || report.Status == "RETURNED"),
             canReturn = scope.Reviewer && report is { Status: "SUBMITTED" } && report.SubmittedBy != scope.Account.Id,
