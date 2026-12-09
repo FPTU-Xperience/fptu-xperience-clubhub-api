@@ -41,3 +41,11 @@ jobs:
             journalctl --disk-usage || true
             docker image ls --filter dangling=true --format 'DANGLING_IMAGE {{.ID}} {{.Size}}'
             docker system df
+            release_root="/${USER}/fptux/legacy/legacy-api"
+            for link in current previous; do
+              if [ -L "${release_root}/${link}" ]; then
+                echo "PROTECTED_RELEASE ${link} $(basename "$(readlink -f "${release_root}/${link}")")"
+              fi
+            done
+            docker ps -a --format 'CONTAINER_IMAGE {{.Names}} {{.Image}} {{.Status}}'
+            docker image ls --format 'STORED_IMAGE {{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}'
