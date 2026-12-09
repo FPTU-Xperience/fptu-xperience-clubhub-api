@@ -7,6 +7,7 @@ using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
 using ClubReportHub.Shared.Experience;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using static ActivityService.Endpoints.ActivityEndpointHelpers;
 
@@ -44,7 +45,7 @@ internal static class SessionAttendanceEndpoints
     }
 
     internal static async Task<IResult> IssueCodeAsync(int activityId, int sessionId, PersonalAttendanceCodeRequest request,
-        ActivityDbContext db, HttpContext http, ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
+        ActivityDbContext db, HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var session = await db.Sessions.AsNoTracking().Include(x => x.Activity)
