@@ -34,33 +34,88 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
         using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
         var clock = (ManagerClock)app.Services.GetRequiredService<TimeProvider>();
-        var challenge = await manager.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions/1/attendance-challenge");
-        Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/activities/1/sessions/1/attendance-challenge")).StatusCode);
-        var qr = challenge.GetProperty("challenge").GetString()!;
-        member.DefaultRequestHeaders.Add("Idempotency-Key", "qr-checkin");
-        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsJsonAsync("/api/activities/1/check-in", new SessionCheckInRequest(1, qr, new(0, 0, 10)))).StatusCode);
-        clock.Current += TimeSpan.FromSeconds(30);
-        Assert.Equal(HttpStatusCode.BadRequest, (await member.PostAsJsonAsync("/api/activities/1/check-in", new SessionCheckInRequest(1, qr, new(10, 106, 10)))).StatusCode);
-        clock.Current -= TimeSpan.FromSeconds(30);
-        var body = new SessionCheckInRequest(1, qr, new(10, 106, 10));
-        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        const string issuePath = "/api/activities/1/sessions/1/personal-attendance-code";
+        const string resolvePath = "/api/activities/1/resolve-attendance-code";
+        var location = new AttendanceLocation(10, 106, 10);
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsJsonAsync(issuePath, new PersonalAttendanceCodeRequest(new(0, 0, 10)))).StatusCode);
+        var issued = await member.PostAsJsonAsync(issuePath, new PersonalAttendanceCodeRequest(location));
+        Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+        var payload = await issued.Content.ReadFromJsonAsync<JsonElement>();
+        var qr = payload.GetProperty("challenge").GetString()!;
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", qr);
+        Assert.Equal(clock.Current.AddMinutes(5), payload.GetProperty("expiresAt").GetDateTimeOffset());
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsJsonAsync(resolvePath, new { code = qr })).StatusCode);
+        var resolved = await manager.PostAsJsonAsync(resolvePath, new { code = qr });
+        Assert.Equal(1, (await resolved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("sessionId").GetInt32());
+        var body = new SessionCheckInRequest(1, qr);
+        manager.DefaultRequestHeaders.Add("Idempotency-Key", "qr-checkin");
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        manager.DefaultRequestHeaders.Remove("Idempotency-Key");
+        manager.DefaultRequestHeaders.Add("Idempotency-Key", "fresh-key-cannot-reuse-code");
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(resolvePath, new { code = qr })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await member.PostAsJsonAsync(issuePath, new PersonalAttendanceCodeRequest(location))).StatusCode);
+        clock.Current += TimeSpan.FromMinutes(5);
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PostAsJsonAsync(resolvePath, new { code = qr })).StatusCode);
+        manager.DefaultRequestHeaders.Remove("Idempotency-Key");
         Guid sessionVersion;
         await using (var scope = app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
             Assert.Equal(1, await db.ActivityAttendances.CountAsync());
+            var redeemed = await db.AttendanceQrCodes.SingleAsync();
+            Assert.Equal(104, redeemed.ParticipantUserId);
+            Assert.Equal(100, redeemed.RedeemedByUserId);
+            Assert.False(await db.AttendanceQrCodes.AnyAsync(code => code.CodeHash == qr));
             Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.EventType == ExperienceRoutingKeys.AttendanceVerified));
             sessionVersion = (await db.Sessions.SingleAsync()).Version;
             Assert.Equal("PENDING", (await db.ActivityAttendances.SingleAsync()).RecognitionStatus);
         }
         manager.DefaultRequestHeaders.Add("Idempotency-Key", "cancel-session");
         Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync("/api/activities/1/sessions/1/cancel", new SessionDecisionRequest(sessionVersion, "Venue unavailable."))).StatusCode);
-        member.DefaultRequestHeaders.Remove("Idempotency-Key"); member.DefaultRequestHeaders.Add("Idempotency-Key", "after-cancellation");
-        Assert.Equal(HttpStatusCode.Conflict, (await member.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
+        manager.DefaultRequestHeaders.Remove("Idempotency-Key"); manager.DefaultRequestHeaders.Add("Idempotency-Key", "after-cancellation");
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync("/api/activities/1/check-in", body)).StatusCode);
         await using var verify = app.Services.CreateAsyncScope(); var actual = verify.ServiceProvider.GetRequiredService<ActivityDbContext>();
         Assert.Equal("REVOKED", (await actual.ActivityAttendances.SingleAsync()).VerificationStatus);
         Assert.Equal(1, await actual.OutboxMessages.CountAsync(x => x.EventType == ExperienceRoutingKeys.SourceCancelled));
+    }
+
+    [Fact]
+    public async Task ClubManager_QrCodesForConcurrentActivitiesStayInTheirOwnActivityAndSession()
+    {
+        await using var app = await CreateManagerSessionAppAsync();
+        using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
+        using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        int activityId, sessionId;
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+            var activity = (ClubActivity)db.Entry(await db.Activities.SingleAsync()).CurrentValues.ToObject();
+            activity.Id = 0;
+            activity.Title = "Concurrent QR activity";
+            db.Activities.Add(activity);
+            await db.SaveChangesAsync();
+            var session = (ActivitySession)db.Entry(await db.Sessions.SingleAsync()).CurrentValues.ToObject();
+            session.Id = 0;
+            session.ActivityId = activity.Id;
+            db.Sessions.Add(session);
+            db.ActivityParticipants.Add(new ActivityParticipant { ActivityId = activity.Id, UserId = 104, FullName = "Student A" });
+            await db.SaveChangesAsync();
+            activityId = activity.Id;
+            sessionId = session.Id;
+        }
+        var request = new PersonalAttendanceCodeRequest(new(10, 106, 10));
+        var issued = await Task.WhenAll(
+            member.PostAsJsonAsync("/api/activities/1/sessions/1/personal-attendance-code", request),
+            member.PostAsJsonAsync($"/api/activities/{activityId}/sessions/{sessionId}/personal-attendance-code", request));
+        var first = (await issued[0].Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challenge").GetString();
+        var second = (await issued[1].Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challenge").GetString();
+        Assert.NotEqual(first, second);
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PostAsJsonAsync($"/api/activities/{activityId}/resolve-attendance-code", new { code = first })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PostAsJsonAsync("/api/activities/1/resolve-attendance-code", new { code = second })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync($"/api/activities/{activityId}/resolve-attendance-code", new { code = second })).StatusCode);
     }
 
     [Fact]
@@ -180,7 +235,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
             }), builder.Configuration));
         builder.Services.AddSingleton(new ClubMemberRosterClient(CreateFakeHttpClient(request =>
         {
-            if (uiRoster && request.RequestUri!.AbsolutePath.Contains("member-roster", StringComparison.Ordinal))
+            if (request.RequestUri!.AbsolutePath.EndsWith("member-roster/resolve", StringComparison.Ordinal) ||
+                uiRoster && request.RequestUri.AbsolutePath.Contains("member-roster", StringComparison.Ordinal))
             {
                 ClubMemberRosterItem[] roster = outside ? [] : [new(1, 104, "Student A", "a@example.test", "", "Member", "Approved", clock.Current.AddMonths(-1)),
                     new(2, 105, "Student B", "b@example.test", "", "Member", "Approved", clock.Current.AddMonths(-1)),
@@ -188,7 +244,7 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
                 if (request.Method == HttpMethod.Post)
                 {
                     var input = request.Content!.ReadFromJsonAsync<ResolveRosterRequest>().GetAwaiter().GetResult()!;
-                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(roster.Where(x => input.MemberIds?.Contains(x.Id) == true).ToArray()) };
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(roster.Where(x => input.MemberIds?.Contains(x.Id) == true || input.UserIds?.Contains(x.UserId) == true).ToArray()) };
                 }
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(new ClubMemberRosterPage(roster, 1, 20, roster.Length, 1)) };
             }

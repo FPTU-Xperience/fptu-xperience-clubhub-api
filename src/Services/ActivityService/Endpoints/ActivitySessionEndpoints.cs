@@ -26,7 +26,9 @@ public static class ActivitySessionEndpoints
         sessions.MapPatch("/{sessionId:int}", UpdateAsync);
         sessions.MapPost("/{sessionId:int}/close", CloseAsync);
         sessions.MapPost("/{sessionId:int}/cancel", CancelAsync);
-        sessions.MapGet("/{sessionId:int}/attendance-challenge", ChallengeAsync);
+        sessions.MapPost("/{sessionId:int}/personal-attendance-code", SessionAttendanceEndpoints.IssueCodeAsync);
+        app.MapPost("/api/activities/{activityId:int}/resolve-attendance-code", SessionAttendanceEndpoints.ResolveCodeAsync)
+            .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
     }
 
     internal static ActivitySessionResponse Response(ActivitySession session) => new(session.Id, session.ActivityId,
@@ -35,7 +37,7 @@ public static class ActivitySessionEndpoints
         new
         {
             mode = session.Mode,
-            qrRotationSeconds = 30,
+            qrRotationSeconds = AttendanceChallenge.RotationSeconds,
             opensAt = session.OpensAt,
             closesAt = session.ClosesAt,
             geofence = session.Latitude.HasValue ? new AttendanceGeofence(session.Latitude.Value, session.Longitude!.Value, session.RadiusMeters!.Value) : null,
@@ -84,8 +86,7 @@ public static class ActivitySessionEndpoints
                 Capabilities = new(canManage && row.Status == "SCHEDULED" && now < row.OpensAt && !recorded.Contains(row.Id),
                     canManage && row.Status == "SCHEDULED", canManage && row.Status != "CANCELLED",
                     canManage && AttendanceChallenge.Configured(http.RequestServices.GetRequiredService<IConfiguration>())
-                        && row.Status == "SCHEDULED" && activity.Status == ActivityStatuses.Scheduled
-                        && activity.PublicationStatus is "PUBLISHED" or "CLOSED" && now >= row.OpensAt && now < row.ClosesAt)
+                        && SessionAttendanceEndpoints.IsOpen(row, now) && SessionAttendanceEndpoints.IsConfigured(row))
             }),
             total = rows.Count
         });
@@ -266,50 +267,6 @@ public static class ActivitySessionEndpoints
         }, cancellationToken);
     }
 
-    private static async Task<IResult> ChallengeAsync(int activityId, int sessionId, ActivityDbContext db,
-        HttpContext http, ClubAccessClient access, IConfiguration configuration, CancellationToken cancellationToken)
-    {
-        var session = await db.Sessions.Include(x => x.Activity).AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == activityId, cancellationToken);
-        if (session is null) return Results.NotFound();
-        if (!await CanManageClubOrReviewAllAsync(session.Activity.ClubId, http.User, access, http, cancellationToken, true)) return Results.Forbid();
-        if (session.Activity.ClubId == 0)
-        {
-            var actorId = http.User.GetUserId();
-            InternalUserProfile? profile;
-            try
-            {
-                profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>()
-                    .GetAsync([actorId], cancellationToken)).GetValueOrDefault(actorId);
-            }
-            catch (HttpRequestException)
-            {
-                return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Campus authority is unavailable.");
-            }
-            if (profile is not { IsActive: true, IsLocked: false } || session.Activity.OrganizerCampusCode is null
-                || profile.CampusCode != session.Activity.OrganizerCampusCode) return Results.Forbid();
-            if (string.IsNullOrEmpty(session.ScoringSnapshotJson) || session.Mode == "ONSITE"
-                && (!session.Latitude.HasValue || !session.Longitude.HasValue || session.RadiusMeters is null or <= 0))
-                return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
-        }
-        var now = Now(http);
-        if (session.Status != "SCHEDULED" || session.Activity.Status != ActivityStatuses.Scheduled
-            || session.Activity.PublicationStatus is not ("PUBLISHED" or "CLOSED")
-            || now < session.OpensAt || now >= session.ClosesAt)
-            return ApiOperations.Error(409, "ATTENDANCE_CLOSED", "The session attendance window is closed.");
-        if (!AttendanceChallenge.Configured(configuration)) return ApiOperations.Error(503, "ATTENDANCE_UNCONFIGURED", "Attendance signing key is unavailable.");
-        var issued = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds() / 30 * 30);
-        http.Response.Headers.CacheControl = "no-store";
-        return Results.Ok(new
-        {
-            challenge = AttendanceChallenge.Issue(session, now, configuration),
-            issuedAt = issued,
-            expiresAt = issued.AddSeconds(30),
-            serverTime = now,
-            sessionId
-        });
-    }
-
     internal static DateTimeOffset Now(HttpContext http) => http.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
     internal static void Audit(ActivityDbContext db, ActivitySession session, HttpContext http, string action, string? reason) =>
         db.SessionAudits.Add(new ActivitySessionAudit
@@ -327,7 +284,8 @@ public static class ActivitySessionEndpoints
     internal static string? ValidatePolicy(AttendancePolicyRequest policy, DateTimeOffset start, DateTimeOffset end, IConfiguration configuration)
     {
         if (end <= start || policy.OpensAt >= policy.ClosesAt || policy.OpensAt < start || policy.ClosesAt > end
-            || policy.QrRotationSeconds != 30 || policy.Mode is not ("ONSITE" or "ONLINE")) return "Check session times, attendance window, mode and the 30-second rotation.";
+            || policy.QrRotationSeconds is not (30 or AttendanceChallenge.RotationSeconds) || policy.Mode is not ("ONSITE" or "ONLINE"))
+            return "Check session times, attendance window, mode and the five-minute QR rotation.";
         var geo = policy.Geofence;
         if (policy.Mode == "ONLINE") return geo is null ? null : "Online attendance does not use a geofence.";
         return geo is null || !double.IsFinite(geo.Latitude) || !double.IsFinite(geo.Longitude) || !double.IsFinite(geo.RadiusMeters)

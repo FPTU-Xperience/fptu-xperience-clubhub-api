@@ -85,25 +85,21 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         });
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var sessionId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
-        var challengePath = $"/api/activities/1/sessions/{sessionId}/attendance-challenge";
-        Assert.Equal(HttpStatusCode.Conflict, (await organizer.GetAsync(challengePath)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await organizer.GetAsync("/api/activities/1/sessions/1/attendance-challenge")).StatusCode);
+        var challengePath = $"/api/activities/1/sessions/{sessionId}/personal-attendance-code";
+        var location = new PersonalAttendanceCodeRequest(new(10, 106, 10));
+        Assert.Equal(HttpStatusCode.Conflict, (await student.PostAsJsonAsync(challengePath, location)).StatusCode);
         clock.Current = opensAt.AddSeconds(1);
-        Assert.Equal(HttpStatusCode.Forbidden, (await otherCampus.GetAsync(challengePath)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync(challengePath)).StatusCode);
-        var code = await organizer.GetFromJsonAsync<JsonElement>(challengePath);
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.PostAsJsonAsync(challengePath, new PersonalAttendanceCodeRequest())).StatusCode);
+        var issued = await student.PostAsJsonAsync(challengePath, location);
+        Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+        var code = await issued.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(sessionId, code.GetProperty("sessionId").GetInt32());
 
         var challenge = code.GetProperty("challenge").GetString();
-        student.DefaultRequestHeaders.Add("Idempotency-Key", "campus-qr-without-location");
-        var invalid = await student.PostAsJsonAsync("/api/activities/1/check-in", new { sessionId, challenge });
-        Assert.Equal(HttpStatusCode.Forbidden, invalid.StatusCode);
-        student.DefaultRequestHeaders.Remove("Idempotency-Key");
-        student.DefaultRequestHeaders.Add("Idempotency-Key", "campus-qr-with-location");
-        var accepted = await student.PostAsJsonAsync("/api/activities/1/check-in", new
-        {
-            sessionId, challenge, location = new { latitude = 10, longitude = 106, accuracyMeters = 10 }
-        });
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherCampus.PostAsJsonAsync("/api/activities/1/resolve-attendance-code", new { code = challenge })).StatusCode);
+        organizer.DefaultRequestHeaders.Remove("Idempotency-Key");
+        organizer.DefaultRequestHeaders.Add("Idempotency-Key", "campus-personal-qr");
+        var accepted = await organizer.PostAsJsonAsync("/api/activities/1/check-in", new { sessionId, challenge });
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         Assert.Equal("VERIFIED", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
     }
@@ -116,12 +112,14 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         await using var app = await CreateManagerSessionAppAsync(outside: openToCampus);
         using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
         using var student = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
-        var code = await manager.GetFromJsonAsync<JsonElement>("/api/activities/1/sessions/1/attendance-challenge");
-        student.DefaultRequestHeaders.Add("Idempotency-Key", "club-qr-check-in");
-        var accepted = await student.PostAsJsonAsync("/api/activities/1/check-in", new
+        var issued = await student.PostAsJsonAsync("/api/activities/1/sessions/1/personal-attendance-code",
+            new PersonalAttendanceCodeRequest(new(10, 106, 10)));
+        Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+        var code = await issued.Content.ReadFromJsonAsync<JsonElement>();
+        manager.DefaultRequestHeaders.Add("Idempotency-Key", "club-qr-check-in");
+        var accepted = await manager.PostAsJsonAsync("/api/activities/1/check-in", new
         {
-            sessionId = 1, challenge = code.GetProperty("challenge").GetString(),
-            location = new { latitude = 10, longitude = 106, accuracyMeters = 10 }
+            sessionId = 1, challenge = code.GetProperty("challenge").GetString()
         });
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         Assert.Equal("VERIFIED", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
