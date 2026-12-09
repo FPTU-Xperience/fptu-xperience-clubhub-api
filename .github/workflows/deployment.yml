@@ -292,7 +292,6 @@ jobs:
             rm -f "${production_service_file}"
             # Images were built on the validated GitHub runner. Verify the exact
             # revision, transport checksum and Docker image IDs before startup.
-            docker builder prune --all --force --filter until=1h
             docker compose -p "${COMPOSE_PROJECT_NAME}" config --format json |
               python3 ops/release_images.py install --sha "${RELEASE_SHA}"
 
@@ -313,7 +312,7 @@ jobs:
             fi
             mapfile -t application_services < <(printf '%s\n' "${production_services[@]}" | grep -Ev '^(sqlserver|redis)$')
 
-            previous_release="$(readlink -f "${TARGET_ROOT}/current" 2>/dev/null || true)"
+            previous_release="$(python3 ops/production_release_retention.py rollback-target "$TARGET_ROOT" "$RELEASE_SHA")"
             rollback() {
               trap - ERR
               if [ -n "${previous_release}" ] && [ -f "${previous_release}/docker-compose.yml" ]; then
@@ -405,35 +404,6 @@ jobs:
             wait_for_internal_service export-service clubreporthub-export /health
             wait_for_internal_service admin-service clubreporthub-admin /health/ready
 
-            ln -sfn "${RELEASE_DIR}" "${TARGET_ROOT}/current"
+            python3 ops/production_release_retention.py publish "$TARGET_ROOT" "$RELEASE_SHA"
             trap - ERR
-            docker image prune -f
-
-            # Retain the 5 newest releases and always preserve active/rollback targets (OPS-F03).
-            if [ -d "${TARGET_ROOT}/releases" ]; then
-              target_root_real="$(readlink -f "${TARGET_ROOT}")"
-              releases_root="$(readlink -f "${TARGET_ROOT}/releases")"
-              if [ "${target_root_real}" = "/" ] ||
-                 [ "${releases_root}" != "${target_root_real}/releases" ]; then
-                echo "Refusing to prune releases through an unexpected directory or symlink." >&2
-                exit 1
-              fi
-              current_release="$(readlink -f "${TARGET_ROOT}/current" 2>/dev/null || true)"
-              echo "Pruning old releases in ${releases_root}, keeping the newest 5 and rollback targets..."
-              find "${releases_root}" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\0' |
-                sort -z -nr |
-                tail -z -n +6 |
-                while IFS= read -r -d '' candidate; do
-                  old_release="${candidate#* }"
-                  resolved_release="$(readlink -f "${old_release}")"
-                  case "${resolved_release}" in
-                    "${releases_root}/"*) ;;
-                    *) echo "Refusing to prune a path outside the release directory." >&2; exit 1 ;;
-                  esac
-                  if [ "${resolved_release}" = "${current_release}" ] ||
-                     [ "${resolved_release}" = "${previous_release}" ]; then
-                    continue
-                  fi
-                  rm -rf -- "${resolved_release}"
-                done
-            fi
+            python3 ops/production_release_retention.py retire "$TARGET_ROOT"
