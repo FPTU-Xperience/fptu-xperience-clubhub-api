@@ -1,4 +1,4 @@
-name: Observe tester retest failures
+name: Read retest response codes
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Read bounded server error counts for the two tester flows
+      - name: Correlate read-only status and SQL error metadata
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -29,47 +29,56 @@ jobs:
             import re
             import subprocess
 
-            def run(*args):
-                result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=15)
-                if result.returncode:
-                    return ""
-                return result.stdout.strip()
+            review = re.compile(r"/api/v1/student-affairs/declarations/([a-f\d-]{36})/review\b", re.I)
+            recommendation = re.compile(r"/api/v2/recommendations/(clubs|activities)\b", re.I)
+            status = re.compile(r"(?:\s-\s|status(?:Code)?[=: ]+|returned\s)([1-5]\d\d)\b", re.I)
+            db_error = re.compile(r"Error Number:\s*(\d{1,6})|Error:\s*(9002|1205|1105|823|824|825|18456|2627|2601|515|547|2628|8152)\b", re.I)
+            tables = re.compile(r"\[(ContributionDecisions|ContributionRevisions|Contributions|OutboxMessages|SelfDeclarations|ApiOperationReceipts|AuditLogs|ExperienceEffects|ExperienceLedgerEntries)\]", re.I)
+            wanted = re.compile(rb"student-affairs/declarations|/api/v2/recommendations|Error Number:|DbUpdateException|DbUpdateConcurrencyException|ContributionDecisions|ContributionRevisions|SelfDeclarations", re.I)
 
-            codes = re.compile(r"Error Number:\s*(\d{1,6})|Error:\s*(9002|1205|1105|823|824|825|18456|2627|2601|515|547|2628|8152)\b", re.I)
-            managed_tables = re.compile(r"\[(ContributionDecisions|ContributionRevisions|Contributions|OutboxMessages|SelfDeclarations|ApiOperationReceipts|AuditLogs|ExperienceEffects|ExperienceLedgerEntries)\]", re.I)
-            signals = {"declaration_review": r"/api/v1/student-affairs/declarations/[a-f\d-]+/review",
-                       "recommendation_clubs": r"/api/v2/recommendations/clubs", "recommendation_activities": r"/api/v2/recommendations/activities",
-                       "recommendation_upstream": r"recommendation-service:8080",
-                       "recommendation_worker_failure": r"worker_failure code=([A-Z_]+)",
-                       "recommendation_dependency_failure": r"request_failure code=([A-Z_]+)",
-                       "recommendation_feed_failure": r"One recommendation feed failed|Recommendation source reconciliation failed",
-                       "db_update_exception": r"DbUpdate(?:Concurrency)?Exception"}
-            for name in ["clubreporthub-admin", "clubreporthub-gateway", "fptux-recommendation-recommendation-service-1"]:
-                try:
-                    path = run("docker", "inspect", "--format", "{{.LogPath}}", name)
-                    if not re.fullmatch(r"/var/lib/docker/containers/([a-f0-9]{64})/\1-json\.log", path):
-                        print(name, "no compatible log")
-                        continue
-                    raw = run("tail", "-c", "2500000", path)
-                    recent = []
-                    for line in raw.splitlines():
+            def path(name):
+                proc = subprocess.run(["docker", "inspect", "--format", "{{.LogPath}}", name], text=True, capture_output=True, timeout=12)
+                output = proc.stdout.strip()
+                if proc.returncode or not re.fullmatch(r"/var/lib/docker/containers/([a-f0-9]{64})/\1-json\.log", output):
+                    raise RuntimeError("unexpected log path")
+                return output
+
+            def scan(name, size):
+                tally = collections.Counter()
+                review_rows = collections.deque(maxlen=16)
+                sql_rows = collections.deque(maxlen=25)
+                interesting = collections.deque(maxlen=16)
+                with open(path(name), "rb") as stream:
+                    end = stream.seek(0, 2)
+                    stream.seek(max(0, end-size), 0)
+                    if end > size:
+                        stream.readline()
+                    for line in stream:
+                        if not wanted.search(line):
+                            continue
                         try:
-                            row = json.loads(line)
+                            record = json.loads(line)
                         except ValueError:
                             continue
-                        if isinstance(row, dict) and isinstance(row.get("log"), str):
-                            recent.append(row)
-                    counts = collections.Counter()
-                    for row in recent:
-                        message = row["log"]
-                        for group in codes.findall(message):
-                            counts["sql_" + next(value for value in group if value)] += 1
-                        for table in managed_tables.findall(message):
-                            counts["table_" + table] += 1
-                        for label, pattern in signals.items():
-                            if re.search(pattern, message, re.I):
-                                counts[label] += 1
-                    print(name, "window", recent[0].get("time") if recent else None, recent[-1].get("time") if recent else None, json.dumps(counts))
-                except subprocess.TimeoutExpired:
-                    print(name, "inspection_timeout")
+                        message = record.get("log", "")
+                        time = record.get("time", "")[:19]
+                        state = "start" if "Request starting" in message else "finish" if "Request finished" in message else "other"
+                        code = status.search(message)
+                        if match := review.search(message):
+                            case = {"53b2a700":"A", "dafd17b4":"B"}.get(match[1][:8].lower(), "other")
+                            review_rows.append((time, case, state, code[1] if code else None))
+                        if match := recommendation.search(message):
+                            tally[(match[1], state, code[1] if code else "-")] += 1
+                            if code and code[1] in ("500", "502", "503", "504"):
+                                interesting.append((time, match[1], state, code[1]))
+                        errors = [next(value for value in pair if value) for pair in db_error.findall(message)]
+                        if errors or "DbUpdateException" in message or "DbUpdateConcurrencyException" in message or tables.search(message):
+                            sql_rows.append((time, errors, sorted(set(tables.findall(message))), "DbUpdateConcurrencyException" in message))
+                print(name, "review", json.dumps(list(review_rows)))
+                print(name, "recommendation", json.dumps([(key, n) for key, n in sorted(tally.items())]))
+                print(name, "recommendation_errors", json.dumps(list(interesting)))
+                print(name, "database_markers", json.dumps(list(sql_rows)))
+
+            scan("clubreporthub-gateway", 5*1024*1024)
+            scan("clubreporthub-admin", 180*1024*1024)
             PY
