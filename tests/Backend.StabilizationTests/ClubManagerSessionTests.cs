@@ -83,6 +83,46 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
     }
 
     [Fact]
+    public async Task ClubManager_SharedSessionQrLetsEachEligibleStudentPreviewAndSelfCheckIn()
+    {
+        await using var app = await CreateManagerSessionAppAsync();
+        using var manager = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
+        using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        const string issuePath = "/api/activities/1/sessions/1/shared-attendance-code";
+        const string previewPath = "/api/activities/1/preview-shared-attendance-code";
+        const string redeemPath = "/api/activities/1/redeem-shared-attendance-code";
+
+        var issued = await manager.PostAsync(issuePath, null);
+        Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+        var issuedBody = await issued.Content.ReadFromJsonAsync<JsonElement>();
+        var code = issuedBody.GetProperty("code").GetString()!;
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", code);
+        Assert.Equal(1, issuedBody.GetProperty("sessionId").GetInt32());
+
+        var preview = await member.PostAsJsonAsync(previewPath, new { code });
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var previewBody = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Published activity", previewBody.GetProperty("title").GetString());
+        Assert.Equal("Campus", previewBody.GetProperty("location").GetString());
+        Assert.True(previewBody.GetProperty("requiresLocation").GetBoolean());
+
+        member.DefaultRequestHeaders.Add("Idempotency-Key", "shared-self-check-in");
+        var body = new { code, location = new AttendanceLocation(10, 106, 10) };
+        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync(redeemPath, body)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync(redeemPath, body)).StatusCode);
+        member.DefaultRequestHeaders.Remove("Idempotency-Key");
+        member.DefaultRequestHeaders.Add("Idempotency-Key", "shared-retry-with-new-key");
+        Assert.Equal(HttpStatusCode.Conflict, (await member.PostAsJsonAsync(redeemPath, body)).StatusCode);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+        var attendance = await db.ActivityAttendances.SingleAsync();
+        Assert.Equal(104, attendance.UserId);
+        Assert.Equal("SHARED_QR", attendance.VerificationMethod);
+        Assert.Equal("VERIFIED", attendance.VerificationStatus);
+    }
+
+    [Fact]
     public async Task ClubManager_QrCodesForConcurrentActivitiesStayInTheirOwnActivityAndSession()
     {
         await using var app = await CreateManagerSessionAppAsync();
