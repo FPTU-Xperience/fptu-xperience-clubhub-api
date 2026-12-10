@@ -28,9 +28,19 @@ internal static class EditorialContentEndpoints
 
     private static async Task<bool> CanEdit(string scope, int ownerId, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
-        Require(ownerId > 0 && scope is "activity" or "club", 404, "CONTENT_NOT_FOUND", "Content scope is unavailable.");
+        Require(ownerId > 0 && scope is "activity" or "club" or "application", 404, "CONTENT_NOT_FOUND", "Content scope is unavailable.");
         if (scope == "activity")
             return ActivityResourceEndpoints.Capabilities(await ActivityResourceEndpoints.Access(ownerId, db, http, ct)).CanManage;
+        if (scope == "application")
+        {
+            var application = await db.Set<ActivityApplication>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == ownerId, ct);
+            Require(application is not null, 404, "APPLICATION_NOT_FOUND", "Application not found.");
+            var access = await Authorize(application!.ClubId, http, ct);
+            var canManage = access.Can("event.registrations.manage");
+            Require((canManage || access.Reviewer) && application.CampusCode == access.Club.CampusCode,
+                404, "APPLICATION_NOT_FOUND", "Application not found.");
+            return canManage && application.Status is "DRAFT" or "REVISION_REQUESTED";
+        }
         var authority = await Authorize(ownerId, http, ct);
         return authority.Can("club.profile.write");
     }
@@ -40,13 +50,53 @@ internal static class EditorialContentEndpoints
     private static IQueryable<FileInfo> Files(ActivityDbContext db, string key) => db.Set<EditorialFile>()
         .AsNoTracking().Where(row => row.ContentId == key).Select(row => new FileInfo(row.Id, row.Name, row.MimeType, row.Kind, row.SizeBytes));
 
+    private sealed record InheritedAttachments(string Key, Guid[] Ids);
+
+    private static async Task<InheritedAttachments?> GetInheritedAttachments(string scope, int ownerId, ActivityDbContext db, CancellationToken ct)
+    {
+        if (scope != "activity") return null;
+        var source = await (
+            from execution in db.Set<ActivityExecution>().AsNoTracking()
+            join application in db.Set<ActivityApplication>().AsNoTracking() on execution.ApplicationId equals application.Id
+            join activity in db.Activities.AsNoTracking() on execution.ActivityId equals activity.Id
+            where activity.Id == ownerId && application.Status == "APPROVED" && application.ClubId == activity.ClubId
+            select new { application.Id, activity.Description }
+        ).SingleOrDefaultAsync(ct);
+        const string marker = "clubhub-rich-text:v1\n";
+        if (source?.Description is not string description || !description.StartsWith(marker, StringComparison.Ordinal)) return null;
+        var ids = new HashSet<Guid>();
+        try
+        {
+            using var document = JsonDocument.Parse(description[marker.Length..]);
+            ReadAttachmentIds(document.RootElement, ids);
+        }
+        catch (JsonException) { return null; }
+        return new(Key("application", source.Id), ids.ToArray());
+    }
+
+    private static void ReadAttachmentIds(JsonElement nodes, HashSet<Guid> ids)
+    {
+        if (nodes.ValueKind != JsonValueKind.Array) return;
+        foreach (var node in nodes.EnumerateArray())
+        {
+            if (node.ValueKind != JsonValueKind.Object) continue;
+            if (node.TryGetProperty("file", out var file) && file.ValueKind == JsonValueKind.String && file.TryGetGuid(out var id))
+                ids.Add(id);
+            if (node.TryGetProperty("children", out var children)) ReadAttachmentIds(children, ids);
+        }
+    }
+
     private static async Task<IResult> Read(string scope, int ownerId, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
         var canEdit = await CanEdit(scope, ownerId, db, http, ct);
         var key = Key(scope, ownerId);
         var content = await db.Set<EditorialContent>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == key, ct);
+        var inherited = await GetInheritedAttachments(scope, ownerId, db, ct);
+        List<FileInfo> inheritedFiles = inherited is { Ids.Length: > 0 }
+            ? (await Files(db, inherited.Key).ToListAsync(ct)).Where(file => inherited.Ids.Contains(file.Id)).ToList() : [];
         http.Response.Headers.CacheControl = "private, no-store";
-        return Results.Ok(new { body = content?.Body, version = content?.Version, canEdit, files = await Files(db, key).ToListAsync(ct) });
+        return Results.Ok(new { body = content?.Body, version = content?.Version, canEdit,
+            files = await Files(db, key).ToListAsync(ct), inheritedFiles });
     }
 
     private static async Task<IResult> Save(string scope, int ownerId, ActivityDbContext db, [FromServices] IEditorialFileStorage storage, HttpContext http, CancellationToken ct)
@@ -86,7 +136,12 @@ internal static class EditorialContentEndpoints
             await file.CopyToAsync(buffer, ct);
             var bytes = buffer.ToArray();
             ActivityResourceEndpoints.ValidateFile(bytes, mime);
-            var entityFolder = scope == "club" ? "clubs" : "activities";
+            var entityFolder = scope switch
+            {
+                "club" => "clubs",
+                "application" => "activity-applications",
+                _ => "activities"
+            };
             var typeFolder = kind == "DOCUMENT" ? "documents" : "media";
             var objectKey = $"{entityFolder}/{ownerId}/{typeFolder}/{Guid.NewGuid():N}{Path.GetExtension(name).ToLowerInvariant()}";
             uploads.Add((new EditorialFile { Id = fileId, ContentId = key, Name = name, MimeType = mime, Kind = kind,
@@ -159,7 +214,10 @@ internal static class EditorialContentEndpoints
     {
         await CanEdit(scope, ownerId, db, http, ct);
         var key = Key(scope, ownerId);
-        var file = await db.Set<EditorialFile>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == fileId && row.ContentId == key, ct);
+        var inherited = await GetInheritedAttachments(scope, ownerId, db, ct);
+        var inheritedKey = inherited?.Ids.Contains(fileId) == true ? inherited.Key : null;
+        var file = await db.Set<EditorialFile>().AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == fileId && (row.ContentId == key || row.ContentId == inheritedKey), ct);
         if (file is null) return Results.NotFound();
         http.Response.Headers.CacheControl = "private, no-store";
         http.Response.Headers.XContentTypeOptions = "nosniff";

@@ -88,6 +88,57 @@ public sealed partial class ActivityResourceContractTests
         Assert.Empty(storage.Objects);
     }
 
+    [Fact]
+    public async Task ProposalFilesStayPrivateUntilReferencedByApprovedActivity()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var member = f.Client(100);
+        var visible = Guid.NewGuid();
+        var unreferenced = Guid.NewGuid();
+        await f.Db(async db =>
+        {
+            db.Add(new ActivityApplication { Id = 7, ClubId = 1, CampusCode = "HN", Status = "DRAFT" });
+            await db.SaveChangesAsync();
+        });
+
+        const string path = "/api/activities/editorial/application/7";
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync(path)).StatusCode);
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(""), "body");
+        form.Add(new StringContent(""), "version");
+        form.Add(new StringContent("[]"), "retain");
+        foreach (var id in new[] { visible, unreferenced })
+        {
+            var bytes = new ByteArrayContent(Encoding.UTF8.GetBytes("%PDF-1.4\n%%EOF"));
+            bytes.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            form.Add(bytes, id.ToString("D"), "guide.pdf");
+        }
+        var saved = await manager.PutAsync(path, form);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
+        Assert.Equal(2, storage.Objects.Count);
+        Assert.All(storage.Objects.Keys, key => Assert.StartsWith("activity-applications/7/documents/", key));
+
+        var beforeApproval = await Json(await member.GetAsync("/api/activities/editorial/activity/1"));
+        Assert.Empty(beforeApproval.GetProperty("inheritedFiles").EnumerateArray());
+        await f.Db(async db =>
+        {
+            var application = await db.Set<ActivityApplication>().SingleAsync(row => row.Id == 7);
+            application.Status = "APPROVED";
+            db.Add(new ActivityExecution { ActivityId = 1, ApplicationId = 7, IsPublished = true });
+            var activity = await db.Activities.SingleAsync(row => row.Id == 1);
+            activity.Description = "clubhub-rich-text:v1\n" + $$"""[{"tag":"p","children":[{"file":"{{visible:D}}"}]}]""";
+            await db.SaveChangesAsync();
+        });
+
+        var linked = await Json(await member.GetAsync("/api/activities/editorial/activity/1"));
+        Assert.Equal(visible, Assert.Single(linked.GetProperty("inheritedFiles").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.Empty(linked.GetProperty("files").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PutAsync(path, form)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync(path)).StatusCode);
+    }
+
     private static async Task<HttpResponseMessage> UploadFile(HttpClient client, string key, string visibility = "CLUB", string bytes = "%PDF-1.4\n%%EOF")
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/activities/1/resources/upload");
