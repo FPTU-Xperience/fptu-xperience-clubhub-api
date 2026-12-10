@@ -27,7 +27,12 @@ public static class ActivitySessionEndpoints
         sessions.MapPost("/{sessionId:int}/close", CloseAsync);
         sessions.MapPost("/{sessionId:int}/cancel", CancelAsync);
         sessions.MapPost("/{sessionId:int}/personal-attendance-code", SessionAttendanceEndpoints.IssueCodeAsync);
+        sessions.MapPost("/{sessionId:int}/shared-attendance-code", SessionAttendanceEndpoints.IssueSharedCodeAsync);
         app.MapPost("/api/activities/{activityId:int}/resolve-attendance-code", SessionAttendanceEndpoints.ResolveCodeAsync)
+            .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
+        app.MapPost("/api/activities/{activityId:int}/preview-shared-attendance-code", SessionAttendanceEndpoints.PreviewSharedCodeAsync)
+            .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
+        app.MapPost("/api/activities/{activityId:int}/redeem-shared-attendance-code", SessionAttendanceEndpoints.RedeemSharedCodeAsync)
             .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
     }
 

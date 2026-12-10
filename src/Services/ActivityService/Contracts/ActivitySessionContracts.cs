@@ -34,6 +34,13 @@ public sealed record ResolveAttendanceCodeRequest(string Code);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PersonalAttendanceCodeRequest(AttendanceLocation? Location = null);
 
+/// <summary>
+/// Mã QR dùng chung do ban tổ chức hiển thị cho cả phiên. Mã chỉ có hiệu lực
+/// trong slot hiện tại và được máy chủ ký; không mang thông tin người tham gia.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SharedAttendanceCodeRequest(string Code, AttendanceLocation? Location = null);
+
 public sealed record ActivitySessionResponse(int Id, int ActivityId, Guid SeriesId, string SemesterId,
     DateTimeOffset StartTime, DateTimeOffset EndTime, string Timezone, string Location, string Mode,
     string Status, Guid Version, object AttendancePolicy, ExperienceSourceSnapshot ScoringSnapshot,

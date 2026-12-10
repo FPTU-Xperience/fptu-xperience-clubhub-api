@@ -24,6 +24,12 @@ public static class AttendanceChallenge
         return WebEncoders.Base64UrlEncode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), Encoding.UTF8.GetBytes(context)));
     }
 
+    private static string IssueSharedForSlot(ActivitySession session, DateTimeOffset slot, IConfiguration configuration)
+    {
+        var context = FormattableString.Invariant($"attendance-shared-v1|{session.ActivityId}|{session.Id}|{session.Version:N}|{slot.ToUnixTimeSeconds()}");
+        return WebEncoders.Base64UrlEncode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), Encoding.UTF8.GetBytes(context)));
+    }
+
     private static string Hash(string code) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
 
     internal static async Task<(string Code, AttendanceQrCode Record)> IssueAsync(ActivitySession session, int participantId, DateTimeOffset now,
@@ -64,6 +70,23 @@ public static class AttendanceChallenge
     internal static bool IsCurrent(AttendanceQrCode? record, ActivitySession session, DateTimeOffset now, IConfiguration configuration) =>
         record?.ParticipantUserId is int participantId && record.ActivityId == session.ActivityId && record.SessionId == session.Id && record.SessionVersion == session.Version
         && record.IssuedAt == SlotStart(now) && now < record.ExpiresAt && record.CodeHash == Hash(Issue(session, participantId, record.IssuedAt, configuration));
+
+    internal static string IssueShared(ActivitySession session, DateTimeOffset now, IConfiguration configuration) =>
+        IssueSharedForSlot(session, SlotStart(now), configuration);
+
+    internal static DateTimeOffset SharedExpiry(ActivitySession session, DateTimeOffset now)
+    {
+        var slotEnd = SlotStart(now).AddSeconds(RotationSeconds);
+        var sessionEnd = session.ClosesAt < session.EndTimeUtc ? session.ClosesAt : session.EndTimeUtc;
+        return slotEnd < sessionEnd ? slotEnd : sessionEnd;
+    }
+
+    internal static bool IsCurrentShared(string? code, ActivitySession session, DateTimeOffset now, IConfiguration configuration) =>
+        code is { Length: 43 } && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+        && now < SharedExpiry(session, now)
+        && CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(code),
+            Encoding.UTF8.GetBytes(IssueSharedForSlot(session, SlotStart(now), configuration)));
 
     public static bool InsideGeofence(ActivitySession session, AttendanceLocation? location, IConfiguration configuration)
     {
