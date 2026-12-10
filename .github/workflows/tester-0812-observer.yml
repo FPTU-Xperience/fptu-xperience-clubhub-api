@@ -1,4 +1,4 @@
-name: Read retest response codes
+name: Classify retest request outcomes
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Correlate read-only status and SQL error metadata
+      - name: Read proxy status counts and database errors around the reported requests
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -29,56 +29,47 @@ jobs:
             import re
             import subprocess
 
-            review = re.compile(r"/api/v1/student-affairs/declarations/([a-f\d-]{36})/review\b", re.I)
-            recommendation = re.compile(r"/api/v2/recommendations/(clubs|activities)\b", re.I)
-            status = re.compile(r"(?:\s-\s|status(?:Code)?[=: ]+|returned\s)([1-5]\d\d)\b", re.I)
-            db_error = re.compile(r"Error Number:\s*(\d{1,6})|Error:\s*(9002|1205|1105|823|824|825|18456|2627|2601|515|547|2628|8152)\b", re.I)
-            tables = re.compile(r"\[(ContributionDecisions|ContributionRevisions|Contributions|OutboxMessages|SelfDeclarations|ApiOperationReceipts|AuditLogs|ExperienceEffects|ExperienceLedgerEntries)\]", re.I)
-            wanted = re.compile(rb"student-affairs/declarations|/api/v2/recommendations|Error Number:|DbUpdateException|DbUpdateConcurrencyException|ContributionDecisions|ContributionRevisions|SelfDeclarations", re.I)
-
-            def path(name):
-                proc = subprocess.run(["docker", "inspect", "--format", "{{.LogPath}}", name], text=True, capture_output=True, timeout=12)
-                output = proc.stdout.strip()
-                if proc.returncode or not re.fullmatch(r"/var/lib/docker/containers/([a-f0-9]{64})/\1-json\.log", output):
-                    raise RuntimeError("unexpected log path")
-                return output
-
-            def scan(name, size):
-                tally = collections.Counter()
-                review_rows = collections.deque(maxlen=16)
-                sql_rows = collections.deque(maxlen=25)
-                interesting = collections.deque(maxlen=16)
-                with open(path(name), "rb") as stream:
-                    end = stream.seek(0, 2)
-                    stream.seek(max(0, end-size), 0)
-                    if end > size:
-                        stream.readline()
-                    for line in stream:
-                        if not wanted.search(line):
+            fixed_times=("2026-12-10T07:48:2","2026-12-10T07:48:3","2026-12-10T08:18:4","2026-12-10T08:18:5")
+            route = re.compile(r"/api/v1/student-affairs/declarations/([0-9a-f-]{36})/review|/api/v2/recommendations/(clubs|activities)",re.I)
+            reply = re.compile(r"(?:response|status(?: code)?)\s*[:=]?\s*(?:HTTP/\d(?:\.\d)?\s+)?([1-5]\d\d)\b",re.I)
+            sql = re.compile(r"(?:Error Number:|Error:)\s*(\d{1,6})|(?:(?:DbUpdate|Sql)[A-Za-z]*Exception)",re.I)
+            context = re.compile(r"Forwarder|Request starting|Request finished|StatusCode|Received HTTP|Response status|LogError|Exception|Failed executing",re.I)
+            def scan(name,max_bytes,gate):
+                log=subprocess.check_output(["docker","inspect","--format","{{.LogPath}}",name],text=True,timeout=10).strip()
+                if not re.fullmatch(r"/var/lib/docker/containers/([a-f0-9]{64})/\1-json\.log",log):
+                    raise RuntimeError("Unexpected container log path")
+                rows=collections.deque(maxlen=48)
+                replies=collections.Counter()
+                earliest, latest=None,None
+                with open(log,"rb") as source:
+                    end=source.seek(0,2)
+                    source.seek(max(0,end-max_bytes))
+                    if end>max_bytes:
+                        source.readline()
+                    for line in source:
+                        stamp_match=re.search(rb'"time":"([0-9TZ:.\-]+)"',line)
+                        if not stamp_match:
+                            continue
+                        time=stamp_match.group(1).decode()[:19]
+                        earliest=earliest or time
+                        latest=time
+                        if gate and not time.startswith(fixed_times):
                             continue
                         try:
-                            record = json.loads(line)
+                            msg=json.loads(line).get("log","")
                         except ValueError:
                             continue
-                        message = record.get("log", "")
-                        time = record.get("time", "")[:19]
-                        state = "start" if "Request starting" in message else "finish" if "Request finished" in message else "other"
-                        code = status.search(message)
-                        if match := review.search(message):
-                            case = {"53b2a700":"A", "dafd17b4":"B"}.get(match[1][:8].lower(), "other")
-                            review_rows.append((time, case, state, code[1] if code else None))
-                        if match := recommendation.search(message):
-                            tally[(match[1], state, code[1] if code else "-")] += 1
-                            if code and code[1] in ("500", "502", "503", "504"):
-                                interesting.append((time, match[1], state, code[1]))
-                        errors = [next(value for value in pair if value) for pair in db_error.findall(message)]
-                        if errors or "DbUpdateException" in message or "DbUpdateConcurrencyException" in message or tables.search(message):
-                            sql_rows.append((time, errors, sorted(set(tables.findall(message))), "DbUpdateConcurrencyException" in message))
-                print(name, "review", json.dumps(list(review_rows)))
-                print(name, "recommendation", json.dumps([(key, n) for key, n in sorted(tally.items())]))
-                print(name, "recommendation_errors", json.dumps(list(interesting)))
-                print(name, "database_markers", json.dumps(list(sql_rows)))
-
-            scan("clubreporthub-gateway", 5*1024*1024)
-            scan("clubreporthub-admin", 180*1024*1024)
+                        matched=route.search(msg)
+                        code=reply.search(msg)
+                        error=sql.search(msg)
+                        if code:
+                            replies[code[1]]+=1
+                        if time.startswith(fixed_times) and (matched or code or error):
+                            kind=(matched[2] or {"53b2a700":"review_A","dafd17b4":"review_B"}.get((matched[1] or "")[:8],"other_review")) if matched else "-"
+                            rows.append((time,kind,code[1] if code else "-", error[1] or error[0] if error else "-", sorted(set(context.findall(msg)))))
+                print(name,"window",earliest,latest,"status_tokens",json.dumps(replies))
+                for row in rows:
+                    print(name,json.dumps(row))
+            scan("clubreporthub-gateway", 5*1024*1024, False)
+            scan("clubreporthub-admin", 192*1024*1024, True)
             PY
