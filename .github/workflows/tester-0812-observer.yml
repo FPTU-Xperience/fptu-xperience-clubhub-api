@@ -1,4 +1,4 @@
-name: Free reproducible package index cache and inspect SQL capability
+name: Verify deployed QA08 backend revision and backup integrity
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Validate package index caches and SQL backup capability
+      - name: Read running provenance and SQL backup history
         uses: appleboy/ssh-action@v1.0.3
         env:
           SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
@@ -27,37 +27,63 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            df -B1 --output=source,size,used,avail,target /
-            lsblk -b -n -o TYPE,SIZE,MOUNTPOINTS
             python3 -u - <<'PY'
+            import ipaddress
+            import json
             import os
-            import stat
+            import subprocess
+            import urllib.request
             from pathlib import Path
             
-            root = Path("/var/cache/apt")
-            assert root.resolve(strict=True) == root
-            for name in ("pkgcache.bin", "srcpkgcache.bin"):
-                target = root / name
-                try:
-                    current = target.lstat()
-                except FileNotFoundError:
-                    continue
-                if not stat.S_ISREG(current.st_mode) or current.st_nlink != 1 or current.st_uid != 0:
-                    raise RuntimeError("Unexpected package index cache identity")
-                if not 60*1024**2 <= current.st_size <= 85*1024**2:
-                    raise RuntimeError("Unexpected package index cache size")
-                target.unlink()
-                print("reclaimed_reproducible_apt_index_cache_bytes", name, current.st_blocks * 512)
+            expected = "dd3f6b3d33ed2b07183140874355606711052cb8"
+            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
+            current = (root / "current").resolve(strict=True)
+            assert current == root / "releases" / expected, "Production current release differs from the expected deploy"
+            manifest = json.loads((current / "release-images.json").read_text())
+            assert manifest["sha"] == expected and manifest["images"]
+            def docker(*args):
+                return subprocess.check_output(["docker", *args], text=True, timeout=15).strip()
+            
+            running = {}
+            for row in manifest["images"].values():
+                references = docker("ps", "--filter", "ancestor="+row["name"], "--format", "{{.ID}}").splitlines()
+                assert len(references) == 1, "Expected one running application container per image"
+                actual = docker("inspect", "--format", "{{.Image}}", references[0])
+                assert actual == row["id"], "Running image ID differs from the release manifest"
+                running[row["name"].split(":")[0]] = True
+            print("verified_running_release", expected, json.dumps(running, sort_keys=True))
+            assert (root / "previous").resolve(strict=True).parent == root / "releases"
+            print("rollback_revision", (root / "previous").resolve(strict=True).name)
+            usage = os.statvfs("/")
+            print("filesystem_available_bytes", usage.f_bavail * usage.f_frsize)
+            
+            engine = "fptux-recommendation-recommendation-service-1"
+            networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", engine))
+            ips = [row["IPAddress"] for row in networks.values() if row.get("IPAddress")]
+            address = next(ip for ip in ips if ipaddress.ip_address(ip).is_private)
+            request = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with request.open(f"http://{address}:8080/health/ready", timeout=8) as response:
+                assert response.status == 200
+                print("recommendation_readiness", response.status)
             PY
-            df -B1 --output=source,size,used,avail,target /
-            docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SQL_PASSWORD" -C -b -l 5 -t 10 -W -Q "
+            docker exec -e SQLCMDPASSWORD="$SQL_PASSWORD" clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 10 -W -d ClubReportHub_Admin -Q "
             SET NOCOUNT ON;
-            SELECT CONVERT(varchar(90), SERVERPROPERTY('Edition')) AS edition,
-                   CONVERT(varchar(45), SERVERPROPERTY('ProductVersion')) AS product_version;
-            SELECT COUNT(*) AS databases, SUM(CAST(size AS bigint))*8192 AS allocated_data_bytes
-            FROM sys.master_files WHERE type=0 AND DB_NAME(database_id) LIKE 'ClubReportHub_%';
-            SELECT TOP (15) database_name, CONVERT(varchar(19),backup_finish_date,120) AS finished,
-                   backup_size, compressed_backup_size
-            FROM msdb.dbo.backupset
-            WHERE type='D' AND database_name LIKE 'ClubReportHub_%'
-            ORDER BY backup_finish_date DESC;"
+            IF NOT EXISTS (SELECT 1 FROM dbo.__EFMigrationsHistory WHERE MigrationId = '20261026090207_EnforceContributionRevisionLineage')
+                THROW 51042, 'Required Admin lineage migration is not recorded', 1;
+            IF (SELECT COUNT(*) FROM sys.foreign_keys WHERE is_disabled = 0 AND name IN (
+                 'FK_ContributionDecisions_ContributionRevisions_ContributionId_RevisionId',
+                 'FK_ExperienceLedgerEffects_ContributionRevisions_ContributionId_RevisionId')) <> 2
+                THROW 51043, 'Both production lineage foreign keys must remain enabled', 1;
+            SELECT 'admin_lineage_migration_and_keys_verified' AS result;
+            SELECT CASE WHEN Id='53b2a700-8864-430b-8836-6944bb576165' THEN 'direct_qa08' ELSE 'club_qa08' END AS test_route,
+                   Status AS status,
+                   (SELECT COUNT(*) FROM dbo.ContributionDecisions AS d WHERE d.ContributionId=c.Id) AS decision_count
+            FROM dbo.Contributions AS c
+            WHERE c.Id IN ('53b2a700-8864-430b-8836-6944bb576165','dafd17b4-977c-40e9-9361-99fa588a1b40');
+            WITH latest AS (
+                SELECT database_name, backup_size, compressed_backup_size, backup_finish_date,
+                       ROW_NUMBER() OVER (PARTITION BY database_name ORDER BY backup_finish_date DESC) rn
+                FROM msdb.dbo.backupset WHERE type='D' AND database_name LIKE 'ClubReportHub[_]%'
+            )
+            SELECT database_name, backup_size, compressed_backup_size, CONVERT(varchar(19),backup_finish_date,126) AS backup_finished
+            FROM latest WHERE rn=1 ORDER BY database_name;"
