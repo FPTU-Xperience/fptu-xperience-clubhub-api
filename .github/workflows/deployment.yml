@@ -255,6 +255,12 @@ jobs:
             cd "${RELEASE_DIR}"
             docker compose -p "${COMPOSE_PROJECT_NAME}" config --quiet
 
+            # Images were built on the validated GitHub runner. Verify the exact
+            # revision, transport checksum and Docker image IDs before starting any application.
+            docker compose -p "${COMPOSE_PROJECT_NAME}" config --format json |
+              python3 ops/release_images.py install --sha "${RELEASE_SHA}"
+            # The verified transport is released before full SQL backups are written.
+
             if docker container inspect clubreporthub-sqlserver >/dev/null 2>&1; then
               if ! docker ps --format '{{.Names}}' | grep -q '^clubreporthub-sqlserver$'; then
                 echo "SQL Server container exists but is not running; deployment aborted without changing it." >&2
@@ -275,7 +281,7 @@ jobs:
                   FETCH NEXT FROM db_cursor INTO @name;
                   WHILE @@FETCH_STATUS = 0
                   BEGIN
-                    SET @sql = 'BACKUP DATABASE [' + @name + '] TO DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH FORMAT, INIT, CHECKSUM;';
+                    SET @sql = 'BACKUP DATABASE [' + @name + '] TO DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH FORMAT, INIT, CHECKSUM, COMPRESSION;';
                     EXEC sp_executesql @sql;
                     SET @sql = 'RESTORE VERIFYONLY FROM DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH CHECKSUM;';
                     EXEC sp_executesql @sql;
@@ -294,11 +300,6 @@ jobs:
               python3 ops/production_services.py > "${production_service_file}"
             mapfile -t production_services < "${production_service_file}"
             rm -f "${production_service_file}"
-            # Images were built on the validated GitHub runner. Verify the exact
-            # revision, transport checksum and Docker image IDs before startup.
-            docker compose -p "${COMPOSE_PROJECT_NAME}" config --format json |
-              python3 ops/release_images.py install --sha "${RELEASE_SHA}"
-
             # Verify an authenticated database query before starting applications.
             docker compose -p "${COMPOSE_PROJECT_NAME}" up -d --no-recreate sqlserver redis
             wait_for_database
