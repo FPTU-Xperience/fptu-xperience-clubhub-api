@@ -1,4 +1,4 @@
-name: Diagnose production SQL backup write failure
+name: Recover package caches rebuilt by the APT timer
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,12 +13,9 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Read storage and database diagnostics
+      - name: Clear only Ubuntu index downloads while holding the APT list lock
         uses: appleboy/ssh-action@v1.0.3
-        env:
-          SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
         with:
-          envs: SQL_PASSWORD
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
@@ -27,26 +24,63 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            df -B1 --output=source,fstype,size,used,avail,target / /boot /var/lib/docker
-            du -xs -B1 /var/lib/apt/lists /var/cache/apt /var/log /tmp
-            df -i / /var/lib/docker
-            lslocks -n -o PID,COMMAND,TYPE,MODE,PATH | grep -F '/var/lib/apt/lists/lock' || true
-            free -m
-            cat /proc/pressure/memory
-            docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}' clubreporthub-sqlserver | xargs -r df -B1 --output=source,fstype,size,used,avail,target
-            docker exec clubreporthub-sqlserver df -B1 /var/opt/mssql
-            docker exec clubreporthub-sqlserver sh -c 'ls -ln /var/opt/mssql/backup_*20261210_201727.bak 2>/dev/null || true'
-            docker exec clubreporthub-sqlserver sh -c 'tail -250 /var/opt/mssql/log/errorlog | grep -Ei "write on|error 31|error 28|no space|insufficient|buffer|200040" | tail -35 || true'
-            docker exec -e SQLCMDPASSWORD="$SQL_PASSWORD" clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 10 -W -Q "
-            SET NOCOUNT ON;
-            DBCC TRACESTATUS (3042);
-            SELECT DB_NAME(database_id) AS db, type_desc, size*8192.0 AS file_bytes
-            FROM sys.master_files WHERE DB_NAME(database_id) IN ('ClubReportHub_Activity','ClubReportHub_Admin')
-            ORDER BY db, type_desc;
-            SELECT d.name, d.log_reuse_wait_desc, l.total_log_size_mb, l.active_log_size_mb, l.log_since_last_log_backup_mb
-            FROM sys.databases d OUTER APPLY sys.dm_db_log_stats(d.database_id) l
-            WHERE d.name LIKE 'ClubReportHub[_]%' ORDER BY d.name;
-            SELECT TOP (8) database_name, CONVERT(varchar(19),backup_finish_date,120) AS finished, backup_size, compressed_backup_size
-            FROM msdb.dbo.backupset WHERE type='D' AND database_name LIKE 'ClubReportHub[_]%'
-            ORDER BY backup_finish_date DESC;"
-            journalctl -k --since '25 min ago' --no-pager -n 150 2>/dev/null | grep -Ei 'I/O error|No space|read-only|EXT4-fs error|Out of memory' | tail -12 || true
+            python3 -u - <<'PY'
+            import fcntl
+            import os
+            import re
+            import pwd
+            import stat
+            from pathlib import Path
+            
+            root = Path("/var/lib/apt/lists")
+            assert root.resolve(strict=True) == root and root.stat().st_uid == 0
+            metadata = re.compile(
+                r"(?:vn\.archive|security)\.ubuntu\.com_ubuntu_dists_jammy"
+                r"(?:-(?:updates|security|backports))?_"
+                r"(?:InRelease|(?:main|restricted|universe|multiverse)_"
+                r"(?:binary-(?:amd64|i386|all)_Packages|i18n_Translation-[a-zA-Z_-]+|"
+                r"dep11_Components-[a-z0-9]+\.yml|cnf_Commands-(?:amd64|i386|all)))"
+                r"(?:\.(?:xz|gz|lz4|zst))?"
+            )
+            def free():
+                fs = os.statvfs(root)
+                return fs.f_bavail * fs.f_frsize
+            
+            fd = os.open(root / "lock", os.O_RDWR | os.O_NOFOLLOW)
+            with os.fdopen(fd, "r+b") as lock:
+                assert os.fstat(lock.fileno()).st_uid == 0
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                candidates = []
+                for folder in (root, root / "partial"):
+                    assert folder.resolve(strict=True) == folder and folder.stat().st_uid in (0, pwd.getpwnam('_apt').pw_uid)
+                    for path in folder.iterdir():
+                        if not metadata.fullmatch(path.name):
+                            continue
+                        before = path.lstat()
+                        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != 0:
+                            continue
+                        candidates.append((path, before))
+                size = sum(x.st_blocks*512 for _, x in candidates)
+                assert 245*1024**2 <= size <= 400*1024**2
+                apt_cache = Path("/var/cache/apt")
+                assert apt_cache.resolve(strict=True) == apt_cache and apt_cache.stat().st_uid == 0
+                for name in ("pkgcache.bin", "srcpkgcache.bin"):
+                    path = apt_cache / name
+                    try:
+                        before = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(before.st_mode) and before.st_uid == 0 and before.st_nlink == 1:
+                        if 60*1024**2 <= before.st_size <= 85*1024**2:
+                            candidates.append((path, before))
+                            size += before.st_blocks*512
+                available = free()
+                for path, before in candidates:
+                    now = path.lstat()
+                    if (now.st_dev,now.st_ino,now.st_mtime_ns,now.st_nlink) != (
+                        before.st_dev,before.st_ino,before.st_mtime_ns,before.st_nlink):
+                        raise RuntimeError("Package cache changed while the APT list lock was held")
+                    path.unlink()
+                print("ubuntu_package_indexes_reclaimed_count_and_bytes", len(candidates), size)
+                print("ordinary_free_bytes_before_after", available, free())
+            PY
