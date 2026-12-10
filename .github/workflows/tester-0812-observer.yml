@@ -44,12 +44,21 @@ jobs:
             (OBJECT_ID('dbo.Contributions'),OBJECT_ID('dbo.ContributionDecisions'),OBJECT_ID('dbo.ContributionRevisions'),OBJECT_ID('dbo.AuditRecords'),OBJECT_ID('dbo.OutboxMessages'),OBJECT_ID('dbo.SelfDeclarations'),OBJECT_ID('dbo.ExperienceLedgerEffects'),OBJECT_ID('dbo.ApiOperationReceipts'));
             SELECT 'CHECK', OBJECT_NAME(parent_object_id), name, is_disabled FROM sys.check_constraints WHERE parent_object_id IN
             (OBJECT_ID('dbo.Contributions'),OBJECT_ID('dbo.ContributionDecisions'),OBJECT_ID('dbo.ContributionRevisions'),OBJECT_ID('dbo.AuditRecords'),OBJECT_ID('dbo.OutboxMessages'),OBJECT_ID('dbo.SelfDeclarations'),OBJECT_ID('dbo.ExperienceLedgerEffects'),OBJECT_ID('dbo.ApiOperationReceipts'));
-            SELECT 'MIGRATION', MigrationId FROM dbo.__EFMigrationsHistory ORDER BY MigrationId DESC;
+            SELECT 'FK', fk.name, OBJECT_NAME(fk.parent_object_id), pc.name,
+                OBJECT_NAME(fk.referenced_object_id), rc.name, fk.is_disabled
+            FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id
+            JOIN sys.columns pc ON pc.object_id=fkc.parent_object_id AND pc.column_id=fkc.parent_column_id
+            JOIN sys.columns rc ON rc.object_id=fkc.referenced_object_id AND rc.column_id=fkc.referenced_column_id
+            WHERE OBJECT_NAME(fk.parent_object_id) IN ('Contributions','ContributionDecisions','ContributionRevisions','AuditRecords','OutboxMessages','SelfDeclarations','ExperienceLedgerEffects','ApiOperationReceipts')
+            ORDER BY fk.name,fkc.constraint_column_id;
+            SELECT 'COLUMN',OBJECT_NAME(c.object_id),c.name,TYPE_NAME(c.user_type_id),c.max_length,c.is_nullable
+            FROM sys.columns c WHERE OBJECT_NAME(c.object_id) IN ('ContributionDecisions','ContributionRevisions','OutboxMessages')
+            ORDER BY c.object_id,c.column_id;
             """
             command = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S tcp:127.0.0.1,1433 -U sa -C -b -l 5 -t 8 -d master -h -1 -W -s "|" -Q "$1"'
             result = subprocess.run(["docker","exec","clubreporthub-sqlserver","sh","-c",command,"sh",sql],text=True,capture_output=True,timeout=22)
-            for line in result.stdout.splitlines()[:25]:
-                if re.fullmatch(r"(?:ADMIN|QA|TRIGGER|CHECK|MIGRATION)\|[A-Za-z0-9_|]+",line.strip()):
+            for line in result.stdout.splitlines()[:85]:
+                if re.fullmatch(r"(?:ADMIN|QA|TRIGGER|CHECK|FK|COLUMN)\|[A-Za-z0-9_|-]+",line.strip()):
                     print("sql",line.strip())
             print("sql_exit",result.returncode)
             for root in (Path("/var/log/nginx"), Path("/var/log/caddy")):
