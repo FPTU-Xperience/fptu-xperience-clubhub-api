@@ -23,6 +23,7 @@ public static partial class ActivityResourceEndpoints
         group.MapPost("/upload-intents", UploadUnavailable);
         group.MapPost("/upload", Upload).DisableAntiforgery();
         group.MapGet("/{resourceId:guid}/download", Download);
+        app.MapEditorialContentEndpoints();
     }
 
     internal sealed record ResourceScope(ClubActivity Activity, bool Manager, bool CanReadClub);

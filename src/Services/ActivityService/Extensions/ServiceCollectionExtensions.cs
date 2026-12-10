@@ -33,6 +33,7 @@ public static class ServiceCollectionExtensions
         services.AddCurrentAccountValidation(configuration, environment);
         services.AddClubReportTracing();
         services.AddClubAccessClient(configuration);
+        services.AddSingleton<IEditorialFileStorage, EditorialFileStorage>();
         services.AddHttpClient<CurrentUserProfileClient>(client =>
         { client.BaseAddress = new Uri(configuration["Services:AuthService:BaseUrl"] ?? "http://auth-service:8080/"); client.Timeout = TimeSpan.FromSeconds(10); });
         services.AddHttpClient<ClubExperienceAuthorityClient>(client =>

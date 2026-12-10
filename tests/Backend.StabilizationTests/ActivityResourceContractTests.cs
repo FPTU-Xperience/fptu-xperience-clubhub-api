@@ -271,6 +271,7 @@ public sealed partial class ActivityResourceContractTests
             builder.Services.AddSingleton(new CurrentUserProfileClient(Http(), builder.Configuration)); builder.Services.AddSingleton(new ClubExperienceAuthorityClient(Http(), builder.Configuration));
             builder.Services.AddSingleton(new ReportVerificationClient(Http(), NullLogger<ReportVerificationClient>.Instance));
             builder.Services.AddSingleton(new ClubMemberRosterClient(Http()));
+            builder.Services.AddSingleton<ActivityService.Services.IEditorialFileStorage, TestEditorialFileStorage>();
             var app = builder.Build(); f = new(sqlite, app, sqlConnection); app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints();
             try
             {

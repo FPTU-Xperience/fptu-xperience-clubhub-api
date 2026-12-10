@@ -49,6 +49,7 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
         ActivityContestModel.Apply(modelBuilder, Database.ProviderName);
         ActivityActionConfiguration.Configure(modelBuilder);
         ActivityResourceConfiguration.Configure(modelBuilder);
+        modelBuilder.Entity<EditorialFile>().HasOne(x => x.Content).WithMany().HasForeignKey(x => x.ContentId);
         modelBuilder.Entity<ClubActivity>().Property(x => x.RawBudget).HasPrecision(18, 4);
         modelBuilder.Entity<ActivityFundingCandidate>(entity =>
         {

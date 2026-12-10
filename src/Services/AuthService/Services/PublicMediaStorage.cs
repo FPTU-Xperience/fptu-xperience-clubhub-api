@@ -59,7 +59,18 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
         var bytes = memory.ToArray(); Validate(bytes, intent.ContentType);
         // The final key is never granted to a browser PUT. Replacing a staging
         // object after validation cannot alter an attached public image.
-        var finalKey = "verified/" + Guid.NewGuid().ToString("N") + "." + Extension(intent.ContentType);
+        var folder = intent.Kind switch
+        {
+            "club-logo" => $"clubs/{intent.OwnerId}/logo",
+            "club-cover" => $"clubs/{intent.OwnerId}/cover",
+            "club-reward" => $"clubs/{intent.OwnerId}/rewards",
+            "activity-cover" => $"activities/{intent.OwnerId}/cover",
+            "student-avatar" => $"students/{intent.OwnerId}/avatar",
+            "student-cover" => $"students/{intent.OwnerId}/cover",
+            "campus-plan" or "campus-reward" => $"backoffice/{intent.OwnerId}/{intent.Kind}",
+            _ => throw new InvalidDataException("Unsupported image kind.")
+        };
+        var finalKey = $"{folder}/{Guid.NewGuid():N}.{Extension(intent.ContentType)}";
         using var body = new MemoryStream(bytes);
         await client.PutObjectAsync(new PutObjectRequest
         {

@@ -2,12 +2,92 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using ActivityService.Models;
+using ActivityService.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Backend.StabilizationTests;
 
 public sealed partial class ActivityResourceContractTests
 {
+    private sealed class TestEditorialFileStorage : IEditorialFileStorage
+    {
+        public Dictionary<string, byte[]> Objects { get; } = new();
+
+        public Task Upload(string key, byte[] bytes, string mime, CancellationToken ct)
+        {
+            Objects.Add(key, bytes);
+            return Task.CompletedTask;
+        }
+
+        public Task<string> DownloadUrl(string key, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task Delete(string key, CancellationToken ct)
+        {
+            Objects.Remove(key);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData("activity", "activities")]
+    [InlineData("club", "clubs")]
+    public async Task EditorialSaveUsesEntityStorageAndRequiresManagement(string scope, string folder)
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var member = f.Client(100);
+        var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
+        var path = $"/api/activities/editorial/{scope}/1";
+        var id = Guid.NewGuid();
+        var imageId = Guid.NewGuid();
+        var body = $"**Workshop**\n\n[Handout](attachment:{id:D})\n\n![Preview](attachment:{imageId:D})";
+        const string pdf = "%PDF-1.4\n%%EOF";
+        var pngBytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+tm1sAAAAASUVORK5CYII=");
+
+        async Task<HttpResponseMessage> Save(HttpClient actor, string version, bool includeFiles)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(includeFiles ? body : "Updated content"), "body");
+            form.Add(new StringContent(version), "version");
+            form.Add(new StringContent("[]"), "retain");
+            if (includeFiles)
+            {
+                var file = new ByteArrayContent(Encoding.UTF8.GetBytes(pdf));
+                file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+                form.Add(file, id.ToString("D"), "overview.pdf");
+                var image = new ByteArrayContent(pngBytes);
+                image.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+                form.Add(image, imageId.ToString("D"), "preview.png");
+            }
+            return await actor.PutAsync(path, form);
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Save(member, "", true)).StatusCode);
+        Assert.Empty(storage.Objects);
+        var response = await Save(manager, "", true);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var saved = await Json(response);
+        var version = saved.GetProperty("version").GetString()!;
+        var view = await Json(await member.GetAsync(path));
+        Assert.Equal(body, view.GetProperty("body").GetString());
+        Assert.False(view.GetProperty("canEdit").GetBoolean());
+        Assert.Equal(2, view.GetProperty("files").GetArrayLength());
+        Assert.Equal(HttpStatusCode.Conflict, (await Save(manager, "", false)).StatusCode);
+        await f.Db(async db =>
+        {
+            var files = await db.Set<EditorialFile>().ToListAsync();
+            var document = Assert.Single(files, file => file.Kind == "DOCUMENT");
+            var image = Assert.Single(files, file => file.Kind == "MEDIA");
+            Assert.StartsWith($"{folder}/1/documents/", document.StorageKey);
+            Assert.StartsWith($"{folder}/1/media/", image.StorageKey);
+            Assert.Equal(pdf, Encoding.UTF8.GetString(storage.Objects[document.StorageKey]));
+            Assert.Equal(pngBytes, storage.Objects[image.StorageKey]);
+        });
+        Assert.Equal(HttpStatusCode.OK, (await Save(manager, version, false)).StatusCode);
+        Assert.Empty(storage.Objects);
+    }
+
     private static async Task<HttpResponseMessage> UploadFile(HttpClient client, string key, string visibility = "CLUB", string bytes = "%PDF-1.4\n%%EOF")
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/activities/1/resources/upload");

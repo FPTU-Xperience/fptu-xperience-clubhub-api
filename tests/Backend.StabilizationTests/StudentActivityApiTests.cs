@@ -89,6 +89,60 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
     }
 
     [Fact]
+    public async Task Student_RecruitmentDirectoryOnlyListsVisibleOpenVacancies()
+    {
+        await using var app = await CreateStudentActivityAppAsync();
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+            async Task Add(string title, int clubId = 1, string status = "OPEN", string visibility = "PUBLIC",
+                string eligibility = "SCHOOL_STUDENTS", bool published = true, bool archived = false,
+                bool filled = false, bool actionFull = false, string semester = "FA26", bool expired = false)
+            {
+                var activity = StudentActivity(title);
+                activity.ClubId = clubId;
+                if (expired)
+                {
+                    activity.EndTimeUtc = DateTimeOffset.UtcNow.AddDays(-1);
+                    activity.StartTimeUtc = activity.EndTimeUtc.AddHours(-1);
+                }
+                var application = new ActivityApplication { ClubId = clubId, CampusCode = clubId == 2 ? "HCM" : "HN", Status = "APPROVED", SemesterId = semester };
+                db.AddRange(activity, application);
+                await db.SaveChangesAsync();
+                var action = new ActivityActionRule { ActivityId = activity.Id, DefinitionJson = "{\"expectedPeople\":1}" };
+                var recruitment = new ActivityRecruitment { ActivityId = activity.Id, Status = status, Visibility = visibility, Eligibility = eligibility };
+                db.AddRange(action, recruitment, new ActivityExecution { ActivityId = activity.Id, ApplicationId = application.Id, IsPublished = published });
+                await db.SaveChangesAsync();
+                var position = new ActivityRecruitmentPosition { RecruitmentId = recruitment.Id, ActionRuleId = action.Id, Capacity = 1, IsArchived = archived };
+                db.Add(position);
+                if (filled || actionFull)
+                    db.Add(new ActivityStaffAssignment { ActivityId = activity.Id, ActionRuleId = action.Id, UserId = 105, PositionId = filled ? position.Id : null });
+                await db.SaveChangesAsync();
+            }
+
+            await Add("Public vacancy");
+            await Add("Member vacancy", clubId: 3, visibility: "PRIVATE", eligibility: "CLUB_MEMBERS");
+            await Add("Private nonmember", visibility: "PRIVATE", eligibility: "CLUB_MEMBERS");
+            await Add("Other campus", clubId: 2);
+            await Add("Closed", status: "CLOSED");
+            await Add("Unpublished", published: false);
+            await Add("Archived position", archived: true);
+            await Add("Filled position", filled: true);
+            await Add("Staffed by direct assignment", actionFull: true);
+            await Add("Inactive semester", semester: "OLD");
+            await Add("Expired", expired: true);
+        }
+
+        const string endpoint = "/api/activities/recruitment-directory";
+        using var client = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        var page = await client.GetFromJsonAsync<StudentActivityPage>(endpoint + "?page=1&pageSize=1");
+        var second = await client.GetFromJsonAsync<StudentActivityPage>(endpoint + "?page=2&pageSize=1");
+        Assert.Equal(2, page!.TotalItems);
+        Assert.Equal(2, page.TotalPages);
+        Assert.Equal(new[] { "Member vacancy", "Public vacancy" }, page.Items.Concat(second!.Items).Select(x => x.Title).Order().ToArray());
+    }
+
+    [Fact]
     public async Task Student_StartedRecurringSeriesStillShowsItsNextFutureSession()
     {
         await using var app = await CreateStudentActivityAppAsync();
@@ -236,6 +290,11 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
                 new(2, "C2", "Club 2", "Research", "HCM", false, false, null, Guid.NewGuid(), null),
                 new(3, "C3", "Member club", "Academic", "HN", true, true, DateTimeOffset.UtcNow.AddYears(-1), Guid.NewGuid(), Guid.NewGuid()),
                 new(4, "C4", "Cross-campus member club", "Academic", "HCM", true, true, DateTimeOffset.UtcNow.AddYears(-1), Guid.NewGuid(), Guid.NewGuid())], DateTimeOffset.UtcNow, "TEST_SCOPE_ONLY"))
+        }), builder.Configuration));
+        builder.Services.AddSingleton(new SemesterCatalogClient(CreateFakeHttpClient(request => new(HttpStatusCode.OK)
+        {
+            Content = JsonContent.Create(new SemesterReference(Guid.NewGuid(), "FA26", DateTimeOffset.UtcNow.AddDays(-30),
+                DateTimeOffset.UtcNow.AddDays(30), request.RequestUri!.AbsolutePath.EndsWith("/FA26", StringComparison.Ordinal)))
         }), builder.Configuration));
         var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization();
         app.MapStudentActivityEndpoints(); app.MapStudentActivityHistoryEndpoints();
