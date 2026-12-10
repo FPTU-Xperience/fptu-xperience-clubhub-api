@@ -1,4 +1,4 @@
-name: Check current tester storage and proxy status
+name: Check deployment storage headroom
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Read SQL schema and proxy status without personal data
+      - name: Inspect free bytes and verified release files
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -25,69 +25,38 @@ jobs:
           script: |
             set -eu
             python3 -u - <<'PY'
-            import collections
             import json
+            import os
             import re
+            import stat
             import subprocess
             from pathlib import Path
 
-            sql = """
-            SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 3000;
-            SELECT 'ADMIN', state_desc, log_reuse_wait_desc FROM sys.databases WHERE name = 'ClubReportHub_Admin';
-            USE ClubReportHub_Admin;
-            SELECT 'QA', CASE c.Id WHEN '53b2a700-8864-430b-8836-6944bb576165' THEN 'A' ELSE 'B' END,
-                   c.Status, c.RevisionOrdinal, r.Ordinal, (SELECT COUNT(*) FROM dbo.ContributionDecisions d WHERE d.ContributionId = c.Id)
-            FROM dbo.Contributions c LEFT JOIN dbo.ContributionRevisions r ON r.Id=c.CurrentRevisionId AND r.ContributionId=c.Id
-            WHERE c.Id IN ('53b2a700-8864-430b-8836-6944bb576165','dafd17b4-977c-40e9-9361-99fa588a1b40');
-            SELECT 'TRIGGER', OBJECT_NAME(parent_id), name, is_disabled FROM sys.triggers WHERE parent_id IN
-            (OBJECT_ID('dbo.Contributions'),OBJECT_ID('dbo.ContributionDecisions'),OBJECT_ID('dbo.ContributionRevisions'),OBJECT_ID('dbo.AuditRecords'),OBJECT_ID('dbo.OutboxMessages'),OBJECT_ID('dbo.SelfDeclarations'),OBJECT_ID('dbo.ExperienceLedgerEffects'),OBJECT_ID('dbo.ApiOperationReceipts'));
-            SELECT 'CHECK', OBJECT_NAME(parent_object_id), name, is_disabled FROM sys.check_constraints WHERE parent_object_id IN
-            (OBJECT_ID('dbo.Contributions'),OBJECT_ID('dbo.ContributionDecisions'),OBJECT_ID('dbo.ContributionRevisions'),OBJECT_ID('dbo.AuditRecords'),OBJECT_ID('dbo.OutboxMessages'),OBJECT_ID('dbo.SelfDeclarations'),OBJECT_ID('dbo.ExperienceLedgerEffects'),OBJECT_ID('dbo.ApiOperationReceipts'));
-            SELECT 'FK', fk.name, OBJECT_NAME(fk.parent_object_id), pc.name,
-                OBJECT_NAME(fk.referenced_object_id), rc.name, fk.is_disabled
-            FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id
-            JOIN sys.columns pc ON pc.object_id=fkc.parent_object_id AND pc.column_id=fkc.parent_column_id
-            JOIN sys.columns rc ON rc.object_id=fkc.referenced_object_id AND rc.column_id=fkc.referenced_column_id
-            WHERE OBJECT_NAME(fk.parent_object_id) IN ('Contributions','ContributionDecisions','ContributionRevisions','AuditRecords','OutboxMessages','SelfDeclarations','ExperienceLedgerEffects','ApiOperationReceipts')
-            ORDER BY fk.name,fkc.constraint_column_id;
-            SELECT 'COLUMN',OBJECT_NAME(c.object_id),c.name,TYPE_NAME(c.user_type_id),c.max_length,c.is_nullable
-            FROM sys.columns c WHERE OBJECT_NAME(c.object_id) IN ('ContributionDecisions','ContributionRevisions','OutboxMessages')
-            ORDER BY c.object_id,c.column_id;
-            """
-            command = 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S tcp:127.0.0.1,1433 -U sa -C -b -l 5 -t 8 -d master -h -1 -W -s "|" -Q "$1"'
-            result = subprocess.run(["docker","exec","clubreporthub-sqlserver","sh","-c",command,"sh",sql],text=True,capture_output=True,timeout=22)
-            for line in result.stdout.splitlines()[:85]:
-                if re.fullmatch(r"(?:ADMIN|QA|TRIGGER|CHECK|FK|COLUMN)\|[A-Za-z0-9_|-]+",line.strip()):
-                    print("sql",line.strip())
-            print("sql_exit",result.returncode)
-            for root in (Path("/var/log/nginx"), Path("/var/log/caddy")):
-                for path in sorted(root.glob("*access*.log"))[:4]:
-                    if not path.is_file():
-                        continue
-                    tally=collections.Counter()
-                    tail_by_route={}
-                    with path.open("rb") as fh:
-                        end=fh.seek(0,2)
-                        fh.seek(max(0,end-32*1024*1024))
-                        for raw in fh:
-                            if b"/api/v2/recommendations/" not in raw and b"/api/v1/student-affairs/declarations/" not in raw:
-                                continue
-                            line=raw.decode("utf-8",errors="replace")
-                            match=re.search(r'\[([0-9A-Za-z/: +\-]+)\] "(GET|POST) (/[^ ]+) HTTP/[\d.]+" ([1-5]\d\d)\b',line)
-                            if not match:
-                                continue
-                            when,method,url,status=match.groups()
-                            if "/recommendations/clubs" in url:
-                                route="clubs"
-                            elif "/recommendations/activities" in url:
-                                route="activities"
-                            elif method=="POST" and "/review" in url:
-                                route="review"
-                            else:
-                                continue
-                            tally[(route,status)]+=1
-                            tail_by_route[route]=(when,status)
-                    if tally:
-                        print("proxy",json.dumps([(key,count) for key,count in sorted(tally.items())]),"latest",json.dumps(tail_by_route))
+            volumes = [Path("/"), Path("/var/lib/docker")]
+            for path in volumes:
+                fs = os.statvfs(path)
+                print("free_bytes", str(path), fs.f_frsize*fs.f_bavail)
+            root = Path.home() / "fptux/legacy/legacy-api"
+            for name in ("current","previous"):
+                pointer=root/name
+                if pointer.exists():
+                    print("release",name,pointer.resolve().name)
+            for release in sorted((root/"releases").glob("*")):
+                if not re.fullmatch(r"[0-9a-f]{40}",release.name):
+                    continue
+                sizes = []
+                for path in release.iterdir():
+                    s=path.lstat()
+                    if stat.S_ISREG(s.st_mode) and s.st_size>=96*1024*1024:
+                        sizes.append((path.name,s.st_size,s.st_blocks*512))
+                if sizes:
+                    print("release_artifacts",release.name,json.dumps(sorted(sizes)))
+            volume = subprocess.check_output(["docker","inspect","--format", '{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}',"clubreporthub-sqlserver"],text=True,timeout=15).strip()
+            if re.fullmatch(r"/var/lib/docker/volumes/[A-Za-z0-9_-]+/_data",volume):
+                fs=os.statvfs(volume)
+                print("sql_free_bytes",fs.f_frsize*fs.f_bavail)
+                newest=sorted(Path(volume).glob("backup_ClubReportHub_*.bak"),key=lambda p:p.stat().st_mtime,reverse=True)[:16]
+                print("sql_recent_backups",json.dumps([(p.name,p.stat().st_size,p.stat().st_blocks*512) for p in newest]))
+            curl=subprocess.run(["curl","--silent","--max-time","8","--output","/dev/null","--write-out","%{http_code}","https://clubreporthub.duckdns.org/health/ready"],capture_output=True,text=True,timeout=12)
+            print("gateway_readiness",curl.stdout)
             PY
