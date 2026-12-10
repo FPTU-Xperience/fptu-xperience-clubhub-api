@@ -273,6 +273,9 @@ public sealed class ClubCreditTests
                 foreach (var item in new[] { (Club: 1, Type: "CLUB", Amount: 100m), (Club: 2, Type: "CLUB", Amount: 200m), (Club: 1, Type: "EXTERNAL", Amount: 999m) })
                 {
                     var row = new VerifiedContribution { UserId = 200, ClubId = item.Club, SourceType = item.Type, SourceKey = Guid.NewGuid().ToString(), SemesterId = "FALL2026", Status = "APPROVED", RawPoints = item.Amount, CreatedAtUtc = clock.Utc, UpdatedAtUtc = clock.Utc, OccurredAt = clock.Utc };
+                    var revision = new ContributionRevision { ContributionId = row.Id, Ordinal = 1, Status = row.Status, CreatedAtUtc = clock.Utc };
+                    row.CurrentRevisionId = revision.Id;
+                    row.RevisionOrdinal = revision.Ordinal;
                     if (item is { Club: 1, Type: "CLUB" }) fixture.ClubContribution = row.Id;
                     if (sql)
                     {
@@ -290,14 +293,42 @@ public sealed class ClubCreditTests
                             """);
                     }
                     else db.Add(row);
-                    db.Add(new ExperienceLedgerEffect { ContributionId = row.Id, RevisionId = Guid.NewGuid(), UserId = 200, SemesterId = "FALL2026", EffectType = "AWARD", Amount = item.Amount, VerificationId = Guid.NewGuid(), PolicyVersion = Guid.NewGuid(), FormulaVersion = "VERIFIED_TEST_POLICY", RecordedAt = clock.Utc, OccurredAt = clock.Utc });
+                    db.ContributionRevisions.Add(revision);
+                    db.Add(new ExperienceLedgerEffect { ContributionId = row.Id, RevisionId = revision.Id, UserId = 200, SemesterId = "FALL2026", EffectType = "AWARD", Amount = item.Amount, VerificationId = Guid.NewGuid(), PolicyVersion = Guid.NewGuid(), FormulaVersion = "VERIFIED_TEST_POLICY", RecordedAt = clock.Utc, OccurredAt = clock.Utc });
                 }
                 await db.SaveChangesAsync();
                 if (sql) await db.Database.MigrateAsync();
             }); await app.StartAsync(); return fixture;
         }
         internal async Task Db(Func<AdminDbContext, Task> action) { await using var scope = app.Services.CreateAsyncScope(); await action(scope.ServiceProvider.GetRequiredService<AdminDbContext>()); }
-        internal Task Delta(decimal amount) => Db(async db => { db.Add(new ExperienceLedgerEffect { ContributionId = ClubContribution, RevisionId = Guid.NewGuid(), UserId = 200, SemesterId = "FALL2026", EffectType = amount < 0 ? "REVOKE" : "ADJUST", Amount = amount, VerificationId = Guid.NewGuid(), PolicyVersion = Guid.NewGuid(), FormulaVersion = "VERIFIED_TEST_POLICY", RecordedAt = clock.Utc, OccurredAt = clock.Utc }); await db.SaveChangesAsync(); });
+        internal Task Delta(decimal amount) => Db(async db =>
+        {
+            var contribution = await db.Contributions.SingleAsync(row => row.Id == ClubContribution);
+            var revision = new ContributionRevision
+            {
+                ContributionId = contribution.Id,
+                Ordinal = ++contribution.RevisionOrdinal,
+                Status = contribution.Status,
+                CreatedAtUtc = clock.Utc
+            };
+            contribution.CurrentRevisionId = revision.Id;
+            db.ContributionRevisions.Add(revision);
+            db.ExperienceLedgerEffects.Add(new ExperienceLedgerEffect
+            {
+                ContributionId = contribution.Id,
+                RevisionId = revision.Id,
+                UserId = 200,
+                SemesterId = "FALL2026",
+                EffectType = amount < 0 ? "REVOKE" : "ADJUST",
+                Amount = amount,
+                VerificationId = Guid.NewGuid(),
+                PolicyVersion = Guid.NewGuid(),
+                FormulaVersion = "VERIFIED_TEST_POLICY",
+                RecordedAt = clock.Utc,
+                OccurredAt = clock.Utc
+            });
+            await db.SaveChangesAsync();
+        });
         internal HttpClient Client(int id)
         {
             var token = new JwtSecurityToken("ClubReportHub", "ClubReportHub.Client", [new Claim(JwtRegisteredClaimNames.Sub, id.ToString()), new Claim(ClaimTypes.Role, id == 100 ? AuthRoles.ClubManager : AuthRoles.ClubMember), new Claim("campus", "HAN")], DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddHours(1), new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256));
