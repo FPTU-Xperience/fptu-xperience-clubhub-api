@@ -1,4 +1,4 @@
-name: Release stale APT metadata lock and recover package cache space
+name: Verify deployed QA08 backend revision and backup integrity
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,9 +13,12 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Clear only Ubuntu index downloads while holding the APT list lock
+      - name: Read running provenance and SQL backup history
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
         with:
+          envs: SQL_PASSWORD
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
@@ -24,89 +27,63 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-
-            # Cancel only the metadata download that still holds this lock after 33 days.
             python3 -u - <<'PY'
+            import ipaddress
+            import json
             import os
-            import signal
             import subprocess
-            from pathlib import Path
-
-            lock = Path("/var/lib/apt/lists/lock")
-            row = subprocess.check_output(["lslocks","-n","-o","PID,COMMAND,TYPE,MODE,PATH"], text=True)
-            matches = [line.split() for line in row.splitlines() if line.split()[-1:] == [str(lock)]]
-            if not matches:
-                print("apt_list_lock_is_already_free")
-            else:
-                pid = 986058
-                assert matches == [[str(pid), "apt-get", "POSIX", "WRITE", str(lock)]]
-                proc = Path("/proc") / str(pid)
-                with_fd = os.pidfd_open(pid)
-                try:
-                    assert proc.stat().st_uid == 0 and (proc / "exe").resolve(strict=True) == Path("/usr/bin/apt-get")
-                    args = (proc / "cmdline").read_bytes().split(b"\0")
-                    assert b"update" in args and not set(args) & {b"install", b"remove", b"upgrade", b"dist-upgrade", b"full-upgrade"}
-                    etimes = subprocess.check_output(["ps","-p",str(pid),"-o","etimes="],text=True).strip()
-                    assert int(etimes) >= 30 * 24 * 60 * 60
-                    owners = subprocess.check_output(["lslocks","-n","-o","PID,COMMAND,TYPE,MODE,PATH"],text=True)
-                    assert [line.split() for line in owners.splitlines() if line.split()[-1:] == [str(lock)]] == matches
-                    signal.pidfd_send_signal(with_fd, signal.SIGTERM)
-                    print("terminated_stale_metadata_refresh_pid_age_seconds", pid, int(etimes))
-                finally:
-                    os.close(with_fd)
-            PY
-            python3 -u - <<'PY'
-            import fcntl
-            import os
-            import re
-            import time
-            import stat
+            import urllib.request
             from pathlib import Path
             
-            root = Path("/var/lib/apt/lists")
-            assert root.resolve(strict=True) == root and root.stat().st_uid == 0
-            metadata = re.compile(
-                r"(?:vn\.archive|security)\.ubuntu\.com_ubuntu_dists_jammy"
-                r"(?:-(?:updates|security|backports))?_"
-                r"(?:InRelease|(?:main|restricted|universe|multiverse)_"
-                r"(?:binary-(?:amd64|i386|all)_Packages|i18n_Translation-[a-zA-Z_-]+|"
-                r"dep11_Components-[a-z0-9]+\.yml|cnf_Commands-(?:amd64|i386|all)))"
-                r"(?:\.(?:xz|gz|lz4|zst))?"
+            expected = "dd3f6b3d33ed2b07183140874355606711052cb8"
+            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
+            current = (root / "current").resolve(strict=True)
+            assert current == root / "releases" / expected, "Production current release differs from the expected deploy"
+            manifest = json.loads((current / "release-images.json").read_text())
+            assert manifest["sha"] == expected and manifest["images"]
+            def docker(*args):
+                return subprocess.check_output(["docker", *args], text=True, timeout=15).strip()
+            
+            running = {}
+            for row in manifest["images"].values():
+                references = docker("ps", "--filter", "ancestor="+row["name"], "--format", "{{.ID}}").splitlines()
+                assert len(references) == 1, "Expected one running application container per image"
+                actual = docker("inspect", "--format", "{{.Image}}", references[0])
+                assert actual == row["id"], "Running image ID differs from the release manifest"
+                running[row["name"].split(":")[0]] = True
+            print("verified_running_release", expected, json.dumps(running, sort_keys=True))
+            assert (root / "previous").resolve(strict=True).parent == root / "releases"
+            print("rollback_revision", (root / "previous").resolve(strict=True).name)
+            usage = os.statvfs("/")
+            print("filesystem_available_bytes", usage.f_bavail * usage.f_frsize)
+            
+            engine = "fptux-recommendation-recommendation-service-1"
+            networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", engine))
+            ips = [row["IPAddress"] for row in networks.values() if row.get("IPAddress")]
+            address = next(ip for ip in ips if ipaddress.ip_address(ip).is_private)
+            request = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with request.open(f"http://{address}:8080/health/ready", timeout=8) as response:
+                assert response.status == 200
+                print("recommendation_readiness", response.status)
+            PY
+            docker exec -e SQLCMDPASSWORD="$SQL_PASSWORD" clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 10 -W -d ClubReportHub_Admin -Q "
+            SET NOCOUNT ON;
+            IF NOT EXISTS (SELECT 1 FROM dbo.__EFMigrationsHistory WHERE MigrationId = '20261026090207_EnforceContributionRevisionLineage')
+                THROW 51042, 'Required Admin lineage migration is not recorded', 1;
+            IF (SELECT COUNT(*) FROM sys.foreign_keys WHERE is_disabled = 0 AND name IN (
+                 'FK_ContributionDecisions_ContributionRevisions_ContributionId_RevisionId',
+                 'FK_ExperienceLedgerEffects_ContributionRevisions_ContributionId_RevisionId')) <> 2
+                THROW 51043, 'Both production lineage foreign keys must remain enabled', 1;
+            SELECT 'admin_lineage_migration_and_keys_verified' AS result;
+            SELECT CASE WHEN Id='53b2a700-8864-430b-8836-6944bb576165' THEN 'direct_qa08' ELSE 'club_qa08' END AS test_route,
+                   Status AS status,
+                   (SELECT COUNT(*) FROM dbo.ContributionDecisions AS d WHERE d.ContributionId=c.Id) AS decision_count
+            FROM dbo.Contributions AS c
+            WHERE c.Id IN ('53b2a700-8864-430b-8836-6944bb576165','dafd17b4-977c-40e9-9361-99fa588a1b40');
+            WITH latest AS (
+                SELECT database_name, backup_size, compressed_backup_size, backup_finish_date,
+                       ROW_NUMBER() OVER (PARTITION BY database_name ORDER BY backup_finish_date DESC) rn
+                FROM msdb.dbo.backupset WHERE type='D' AND database_name LIKE 'ClubReportHub[_]%'
             )
-            def free():
-                fs = os.statvfs(root)
-                return fs.f_bavail * fs.f_frsize
-            
-            fd = os.open(root / "lock", os.O_RDWR | os.O_NOFOLLOW)
-            with os.fdopen(fd, "r+b") as lock:
-                assert os.fstat(lock.fileno()).st_uid == 0
-                for attempt in range(12):
-                    try:
-                        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if attempt == 11:
-                            raise
-                        time.sleep(2)
-                candidates = []
-                for folder in (root, root / "partial"):
-                    assert folder.resolve(strict=True) == folder and folder.stat().st_uid in (0, __import__('pwd').getpwnam('_apt').pw_uid)
-                    for path in folder.iterdir():
-                        if not metadata.fullmatch(path.name):
-                            continue
-                        before = path.lstat()
-                        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != 0:
-                            continue
-                        candidates.append((path, before))
-                size = sum(x.st_blocks*512 for _, x in candidates)
-                assert 245*1024**2 <= size <= 400*1024**2
-                available = free()
-                for path, before in candidates:
-                    now = path.lstat()
-                    if (now.st_dev,now.st_ino,now.st_mtime_ns,now.st_nlink) != (
-                        before.st_dev,before.st_ino,before.st_mtime_ns,before.st_nlink):
-                        raise RuntimeError("Package cache changed while the APT list lock was held")
-                    path.unlink()
-                print("ubuntu_package_indexes_reclaimed_count_and_bytes", len(candidates), size)
-                print("ordinary_free_bytes_before_after", available, free())
-            PY
+            SELECT database_name, backup_size, compressed_backup_size, CONVERT(varchar(19),backup_finish_date,126) AS backup_finished
+            FROM latest WHERE rn=1 ORDER BY database_name;"
