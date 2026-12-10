@@ -1,4 +1,4 @@
-name: Inspect the active Ubuntu package index lock
+name: Release stale APT metadata lock and recover package cache space
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Read APT process and cache progress
+      - name: Clear only Ubuntu index downloads while holding the APT list lock
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -24,24 +24,89 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            date -u '+checked=%Y-%m-%dT%H:%M:%SZ'
-            if command -v lslocks >/dev/null; then
-              lslocks -n -o PID,COMMAND,TYPE,MODE,PATH | grep -F '/var/lib/apt/lists/lock' || true
-            fi
-            if command -v fuser >/dev/null; then
-              owner="$(fuser /var/lib/apt/lists/lock 2>/dev/null || true)"
-              for pid in $owner; do
-                case "$pid" in (*[!0-9]*|'') continue;; esac
-                ps -p "$pid" -o pid=,ppid=,user=,etime=,stat=,comm= || true
-                ps --ppid "$pid" -o pid=,ppid=,user=,etime=,stat=,comm= || true
-                python3 - "$pid" <<'PY'
-            import pathlib
-            import sys
-            pid = sys.argv[1]
-            args = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\x00")
-            print("read_only_update_command", b"update" in args, "installs_or_changes_packages", any(x in args for x in [b"upgrade",b"install",b"dist-upgrade",b"remove"]))
+
+            # Cancel only the metadata download that still holds this lock after 33 days.
+            python3 -u - <<'PY'
+            import os
+            import signal
+            import subprocess
+            from pathlib import Path
+
+            lock = Path("/var/lib/apt/lists/lock")
+            row = subprocess.check_output(["lslocks","-n","-o","PID,COMMAND,TYPE,MODE,PATH"], text=True)
+            matches = [line.split() for line in row.splitlines() if line.split()[-1:] == [str(lock)]]
+            if not matches:
+                print("apt_list_lock_is_already_free")
+            else:
+                pid = 986058
+                assert matches == [[str(pid), "apt-get", "POSIX", "WRITE", str(lock)]]
+                proc = Path("/proc") / str(pid)
+                with_fd = os.pidfd_open(pid)
+                try:
+                    assert proc.stat().st_uid == 0 and (proc / "exe").resolve(strict=True) == Path("/usr/bin/apt-get")
+                    args = (proc / "cmdline").read_bytes().split(b"\0")
+                    assert b"update" in args and not set(args) & {b"install", b"remove", b"upgrade", b"dist-upgrade", b"full-upgrade"}
+                    etimes = subprocess.check_output(["ps","-p",str(pid),"-o","etimes="],text=True).strip()
+                    assert int(etimes) >= 30 * 24 * 60 * 60
+                    owners = subprocess.check_output(["lslocks","-n","-o","PID,COMMAND,TYPE,MODE,PATH"],text=True)
+                    assert [line.split() for line in owners.splitlines() if line.split()[-1:] == [str(lock)]] == matches
+                    signal.pidfd_send_signal(with_fd, signal.SIGTERM)
+                    print("terminated_stale_metadata_refresh_pid_age_seconds", pid, int(etimes))
+                finally:
+                    os.close(with_fd)
             PY
-              done
-            fi
-            du -sh /var/lib/apt/lists /var/lib/apt/lists/partial
-            df -h /
+            python3 -u - <<'PY'
+            import fcntl
+            import os
+            import re
+            import time
+            import stat
+            from pathlib import Path
+            
+            root = Path("/var/lib/apt/lists")
+            assert root.resolve(strict=True) == root and root.stat().st_uid == 0
+            metadata = re.compile(
+                r"(?:vn\.archive|security)\.ubuntu\.com_ubuntu_dists_jammy"
+                r"(?:-(?:updates|security|backports))?_"
+                r"(?:InRelease|(?:main|restricted|universe|multiverse)_"
+                r"(?:binary-(?:amd64|i386|all)_Packages|i18n_Translation-[a-zA-Z_-]+|"
+                r"dep11_Components-[a-z0-9]+\.yml|cnf_Commands-(?:amd64|i386|all)))"
+                r"(?:\.(?:xz|gz|lz4|zst))?"
+            )
+            def free():
+                fs = os.statvfs(root)
+                return fs.f_bavail * fs.f_frsize
+            
+            fd = os.open(root / "lock", os.O_RDWR | os.O_NOFOLLOW)
+            with os.fdopen(fd, "r+b") as lock:
+                assert os.fstat(lock.fileno()).st_uid == 0
+                for attempt in range(12):
+                    try:
+                        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if attempt == 11:
+                            raise
+                        time.sleep(2)
+                candidates = []
+                for folder in (root, root / "partial"):
+                    assert folder.resolve(strict=True) == folder and folder.stat().st_uid in (0, __import__('pwd').getpwnam('_apt').pw_uid)
+                    for path in folder.iterdir():
+                        if not metadata.fullmatch(path.name):
+                            continue
+                        before = path.lstat()
+                        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != 0:
+                            continue
+                        candidates.append((path, before))
+                size = sum(x.st_blocks*512 for _, x in candidates)
+                assert 245*1024**2 <= size <= 400*1024**2
+                available = free()
+                for path, before in candidates:
+                    now = path.lstat()
+                    if (now.st_dev,now.st_ino,now.st_mtime_ns,now.st_nlink) != (
+                        before.st_dev,before.st_ino,before.st_mtime_ns,before.st_nlink):
+                        raise RuntimeError("Package cache changed while the APT list lock was held")
+                    path.unlink()
+                print("ubuntu_package_indexes_reclaimed_count_and_bytes", len(candidates), size)
+                print("ordinary_free_bytes_before_after", available, free())
+            PY
