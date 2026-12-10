@@ -65,7 +65,7 @@ public static partial class ActivityResourceEndpoints
         return Results.File(file!.Bytes, row.MimeType ?? "application/octet-stream", row.FileName, enableRangeProcessing: true);
     }
 
-    private static string FileType(string name, string kind, long size)
+    internal static string FileType(string name, string kind, long size)
     {
         var extension = Path.GetExtension(name).ToLowerInvariant();
         var type = extension switch
@@ -83,7 +83,7 @@ public static partial class ActivityResourceEndpoints
         return type;
     }
 
-    private static void ValidateFile(byte[] bytes, string mime)
+    internal static void ValidateFile(byte[] bytes, string mime)
     {
         var data = bytes.AsSpan();
         var valid = mime switch

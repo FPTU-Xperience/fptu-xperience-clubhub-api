@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
+using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Models;
 using ClubReportHub.Shared.Auth;
@@ -16,6 +17,8 @@ public static class StudentActivityEndpoints
     public static void MapStudentActivityEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapGet("/api/v2/activities/feed", FeedAsync).RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Student activities");
+        app.MapGet("/api/activities/recruitment-directory", RecruitmentDirectoryAsync)
+            .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Student activities");
         app.MapGet("/api/v2/activities/{activityId:int}", DetailAsync).RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Student activities");
         app.MapPost("/api/internal/experience/student/candidates", async (StudentCandidateQuery request, ActivityDbContext db,
             HttpContext http, CurrentUserProfileClient users, ClubExperienceAuthorityClient clubs, IConfiguration config, CancellationToken ct) =>
@@ -42,11 +45,16 @@ public static class StudentActivityEndpoints
         CurrentUserProfileClient users, ClubExperienceAuthorityClient clubs, CancellationToken ct)
         => ReadAsync(http.User.GetUserId(), null, null, null, null, 1, 1, db, http, users, clubs, ct, detailId: activityId);
 
+    private static Task<IResult> RecruitmentDirectoryAsync(int? page, int? pageSize, ActivityDbContext db, HttpContext http,
+        CurrentUserProfileClient users, ClubExperienceAuthorityClient clubs, CancellationToken ct)
+        => ReadAsync(http.User.GetUserId(), null, null, null, null, page ?? 1, pageSize ?? 50,
+            db, http, users, clubs, ct, recruitmentOnly: true);
+
     private static async Task<IResult> ReadAsync(int userId, int? clubId, string? search, string? status, string? semesterId,
         int page, int size, ActivityDbContext db, HttpContext http, CurrentUserProfileClient users,
         ClubExperienceAuthorityClient clubs, CancellationToken ct, bool candidates = false,
         int? detailId = null, IReadOnlyList<int>? activityIds = null, bool includeRegistered = false,
-        IReadOnlyList<int>? sessionIds = null, bool includeCampusActivities = false)
+        IReadOnlyList<int>? sessionIds = null, bool includeCampusActivities = false, bool recruitmentOnly = false)
     {
         if (page < 1 || size is < 1 or > 100 || clubId is <= 0 || search?.Length > 200 || semesterId?.Length > 40)
             return ApiOperations.Error(400, "INVALID_DISCOVERY_QUERY", "Check filters and pagination.");
@@ -89,6 +97,21 @@ public static class StudentActivityEndpoints
         if (!string.IsNullOrWhiteSpace(semesterId)) query = query.Where(x => x.SemesterId == semesterId);
         if (sessionIds is not null) query = query.Where(x => db.Sessions.Any(s => s.ActivityId == x.Id
             && sessionIds.Contains(s.Id) && s.Status == "SCHEDULED" && s.StartTimeUtc > now));
+        if (recruitmentOnly)
+        {
+            if (!http.User.IsInRole(AuthRoles.ClubMember) && !http.User.IsInRole(AuthRoles.ClubManager)
+                && !http.User.IsInRole(AuthRoles.Treasurer)) return Results.Forbid();
+
+            try
+            {
+                var openIds = await OpenRecruitmentIds(query, campusIds, memberIds, user.CampusCode, now, db, http, ct);
+                query = query.Where(x => openIds.Contains(x.Id));
+            }
+            catch (HttpRequestException)
+            {
+                return ApiOperations.Error(503, "RECRUITMENT_AUTHORITY_UNAVAILABLE", "The semester catalog is unavailable.");
+            }
+        }
         var timed = query.Select(x => new
         {
             Activity = x,
@@ -187,6 +210,43 @@ public static class StudentActivityEndpoints
         }).ToArray();
         if (detailId.HasValue) return items.Length == 0 ? Results.NotFound() : Results.Ok(items[0]);
         return Results.Ok(new StudentActivityPage(items, page, size, total, (int)Math.Ceiling((decimal)total / size), now, authority.Version));
+    }
+
+    private static async Task<int[]> OpenRecruitmentIds(IQueryable<ClubActivity> visible, int[] campusIds, int[] memberIds,
+        string campusCode, DateTimeOffset now, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    {
+        var assignments = db.Set<ActivityStaffAssignment>().Where(x => x.Status != "REMOVED");
+        var vacancies = await (
+            from activity in visible
+            join execution in db.Set<ActivityExecution>() on activity.Id equals execution.ActivityId
+            join application in db.Set<ActivityApplication>() on execution.ApplicationId equals application.Id
+            join recruitment in db.Set<ActivityRecruitment>() on activity.Id equals recruitment.ActivityId
+            join position in db.Set<ActivityRecruitmentPosition>() on recruitment.Id equals position.RecruitmentId
+            join action in db.Set<ActivityActionRule>() on position.ActionRuleId equals action.Id
+            where campusIds.Contains(activity.ClubId) && execution.IsPublished && application.Status == "APPROVED"
+                && application.CampusCode == campusCode && activity.Status == ActivityStatuses.Scheduled && activity.EndTimeUtc > now
+                && recruitment.Status == "OPEN" && (recruitment.Visibility == "PUBLIC" || memberIds.Contains(activity.ClubId))
+                && (recruitment.Eligibility == "SCHOOL_STUDENTS" || memberIds.Contains(activity.ClubId))
+                && !position.IsArchived && assignments.Count(x => x.PositionId == position.Id) < position.Capacity
+            select new
+            {
+                activity.Id, activity.StartTimeUtc, activity.EndTimeUtc, application.SemesterId, action.DefinitionJson,
+                assigned = assignments.Count(x => x.ActionRuleId == action.Id)
+            }).Distinct().ToArrayAsync(ct);
+
+        var ids = new HashSet<int>();
+        foreach (var semester in vacancies.GroupBy(x => x.SemesterId))
+        {
+            var calendar = await http.RequestServices.GetRequiredService<SemesterCatalogClient>().ResolveAsync(semester.Key, http, ct);
+            if (calendar is not { IsActive: true, StartDate: { } start, EndDate: { } end }) continue;
+            foreach (var vacancy in semester)
+            {
+                if (vacancy.StartTimeUtc >= start && vacancy.EndTimeUtc < end.AddDays(1)
+                    && JsonSerializer.Deserialize<ActivityActionInput>(vacancy.DefinitionJson, ActivityActionHelpers.Json)?.ExpectedPeople > vacancy.assigned)
+                    ids.Add(vacancy.Id);
+            }
+        }
+        return ids.ToArray();
     }
 
     private static Expression<Func<ClubActivity, bool>> Eligibility(StudentClubScope scope, int[] campusIds, string? organizerCampus)
