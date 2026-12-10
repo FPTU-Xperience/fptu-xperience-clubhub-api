@@ -1,4 +1,4 @@
-name: Reclaim verified failed deployment transport
+name: Measure archive and deploy capacity
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Validate and remove one reproducible failed transport
+      - name: Read filesystem and closed journal metadata
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -24,45 +24,44 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            python3 -u - <<'PY'
-            import hashlib
-            import json
+            df -B1 --output=source,size,used,avail,target / /var/log /var/lib/docker /tmp /dev/shm
+            printf 'journal_disk_usage\n'
+            journalctl --disk-usage
+            nice -n 15 python3 -u - <<'PY'
+            import gzip
             import os
-            import re
             import stat
-            import subprocess
             from pathlib import Path
-
-            sha = "632f55bc58bfce45fd00be6ec35cd3a61238d341"
-            digest = "9247e3c4be274049d7414de05b8cc4571322d747cbb347e0492362111ccac694"
-            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
-            releases = root / "releases"
-            target = releases / sha
-            archive = target / "release-images.tar.gz"
-            assert not releases.is_symlink() and not target.is_symlink() and target.resolve(strict=True).parent == releases
-            protected = [(root / name).resolve(strict=True) for name in ("current","previous")]
-            assert len(set(protected)) == 2 and all(p.parent == releases for p in protected) and target not in protected
-            snapshots = subprocess.check_output(["docker","ps","-aq"],text=True).split()
-            assert snapshots
-            m = json.loads((target/"release-images.json").read_text())
-            assert m["sha"] == sha and m["archiveSha256"] == digest and m["images"]
-            assert all(re.fullmatch(r"sha256:[a-f0-9]{64}", row["id"]) for row in m["images"].values())
-            # Removing an image transfer does not remove any Docker image or container.
-            tags = subprocess.check_output(["docker","inspect","--format","{{.Config.Image}}",*snapshots],text=True).splitlines()
-            assert len(tags) == len(snapshots) and all(sha not in tag for tag in tags)
-            before = os.statvfs("/")
-            info = archive.lstat()
-            assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 227493059
-            hasher = hashlib.sha256()
-            with archive.open("rb") as source:
-                for chunk in iter(lambda:source.read(1024*1024), b""):
-                    hasher.update(chunk)
-                latest = os.fstat(source.fileno())
-            assert hasher.hexdigest() == digest
-            same = archive.lstat()
-            assert (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns) == (latest.st_dev,latest.st_ino,latest.st_size,latest.st_mtime_ns) == (same.st_dev,same.st_ino,same.st_size,same.st_mtime_ns)
-            archive.unlink()
-            after = os.statvfs("/")
-            print("removed_failed_archive_bytes",info.st_blocks*512)
-            print("free_before_after",before.f_bavail*before.f_frsize,after.f_bavail*after.f_frsize)
+            
+            journal = Path("/var/log/journal")
+            closed = []
+            for item in journal.glob("*/*@*.journal"):
+                st = item.lstat()
+                if not item.parent.is_symlink() and stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                    closed.append((st.st_blocks * 512, item))
+            print("closed_journal_files_and_allocated_bytes", len(closed), sum(n for n, _ in closed))
+            class Count:
+                size = 0
+                def write(self, data):
+                    self.size += len(data)
+                    return len(data)
+            for allocated, item in sorted(closed, reverse=True)[:4]:
+                if allocated > 128 * 1024**2:
+                    continue
+                counter = Count()
+                with item.open("rb") as original, gzip.GzipFile(fileobj=counter, mode="wb", compresslevel=1) as out:
+                    while block := original.read(1024**2):
+                        out.write(block)
+                print("closed_journal_sample_bytes", allocated, counter.size)
+            for item in [Path("/var/cache/apt/pkgcache.bin"), Path("/var/cache/apt/srcpkgcache.bin")]:
+                if item.is_file():
+                    print("apt_index_cache_bytes", item.name, item.stat().st_blocks*512)
+            for path in [Path("/var/cache/apt/archives"), Path.home() / "fptux/legacy/legacy-api/releases"]:
+                if path.is_dir():
+                    print("directory", path.name)
+                    if path.name == "archives":
+                        print("apt_downloaded_packages_bytes", sum(p.stat().st_blocks*512 for p in path.glob("*.deb") if p.is_file()))
+                    else:
+                        for item in path.glob("*/release-images.tar.gz"):
+                            print("transport_bytes", item.parent.name, item.stat().st_blocks*512)
             PY
