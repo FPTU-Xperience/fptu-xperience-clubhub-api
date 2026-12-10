@@ -1,4 +1,5 @@
 using System.Threading.RateLimiting;
+using ApiGateway.Help;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Cors;
 using ClubReportHub.Shared.Health;
@@ -146,6 +147,7 @@ builder.Services.AddReverseProxy()
         builderContext.AddRequestHeaderRemove("X-Combined-Report-Workflow");
     });
 builder.Services.AddHealthChecks();
+builder.AddHelpChat();
 
 var app = builder.Build();
 
@@ -191,6 +193,7 @@ app.MapGet("/api/auth/user-status/{id:int}", () => Results.NotFound()).AllowAnon
 app.MapGet("/api/kpis/health", () => Results.Ok(new { service = "KPI / XP Service", status = "Healthy" })).AllowAnonymous();
 app.MapGet("/api/reports/health", () => Results.Ok(new { service = "Report & Ledger Service", status = "Healthy" })).AllowAnonymous();
 
+app.MapHelpChat();
 app.MapReverseProxy();
 
 

@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Help/help-topics.json" LogicalName="ApiGateway.Help.help-topics.json" />
     <Content Update="yarp.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Update="yarp.Development.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
