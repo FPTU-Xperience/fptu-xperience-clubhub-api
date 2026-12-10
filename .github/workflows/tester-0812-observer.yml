@@ -1,4 +1,4 @@
-name: Verify warmed production recommendation
+name: Observe tester retest failures
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Check warmed rankings by campus without reading student records
+      - name: Read bounded server error counts for the two tester flows
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -23,62 +23,53 @@ jobs:
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
           script: |
-            set -eu
             python3 -u - <<'PY'
+            import collections
             import json
             import re
             import subprocess
 
-            engine = "fptux-recommendation-recommendation-service-1"
-            admin = "clubreporthub-admin"
+            def run(*args):
+                result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=15)
+                if result.returncode:
+                    return ""
+                return result.stdout.strip()
 
-            def run(args, timeout=28):
+            codes = re.compile(r"Error Number:\s*(\d{1,6})|Error:\s*(9002|1205|1105|823|824|825|18456|2627|2601|515|547|2628|8152)\b", re.I)
+            managed_tables = re.compile(r"\[(ContributionDecisions|ContributionRevisions|Contributions|OutboxMessages|SelfDeclarations|ApiOperationReceipts|AuditLogs|ExperienceEffects|ExperienceLedgerEntries)\]", re.I)
+            signals = {"declaration_review": r"/api/v1/student-affairs/declarations/[a-f\d-]+/review",
+                       "recommendation_clubs": r"/api/v2/recommendations/clubs", "recommendation_activities": r"/api/v2/recommendations/activities",
+                       "recommendation_upstream": r"recommendation-service:8080",
+                       "recommendation_worker_failure": r"worker_failure code=([A-Z_]+)",
+                       "recommendation_dependency_failure": r"request_failure code=([A-Z_]+)",
+                       "recommendation_feed_failure": r"One recommendation feed failed|Recommendation source reconciliation failed",
+                       "db_update_exception": r"DbUpdate(?:Concurrency)?Exception"}
+            for name in ["clubreporthub-admin", "clubreporthub-gateway", "fptux-recommendation-recommendation-service-1"]:
                 try:
-                    proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
-                    return proc.returncode, proc.stdout, proc.stderr
+                    path = run("docker", "inspect", "--format", "{{.LogPath}}", name)
+                    if not re.fullmatch(r"/var/lib/docker/containers/([a-f0-9]{64})/\1-json\.log", path):
+                        print(name, "no compatible log")
+                        continue
+                    raw = run("tail", "-c", "2500000", path)
+                    recent = []
+                    for line in raw.splitlines():
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and isinstance(row.get("log"), str):
+                            recent.append(row)
+                    counts = collections.Counter()
+                    for row in recent:
+                        message = row["log"]
+                        for group in codes.findall(message):
+                            counts["sql_" + next(value for value in group if value)] += 1
+                        for table in managed_tables.findall(message):
+                            counts["table_" + table] += 1
+                        for label, pattern in signals.items():
+                            if re.search(pattern, message, re.I):
+                                counts[label] += 1
+                    print(name, "window", recent[0].get("time") if recent else None, recent[-1].get("time") if recent else None, json.dumps(counts))
                 except subprocess.TimeoutExpired:
-                    return 124, "", ""
-
-            mongo_check = '''from datetime import datetime, timedelta, timezone
-            import json, os, urllib.request
-            from pymongo import MongoClient
-            now = datetime.now(timezone.utc)
-            with urllib.request.urlopen("http://127.0.0.1:8080/health/ready", timeout=6) as response:
-                print("engine_readiness", response.status)
-            with MongoClient(os.environ["MONGODB_URI"], serverSelectionTimeoutMS=6500, socketTimeoutMS=11000) as client:
-                jobs = client[os.environ.get("MONGODB_DATABASE", "recommendation")].recommendations
-                print("current_job_summary", json.dumps({"total": jobs.estimated_document_count(maxTimeMS=4000),
-                    "fresh_results": jobs.count_documents({"dirty": False, "resultExpiresAt": {"$gt": now}}, maxTimeMS=5000),
-                    "feeds_last_10m": jobs.count_documents({"lastFeedAt": {"$gt": now-timedelta(minutes=10)}}, maxTimeMS=5000)}))
-                for campus in ("HAN", "HCM", "DAN", "CAN", "QNH"):
-                    scope = {"feed.students.0.campusCode": campus}
-                    live = {**scope, "dirty": False, "resultExpiresAt": {"$gt": now}, "result.status": {"$in": ["READY", "PARTIAL"]}}
-                    print("campus", campus, json.dumps({"fresh": jobs.count_documents(live, maxTimeMS=4000),
-                        "club_candidates": jobs.count_documents({**live, "feed.clubs.0": {"$exists": True}}, maxTimeMS=4000),
-                        "activity_candidates": jobs.count_documents({**live, "feed.activities.0": {"$exists": True}}, maxTimeMS=4000),
-                        "clubs": jobs.count_documents({**live, "result.clubs.0": {"$exists": True}}, maxTimeMS=4000),
-                        "activities": jobs.count_documents({**live, "result.activities.0": {"$exists": True}}, maxTimeMS=4000)}))
-            '''
-            code, output, _ = run(["docker", "exec", engine, "python", "-c", mongo_check], 44)
-            if code:
-                print("recommendation_inspection_exit", code)
-            for line in output.splitlines():
-                if re.fullmatch(r"engine_readiness \d{3}|current_job_summary \{[a-z0-9_\":, {}]+\}|campus [A-Z]{3} \{[a-z0-9_\":, {}]+\}", line):
-                    print(line)
-
-            for label, name in (("admin", admin), ("recommendation", engine)):
-                status, path, _ = run(["docker", "inspect", "--format", "{{.LogPath}}", name], 8)
-                path = path.strip()
-                if status or not re.fullmatch(r"/var/lib/docker/containers/[a-f0-9]{64}/[a-f0-9]{64}-json\.log", path):
-                    print(label, "log_tail_unavailable")
-                    continue
-                status, output, _ = run(["tail", "-c", "350000", path], 9)
-                definitions = {"feed_failure": r"One recommendation feed failed", "source_reconciliation_failure": r"Recommendation source reconciliation failed",
-                               "engine_worker_failure": r"worker_failure code=", "engine_dependency_failure": r"request_failure code=", "sql_9002": r"transaction log for database|Error Number:9002"}
-                if status:
-                    print(label, "log_tail_unavailable")
-                else:
-                    print(label, "marker_counts", json.dumps({key: len(re.findall(pattern, output, re.I)) for key, pattern in definitions.items()}))
-            if code:
-                raise RuntimeError("Recommendation data-plane inspection failed")
+                    print(name, "inspection_timeout")
             PY
