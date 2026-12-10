@@ -1,4 +1,4 @@
-name: Identify safely rebuildable VPS data
+name: Identify exact package and transfer caches
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Inspect package caches and unreferenced image storage
+      - name: Read cache file types and ownership without opening contents
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -24,34 +24,24 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            df -B1 --output=source,size,used,avail,target /
-            for path in /var/cache /var/lib/apt/lists /var/lib/snapd/cache /root/.cache /root/.local/share /tmp /var/tmp; do
-              if test -d "$path"; then
-                du -x -d1 -B1 "$path" 2>/dev/null | sort -rn | head -10
-              fi
-            done
-            docker system df
             python3 -u - <<'PY'
-            import json
-            from pathlib import Path
-            import subprocess
-            def call(*args):
-                return subprocess.check_output(args, text=True, timeout=18)
-            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
-            protected = {(root / link).resolve(strict=True).name for link in ("current","previous")}
-            protected.add("dd3f6b3d33ed2b07183140874355606711052cb8")
-            for sha in sorted(protected):
-                p = root / "releases" / sha / "release-images.json"
-                if p.is_file():
-                    doc = json.loads(p.read_text())
-                    print("protected", sha, len(doc.get("images", {})))
-            images = [json.loads(line) for line in call("docker","image","ls","--no-trunc","--format","{{json .}}").splitlines()]
-            counts = {}
-            for row in images:
-                tag = row["Tag"]
-                if tag not in protected:
-                    key = (row["Repository"],tag)
-                    counts[key] = row["Size"]
-            for key, size in sorted(counts.items())[:100]:
-                print("other_image", *key, size)
+            import collections
+            import pathlib
+            import stat
+            
+            for directory in ("/var/lib/snapd/cache","/var/lib/apt/lists","/var/lib/apt/lists/partial","/tmp"):
+                root=pathlib.Path(directory)
+                if not root.is_dir() or root.is_symlink():
+                    continue
+                rows=[]
+                for path in root.iterdir():
+                    x=path.lstat()
+                    if stat.S_ISREG(x.st_mode):
+                        rows.append((x.st_blocks*512, x.st_nlink, x.st_uid, path.name))
+                counts=collections.Counter()
+                for size, links, _, _ in rows:
+                    counts[links] += size
+                print("regular_allocated_bytes_by_link_count", directory, dict(counts))
+                for row in sorted(rows,reverse=True)[:12]:
+                    print("cache_candidate", directory, *row)
             PY
