@@ -1,4 +1,4 @@
-name: Classify recoverable VPS storage
+name: Reclaim verified failed deployment transport
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Inventory storage and existing verified artifacts
+      - name: Validate and remove one reproducible failed transport
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -24,38 +24,45 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            df -h / /var/lib/docker
-            lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
-            if [ "$(id -u)" -eq 0 ]; then
-              vgs --noheadings -o vg_name,vg_size,vg_free
-            else
-              sudo -n vgs --noheadings -o vg_name,vg_size,vg_free || true
-            fi
-            timeout 30 docker system df || true
-            timeout 35 du -x -m -d 1 /var/log /var/cache /var/lib/docker/containers "$HOME/fptux/legacy/legacy-api/releases" 2>/dev/null | sort -nr | head -25 || true
-            python3 - <<'PY'
+            python3 -u - <<'PY'
             import hashlib
             import json
             import os
             import re
+            import stat
             import subprocess
             from pathlib import Path
-            root=Path.home()/"fptux/legacy/legacy-api"
-            sha="632f55bc58bfce45fd00be6ec35cd3a61238d341"
-            for name in ("current","previous"):
-                link=root/name
-                print("pointer",name,link.resolve().name)
-            failed=root/"releases"/sha
-            for fn in ("release-images.tar.gz","release-images.json","docker-compose.release.yml"):
-                path=failed/fn
-                if path.is_file() and not path.is_symlink():
-                    with path.open("rb") as f:
-                        digest=hashlib.file_digest(f,"sha256").hexdigest() if hasattr(hashlib,"file_digest") else None
-                        if digest is None:
-                            hasher=hashlib.sha256()
-                            for block in iter(lambda:f.read(1024*1024),b""):
-                                hasher.update(block)
-                            digest=hasher.hexdigest()
-                    print("artifact",fn,path.stat().st_size,digest)
-            print("container_names",subprocess.check_output(["docker","ps","-a","--format","{{.Names}}"],text=True).splitlines())
+
+            sha = "632f55bc58bfce45fd00be6ec35cd3a61238d341"
+            digest = "9247e3c4be274049d7414de05b8cc4571322d747cbb347e0492362111ccac694"
+            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
+            releases = root / "releases"
+            target = releases / sha
+            archive = target / "release-images.tar.gz"
+            assert not releases.is_symlink() and not target.is_symlink() and target.resolve(strict=True).parent == releases
+            protected = [(root / name).resolve(strict=True) for name in ("current","previous")]
+            assert len(set(protected)) == 2 and all(p.parent == releases for p in protected) and target not in protected
+            snapshots = subprocess.check_output(["docker","ps","-aq"],text=True).split()
+            assert snapshots
+            m = json.loads((target/"release-images.json").read_text())
+            assert m["sha"] == sha and m["archiveSha256"] == digest and m["images"]
+            assert all(re.fullmatch(r"sha256:[a-f0-9]{64}", row["id"]) for row in m["images"].values())
+            # Removing an image transfer does not remove any Docker image or container.
+            tags = subprocess.check_output(["docker","inspect","--format","{{.Config.Image}}",*snapshots],text=True).splitlines()
+            assert len(tags) == len(snapshots) and all(sha not in tag for tag in tags)
+            before = os.statvfs("/")
+            info = archive.lstat()
+            assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 227493059
+            hasher = hashlib.sha256()
+            with archive.open("rb") as source:
+                for chunk in iter(lambda:source.read(1024*1024), b""):
+                    hasher.update(chunk)
+                latest = os.fstat(source.fileno())
+            assert hasher.hexdigest() == digest
+            same = archive.lstat()
+            assert (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns) == (latest.st_dev,latest.st_ino,latest.st_size,latest.st_mtime_ns) == (same.st_dev,same.st_ino,same.st_size,same.st_mtime_ns)
+            archive.unlink()
+            after = os.statvfs("/")
+            print("removed_failed_archive_bytes",info.st_blocks*512)
+            print("free_before_after",before.f_bavail*before.f_frsize,after.f_bavail*after.f_frsize)
             PY
