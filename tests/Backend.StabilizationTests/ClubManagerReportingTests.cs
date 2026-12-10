@@ -106,11 +106,22 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
                     ProposedAttributesJson = JsonSerializer.Serialize(ManagerAttributes(), ExperienceJson),
                     EffectiveAttributesJson = JsonSerializer.Serialize(ManagerAttributes(), ExperienceJson)
                 };
+                var revision = new ContributionRevision
+                {
+                    ContributionId = row.Id,
+                    Ordinal = 1,
+                    Status = row.Status,
+                    AttributesJson = row.ProposedAttributesJson,
+                    CreatedAtUtc = row.OccurredAt
+                };
+                row.CurrentRevisionId = revision.Id;
+                row.RevisionOrdinal = revision.Ordinal;
                 db.Contributions.Add(row);
+                db.ContributionRevisions.Add(revision);
                 var effect = new ExperienceLedgerEffect
                 {
                     ContributionId = row.Id,
-                    RevisionId = Guid.NewGuid(),
+                    RevisionId = revision.Id,
                     UserId = row.UserId,
                     SemesterId = source.SemesterId,
                     EffectType = "AWARD",

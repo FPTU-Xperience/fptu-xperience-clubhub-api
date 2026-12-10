@@ -14,6 +14,22 @@ public sealed class CampusDeclarationLifecycleTests(AdminApiFactory factory) : I
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    [Fact]
+    public void ReviewWrites_TrackProductionRevisionForeignKeys()
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
+
+        foreach (var dependent in new[] { typeof(ContributionDecision), typeof(ExperienceLedgerEffect) })
+        {
+            var foreignKey = Assert.Single(db.Model.FindEntityType(dependent)!.GetForeignKeys(),
+                key => key.PrincipalEntityType.ClrType == typeof(ContributionRevision));
+            Assert.Equal(new[] { "ContributionId", "RevisionId" }, foreignKey.Properties.Select(p => p.Name));
+            Assert.Equal(new[] { "ContributionId", "Id" }, foreignKey.PrincipalKey.Properties.Select(p => p.Name));
+            Assert.Equal(DeleteBehavior.Restrict, foreignKey.DeleteBehavior);
+        }
+    }
+
     [Theory]
     [InlineData("Academic")]
     [InlineData("RealWorldWork")]
