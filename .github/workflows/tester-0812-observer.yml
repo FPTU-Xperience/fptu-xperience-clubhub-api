@@ -1,4 +1,4 @@
-name: Diagnose production SQL backup write failure
+name: Identify safely rebuildable VPS data
 on:
   push:
     branches: [ops/tester-0812-observer]
@@ -13,12 +13,9 @@ jobs:
     timeout-minutes: 7
     environment: production
     steps:
-      - name: Read storage and database diagnostics
+      - name: Inspect package caches and unreferenced image storage
         uses: appleboy/ssh-action@v1.0.3
-        env:
-          SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
         with:
-          envs: SQL_PASSWORD
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
@@ -27,20 +24,34 @@ jobs:
           command_timeout: 4m
           script: |
             set -eu
-            df -B1 --output=source,fstype,size,used,avail,target / /boot /var/lib/docker
-            free -m
-            cat /proc/pressure/memory
-            docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/opt/mssql"}}{{.Source}}{{end}}{{end}}' clubreporthub-sqlserver | xargs -r df -B1 --output=source,fstype,size,used,avail,target
-            docker exec clubreporthub-sqlserver df -B1 /var/opt/mssql
-            docker exec clubreporthub-sqlserver sh -c 'ls -ln /var/opt/mssql/backup_*20261210_200040.bak 2>/dev/null || true'
-            docker exec clubreporthub-sqlserver sh -c 'tail -250 /var/opt/mssql/log/errorlog | grep -Ei "write on|error 31|error 28|no space|insufficient|buffer|200040" | tail -35 || true'
-            docker exec -e SQLCMDPASSWORD="$SQL_PASSWORD" clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 10 -W -Q "
-            SET NOCOUNT ON;
-            DBCC TRACESTATUS (3042);
-            SELECT DB_NAME(database_id) AS db, type_desc, size*8192.0 AS file_bytes
-            FROM sys.master_files WHERE DB_NAME(database_id) IN ('ClubReportHub_Activity','ClubReportHub_Admin')
-            ORDER BY db, type_desc;
-            SELECT TOP (8) database_name, CONVERT(varchar(19),backup_finish_date,120) AS finished, backup_size, compressed_backup_size
-            FROM msdb.dbo.backupset WHERE type='D' AND database_name LIKE 'ClubReportHub[_]%'
-            ORDER BY backup_finish_date DESC;"
-            journalctl -k --since '25 min ago' --no-pager -n 150 2>/dev/null | grep -Ei 'I/O error|No space|read-only|EXT4-fs error|Out of memory' | tail -12 || true
+            df -B1 --output=source,size,used,avail,target /
+            for path in /var/cache /var/lib/apt/lists /var/lib/snapd/cache /root/.cache /root/.local/share /tmp /var/tmp; do
+              if test -d "$path"; then
+                du -x -d1 -B1 "$path" 2>/dev/null | sort -rn | head -10
+              fi
+            done
+            docker system df
+            python3 -u - <<'PY'
+            import json
+            from pathlib import Path
+            import subprocess
+            def call(*args):
+                return subprocess.check_output(args, text=True, timeout=18)
+            root = (Path.home() / "fptux/legacy/legacy-api").resolve(strict=True)
+            protected = {(root / link).resolve(strict=True).name for link in ("current","previous")}
+            protected.add("dd3f6b3d33ed2b07183140874355606711052cb8")
+            for sha in sorted(protected):
+                p = root / "releases" / sha / "release-images.json"
+                if p.is_file():
+                    doc = json.loads(p.read_text())
+                    print("protected", sha, len(doc.get("images", {})))
+            images = [json.loads(line) for line in call("docker","image","ls","--no-trunc","--format","{{json .}}").splitlines()]
+            counts = {}
+            for row in images:
+                tag = row["Tag"]
+                if tag not in protected:
+                    key = (row["Repository"],tag)
+                    counts[key] = row["Size"]
+            for key, size in sorted(counts.items())[:100]:
+                print("other_image", *key, size)
+            PY
