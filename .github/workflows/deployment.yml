@@ -271,25 +271,63 @@ jobs:
 
               echo "Creating and verifying database backups before deployment..."
               backup_timestamp="$(date +%Y%m%d_%H%M%S)"
+              backup_root="${TARGET_ROOT}/database-backups"
+              backup_dir="${backup_root}/${backup_timestamp}"
+              container_backup_dir="/tmp/clubreporthub-backups/${backup_timestamp}"
+              umask 077
+              install -d -m 700 "${backup_dir}"
+
+              mapfile -t database_names < <(docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
+                -S localhost -U sa -P "${SQL_PASSWORD}" -C -b -h -1 -W \
+                -Q "SET NOCOUNT ON; SELECT name FROM sys.databases WHERE name LIKE N'ClubReportHub[_]%' AND state = 0 ORDER BY name;" \
+                | tr -d '\r' | sed '/^[[:space:]]*$/d')
+
+              if [ "${#database_names[@]}" -eq 0 ]; then
+                echo "No online ClubReportHub databases exist; no pre-deployment backup is required."
+              else
+                docker exec clubreporthub-sqlserver sh -ceu "
+                  rm -rf '${container_backup_dir}'
+                  mkdir -p '${container_backup_dir}'
+                  chmod 700 '${container_backup_dir}'
+                "
+
               docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
                 -S localhost -U sa -P "${SQL_PASSWORD}" -C -b \
                 -Q "
                   DECLARE @name NVARCHAR(256), @sql NVARCHAR(MAX);
                   DECLARE db_cursor CURSOR FOR
-                    SELECT name FROM sys.databases WHERE name LIKE 'ClubReportHub_%';
+                    SELECT name FROM sys.databases WHERE name LIKE N'ClubReportHub[_]%' AND state = 0 ORDER BY name;
                   OPEN db_cursor;
                   FETCH NEXT FROM db_cursor INTO @name;
                   WHILE @@FETCH_STATUS = 0
                   BEGIN
-                    SET @sql = 'BACKUP DATABASE [' + @name + '] TO DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH FORMAT, INIT, CHECKSUM, COMPRESSION;';
+                    SET @sql = N'BACKUP DATABASE ' + QUOTENAME(@name) + N' TO DISK = N''${container_backup_dir}/' + REPLACE(@name, N'''', N'''''') + N'.bak'' WITH FORMAT, INIT, CHECKSUM, COMPRESSION;';
                     EXEC sp_executesql @sql;
-                    SET @sql = 'RESTORE VERIFYONLY FROM DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH CHECKSUM;';
+                    SET @sql = N'RESTORE VERIFYONLY FROM DISK = N''${container_backup_dir}/' + REPLACE(@name, N'''', N'''''') + N'.bak'' WITH CHECKSUM;';
                     EXEC sp_executesql @sql;
                     FETCH NEXT FROM db_cursor INTO @name;
                   END
                   CLOSE db_cursor;
                   DEALLOCATE db_cursor;
                 "
+
+                docker cp "clubreporthub-sqlserver:${container_backup_dir}/." "${backup_dir}/"
+                docker exec clubreporthub-sqlserver rm -rf "${container_backup_dir}"
+
+                for database_name in "${database_names[@]}"; do
+                  backup_file="${backup_dir}/${database_name}.bak"
+                  if [ ! -s "${backup_file}" ]; then
+                    echo "Verified SQL backup is missing or empty: ${backup_file}" >&2
+                    exit 1
+                  fi
+                done
+
+                find "${backup_dir}" -maxdepth 1 -type f -name 'ClubReportHub_*.bak' -print0 |
+                  sort -z | xargs -0r sha256sum > "${backup_dir}/SHA256SUMS"
+                sha256sum -c "${backup_dir}/SHA256SUMS"
+                chmod 600 "${backup_dir}"/*
+                echo "Verified database backups retained at ${backup_dir}."
+              fi
             else
               echo "No existing SQL Server container; first deployment has no databases to back up."
             fi
