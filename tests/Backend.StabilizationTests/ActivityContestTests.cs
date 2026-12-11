@@ -60,22 +60,28 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
-    public async Task ContestToggleScoreCorrectionAndRetriesUseRealContracts()
+    public async Task ContestDeclarationLocksTypeAndSupportsScoreCorrectionAndRetries()
     {
         await using var f = await Fixture.Create();
-        var (_, id) = await f.Approved();
+        var (_, id) = await f.Approved(isContest: true);
+        var (_, regular) = await f.Approved();
         using var manager = f.Client(200);
         using var student = f.Client(100);
         var path = $"/api/activities/{id}/contest";
-        Assert.False((await manager.GetFromJsonAsync<JsonElement>(path)).GetProperty("enabled").GetBoolean());
+        var declared = await manager.GetFromJsonAsync<JsonElement>(path);
+        Assert.True(declared.GetProperty("enabled").GetBoolean());
+        var regularPath = $"/api/activities/{regular}/contest";
+        Assert.False((await manager.GetFromJsonAsync<JsonElement>(regularPath)).GetProperty("enabled").GetBoolean());
         await f.WithDb(async db =>
         {
             db.ActivityParticipants.AddRange(new[] { 100, 101 }.Select(user => new ActivityParticipant { ActivityId = id, UserId = user, FullName = $"Student {user}" }));
             await db.SaveChangesAsync();
         });
-        var rules = new { expectedVersion = Guid.Empty, enabled = true, attendancePoints = 0, verifiedActionPoints = 0, maxJudgePoints = 100, prizes = Array.Empty<ContestPrize>() };
+        var rules = new { expectedVersion = declared.GetProperty("version").GetGuid(), enabled = true, attendancePoints = 0, verifiedActionPoints = 0, maxJudgePoints = 100, prizes = Array.Empty<ContestPrize>() };
         Assert.Equal(HttpStatusCode.Forbidden, (await Send(student, HttpMethod.Put, path, rules, "forbidden-contest")).StatusCode);
-        var enabled = await Send(manager, HttpMethod.Put, path, rules, "enable-contest");
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(manager, HttpMethod.Put, path, rules with { enabled = false }, "disable-contest")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(manager, HttpMethod.Put, regularPath, rules with { expectedVersion = Guid.Empty }, "enable-regular")).StatusCode);
+        var enabled = await Send(manager, HttpMethod.Put, path, rules, "configure-contest");
         Assert.Equal(HttpStatusCode.OK, enabled.StatusCode);
         var version = (await Json(enabled)).GetProperty("version").GetGuid();
         var initial = await manager.GetFromJsonAsync<JsonElement>(path);

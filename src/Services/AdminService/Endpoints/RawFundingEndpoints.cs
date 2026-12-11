@@ -160,7 +160,8 @@ public static class RawFundingEndpoints
             return Results.Ok(new { row.Id, row.Version, row.Budget, accountVersion = account.Version });
         }, ct);
     }
-    private sealed record DecisionInput(Guid ExpectedVersion, string Reason, IReadOnlyList<CandidateDecision>? Decisions = null);
+    private sealed record DecisionInput(Guid ExpectedVersion, string Reason, IReadOnlyList<CandidateDecision>? Decisions = null,
+        string? ShortfallResolution = null, Guid? ExpectedAccountVersion = null);
 
     private static async Task<IResult> Detail(Guid id, AdminDbContext db, RawFundingActivityClient sources, HttpContext http, CancellationToken ct)
     {
@@ -173,7 +174,9 @@ public static class RawFundingEndpoints
         var profiles = new Dictionary<int, InternalUserProfile>();
         foreach (var batch in rows.Select(x => x.UserId).Distinct().Chunk(100))
             foreach (var profile in await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync(batch, ct)) profiles[profile.Key] = profile.Value;
-        var missing = proof?.Candidates.Count(expected => !rows.Any(x => x.UserId == expected.UserId && x.SourceKey == expected.SourceKey)) ?? 0;
+        var eligibleKeys = proof?.Candidates.Select(candidate => (candidate.UserId, candidate.SourceKey)).ToHashSet() ?? [];
+        var receivedKeys = rows.Select(candidate => (candidate.UserId, candidate.SourceKey)).ToHashSet();
+        var missing = eligibleKeys.Count(key => !receivedKeys.Contains(key));
         return Results.Ok(new
         {
             row.Id, row.Version, row.Status, row.Budget, row.Spent, row.PolicyVersion,
@@ -190,7 +193,7 @@ public static class RawFundingEndpoints
                 sourceAttributes = source.Attributes,
                 awardOptions = (x.SourceType == "CLOSING_DUTY" ? ContributionRoles.All : new[] { ContributionRoles.Participant })
                     .Select(role => new { role, rawPoints = source.FixedRawPoints ?? ExperienceScoringCalculator.CalculateRawPoints(source.Attributes.Tier, role, source.Attributes.Scale, BonusResults.None) }).ToArray(),
-                eligible = proof?.Candidates.Any(expected => expected.UserId == x.UserId && expected.SourceKey == x.SourceKey) == true };
+                eligible = eligibleKeys.Contains((x.UserId, x.SourceKey)) };
             }).ToArray()
         });
     }
@@ -200,19 +203,21 @@ public static class RawFundingEndpoints
     {
         var rows = await db.Contributions.Where(x => x.ActivityId == proof.ActivityId).ToListAsync(ct);
         Require(rows.All(x => x.UserId != actor), "SELF_REVIEW_FORBIDDEN", "An independent reviewer must decide the whole funded settlement.", 403);
-        Require(proof.Candidates.All(expected => rows.Any(x => x.UserId == expected.UserId && x.SourceKey == expected.SourceKey)),
+        var eligibleKeys = proof.Candidates.Select(candidate => (candidate.UserId, candidate.SourceKey)).ToHashSet();
+        Require(eligibleKeys.IsSubsetOf(rows.Select(row => (row.UserId, row.SourceKey))),
             "XP_CANDIDATE_MESSAGES_PENDING", "Wait for all generated candidates before deciding the complete settlement.");
         var pending = rows.Where(x => x.Status is "SUBMITTED" or "REVISION_REQUESTED").ToArray();
         var decisions = input.Decisions ?? [];
         Require(decisions.Count == pending.Length && decisions.All(x => x is not null) && decisions.Select(x => x.Id).Distinct().Count() == decisions.Count,
             "COMPLETE_SETTLEMENT_REQUIRED", "Decide every pending candidate exactly once in the same settlement.", 400);
+        var decisionById = decisions.ToDictionary(decision => decision.Id);
         var policy = await VerifiedExperienceService.PolicyAsync(db, reservation.PolicyVersion, reservation.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
         Require(policy is not null, "RAW_POLICY_REQUIRED", "The immutable source policy must remain available.");
-        var plan = new List<(VerifiedContribution Row, CandidateDecision Decision, ContributionAttributes Attributes, AdminService.Contracts.ApprovedExperiencePolicySnapshot Policy, decimal? FixedRawPoints)>();
+        var plan = new List<(VerifiedContribution Row, CandidateDecision Decision, ContributionAttributes Attributes, decimal ProposedPoints, decimal? FixedRawPoints)>();
         decimal total = 0;
         foreach (var row in pending)
         {
-            var decision = decisions.SingleOrDefault(x => x.Id == row.Id);
+            var decision = decisionById.GetValueOrDefault(row.Id);
             Require(decision is not null && decision.ExpectedVersion == row.Version, "STALE_SETTLEMENT_CANDIDATE", "Reload the candidate versions before settling.");
             Require(row.UserId != actor, "SELF_REVIEW_FORBIDDEN", "An independent reviewer must decide the full settlement.", 403);
             Require(decision!.Decision is "APPROVE" or "REJECT", "INVALID_SETTLEMENT_DECISION", "Choose approval or rejection for each candidate.", 400);
@@ -225,16 +230,35 @@ public static class RawFundingEndpoints
                 Role = decision.Decision == "APPROVE" && row.SourceType == "CLOSING_DUTY" ? decision.Role ?? "" : ContributionRoles.Participant,
                 Result = BonusResults.None
             };
-            var eligible = proof.Candidates.Any(x => x.UserId == row.UserId && x.SourceKey == row.SourceKey);
+            var eligible = eligibleKeys.Contains((row.UserId, row.SourceKey));
             Require(decision.Decision != "APPROVE" || eligible && row.Status == "SUBMITTED" && VerifiedExperienceRules.Validate(attributes) is null,
                 "UNVERIFIED_CANDIDATE", "Only a confirmed submitted closing candidate with valid attributes can receive XP.");
             var fixedPoints = row.SourceType == "CLOSING_ACTION" ? source.FixedRawPoints : null;
             Require(row.SourceType != "CLOSING_ACTION" || fixedPoints is > 0 and <= 100000,
                 "RAW_SOURCE_MISMATCH", "The approved action XP is missing or invalid.");
-            if (decision.Decision == "APPROVE") total += fixedPoints ?? ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, attributes.Role, attributes.Scale, attributes.Result);
-            plan.Add((row, decision, attributes, policy!, fixedPoints));
+            var proposed = decision.Decision == "APPROVE"
+                ? fixedPoints ?? ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, attributes.Role, attributes.Scale, attributes.Result)
+                : 0;
+            total += proposed;
+            plan.Add((row, decision, attributes, proposed, fixedPoints));
         }
-        Require(reservation.Spent + total <= reservation.Budget, "RAW_BUDGET_EXCEEDED", "The complete closing settlement exceeds the reserved budget; no XP was posted.");
+        var remaining = reservation.Budget - reservation.Spent;
+        var shortfall = total - remaining;
+        var prorate = shortfall > 0 && input.ShortfallResolution == "PRORATE";
+        if (shortfall > 0 && !prorate)
+        {
+            Require(input.ShortfallResolution == "TOP_UP", "RAW_BUDGET_EXCEEDED",
+                "Chọn bù điểm hoặc chia lại theo quỹ đã duyệt trước khi quyết toán.");
+            Require(proof.CreatedBy != actor && reservation.Budget + shortfall <= 1_000_000_000,
+                "RAW_TOP_UP_DENIED", "Không thể bổ sung phân bổ cho hồ sơ này.", 403);
+            var account = await Account(db, reservation.ClubId, reservation.CampusCode, reservation.SemesterId, ct);
+            Require(account.Version == input.ExpectedAccountVersion, "STALE_RAW_ACCOUNT", "Tải lại số dư quỹ trước khi bù điểm.");
+            Require(account.Available >= shortfall, "RAW_TOP_UP_UNAVAILABLE", "Quỹ khả dụng không đủ để bù toàn bộ phần chênh lệch.");
+            Append(db, account, $"settlement-increase:{reservation.Id:N}:{reservation.Version:N}", "BUDGET_INCREASE",
+                0, -shortfall, shortfall, 0, actor, input.Reason.Trim(), reservation);
+            reservation.Budget += shortfall;
+            await db.SaveChangesAsync(ct);
+        }
         foreach (var item in plan)
         {
             var before = item.Row.CurrentRevisionId; var approve = item.Decision.Decision == "APPROVE";
@@ -243,8 +267,13 @@ public static class RawFundingEndpoints
             var decision = new ContributionDecision { ContributionId = item.Row.Id, TargetRevisionId = before, RevisionId = revision.Id,
                 ReviewerUserId = actor, Decision = item.Decision.Decision, Reason = input.Reason.Trim(), CreatedAtUtc = DateTimeOffset.UtcNow };
             db.ContributionDecisions.Add(decision);
-            if (approve) await VerifiedExperienceService.AppendEffectAsync(db, item.Row, revision, null, item.Attributes, item.Policy, "AWARD", decision.Id, actor,
-                "FUNDED_CLOSING_SETTLEMENT", input.Reason.Trim(), null, ct, fixedRawPoints: item.FixedRawPoints);
+            if (approve)
+            {
+                var awarded = prorate ? decimal.Floor(item.ProposedPoints * remaining / total) : item.FixedRawPoints;
+                await VerifiedExperienceService.AppendEffectAsync(db, item.Row, revision, null, item.Attributes, policy!, "AWARD", decision.Id, actor,
+                    prorate ? "FUNDED_CLOSING_PRORATED" : "FUNDED_CLOSING_SETTLEMENT",
+                    input.Reason.Trim(), null, ct, fixedRawPoints: awarded);
+            }
             VerifiedExperienceService.Notify(db, item.Row, "REVIEW_RESULT", "Kết quả nghiệm thu điểm trải nghiệm hoạt động");
         }
     }
@@ -269,6 +298,11 @@ public static class RawFundingEndpoints
             {
                 Require(proof is { ClosingApproved: true, ActivityId: not null } && proof.FundingReservationId == id,
                     "CLOSING_SETTLEMENT_NOT_READY", "The funded source needs an approved closing report.");
+                Require(row.Status == "RESERVED", "RAW_SETTLEMENT_CLOSED", "Only a reserved activity can be settled.");
+                Require(input.ShortfallResolution is null or "TOP_UP" or "PRORATE", "INVALID_SHORTFALL_RESOLUTION",
+                    "Chọn bù điểm hoặc chia lại theo quỹ đã duyệt.", 400);
+                Require(input.ShortfallResolution != "TOP_UP" || current.OrganizationActive, "RAW_TOP_UP_DENIED",
+                    "Chỉ bổ sung quỹ cho đơn vị đang hoạt động.", 403);
                 var activityId = proof!.ActivityId!.Value;
                 await ApproveBatch(row, proof, input, db, http, http.RequestServices.GetRequiredService<IConfiguration>(), current.Actor.Id, ct);
                 row.ActivityId ??= activityId; await Settle(db, row, current.Actor.Id, input.Reason.Trim(), ct);

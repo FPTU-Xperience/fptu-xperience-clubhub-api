@@ -41,7 +41,7 @@ public static class ActivityContestEndpoints
                 enabled = false,
                 version = row?.Version ?? Guid.Empty,
                 canManage,
-                canConfigure = canManage && scope.Activity.EndTimeUtc > Now(http)
+                canConfigure = false
             });
         var standings = await ActivityContestStandings.Read(db, row, ct);
         var pending = row.VerifiedActionPoints > 0 ? await db.Set<ActivityActionCompletion>()
@@ -77,6 +77,7 @@ public static class ActivityContestEndpoints
         var scope = await ActivityResourceEndpoints.Access(activityId, db, http, ct);
         Require(CanManage(scope, http), 403, "CONTEST_MANAGEMENT_REQUIRED", "Current activity management is required.");
         var input = await Body<ContestConfigurationInput>(http, ct);
+        Require(input.Enabled, 409, "CONTEST_TYPE_LOCKED", "Contest status is declared in the activity application.");
         Require(input.AttendancePoints is >= 0 and <= 10000 && input.VerifiedActionPoints is >= 0 and <= 10000
             && input.MaxJudgePoints is > 0 and <= 100000 && input.Prizes is { Count: <= 20 }
             && new[] { input.AttendancePoints, input.VerifiedActionPoints, input.MaxJudgePoints }.All(x => decimal.Round(x, 4) == x),
@@ -85,7 +86,7 @@ public static class ActivityContestEndpoints
         Require(ordered.All(x => x.FromRank > 0 && x.ToRank >= x.FromRank && x.ToRank <= 100000 && x.RewardId != Guid.Empty)
             && !ordered.Zip(ordered.Skip(1)).Any(x => x.First.ToRank >= x.Second.FromRank),
             400, "INVALID_CONTEST_PRIZES", "Prize rank ranges must be positive, bounded and non-overlapping.");
-        if (input.Enabled && ordered.Length > 0)
+        if (ordered.Length > 0)
         {
             var catalog = await PrizeCatalog(scope.Activity.ClubId, http.RequestServices, http.RequestServices.GetRequiredService<IConfiguration>(), ct);
             Require(ordered.All(x => catalog.Any(y => y.Id == x.RewardId && y.ClubId == scope.Activity.ClubId)),
@@ -98,10 +99,10 @@ public static class ActivityContestEndpoints
             var row = await db.Set<ActivityContest>().SingleOrDefaultAsync(x => x.ActivityId == activityId, ct);
             Require(activity.Status != ActivityStatuses.Cancelled && activity.EndTimeUtc > Now(http)
                 && row?.FinalizedAt is null, 409, "CONTEST_LOCKED", "Ended, cancelled or finalized contests cannot change rules.");
-            Require((row?.Version ?? Guid.Empty) == input.ExpectedVersion, 409, "STALE_CONTEST", "Reload the current contest version.");
-            Require(row?.Enabled != true || activity.StartTimeUtc > Now(http), 409, "CONTEST_RULES_LOCKED", "Rules and prizes are locked once the contest starts.");
-            if (row is null) { row = new ActivityContest { ActivityId = activityId }; db.Add(row); }
-            row.Enabled = input.Enabled; row.AttendancePoints = input.AttendancePoints;
+            Require(row is { Enabled: true }, 409, "CONTEST_TYPE_LOCKED", "Contest status is declared in the activity application.");
+            Require(row!.Version == input.ExpectedVersion, 409, "STALE_CONTEST", "Reload the current contest version.");
+            Require(activity.StartTimeUtc > Now(http), 409, "CONTEST_RULES_LOCKED", "Rules and prizes are locked once the contest starts.");
+            row.AttendancePoints = input.AttendancePoints;
             row.VerifiedActionPoints = input.VerifiedActionPoints; row.MaxJudgePoints = input.MaxJudgePoints;
             row.PrizesJson = JsonSerializer.Serialize(ordered); row.Version = Guid.NewGuid();
             row.UpdatedBy = http.User.GetUserId(); row.UpdatedAt = Now(http);

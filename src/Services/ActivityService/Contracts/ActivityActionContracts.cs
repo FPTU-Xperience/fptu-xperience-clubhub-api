@@ -13,6 +13,8 @@ public sealed record ActivityApplicationInput(int ClubId, string? Period, string
     public decimal? RawBudget { get; init; }
     public Guid? PolicyVersion { get; init; }
     public ContributionAttributes? FundingAttributes { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsContest { get; init; }
     public bool FixedActionXp { get; init; }
     public bool IncludeStaff { get; init; }
     public IReadOnlyList<string>? Objectives { get; init; }

@@ -34,6 +34,9 @@ internal static class CampusActivityEndpoints
         routes.MapPost("/campus/{id:int}/sessions", AddSession);
         routes.MapPost("/campus/{id:int}/sessions/{sessionId:int}/attendance", VerifyAttendance);
         routes.MapPost("/campus/{id:int}/duties", AssignDuty);
+        routes.MapPatch("/campus/{id:int}/duties/{dutyId:guid}", UpdateDuty);
+        routes.MapPost("/campus/{id:int}/duties/{dutyId:guid}/remove", RemoveDuty);
+        routes.MapPut("/campus/{id:int}/duties/staff-capacity", SetStaffCapacity);
         routes.MapPost("/campus/{id:int}/duties/{dutyId:guid}/confirm", ConfirmDuty);
     }
 
@@ -393,10 +396,24 @@ internal static class CampusActivityEndpoints
         var duties = await db.Set<CampusActivityDuty>().AsNoTracking().Where(x => x.ActivityId == id).OrderBy(x => x.UserId)
             .Select(x => new { x.Id, x.UserId, x.DisplayName, x.Role, x.Responsibility, x.Version, x.ConfirmedAtUtc }).ToListAsync(ct);
         return Results.Ok(new { row.Version, row.Status, row.PublicationStatus, sessions, participants, verified, duties,
+            CanManageDuties = CanManageDuties(row, http), StaffCapacity = row.CampusStaffCapacity,
             CanConfigureQr = ActivitySessionEndpoints.CreationBlock(row) is null });
     }
 
-    private static async Task<IResult> AssignDuty(int id, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    private static bool CanManageDuties(ClubActivity activity, HttpContext http) =>
+        activity.Status == ActivityStatuses.Scheduled && Now(http) < activity.EndTimeUtc;
+
+    private static void RequireEditableDuties(ClubActivity activity, Scope scope, HttpContext http) =>
+        Require(activity.ClubId == scope.Club.ClubId && CanManageDuties(activity, http),
+            409, "ACTIVITY_DUTIES_LOCKED", "Only the current organizer can assign work before the activity ends.");
+
+    private static Task<IResult> AssignDuty(int id, ActivityDbContext db, HttpContext http, CancellationToken ct) =>
+        SaveDuty(id, null, db, http, ct);
+
+    private static Task<IResult> UpdateDuty(int id, Guid dutyId, ActivityDbContext db, HttpContext http, CancellationToken ct) =>
+        SaveDuty(id, dutyId, db, http, ct);
+
+    private static async Task<IResult> SaveDuty(int id, Guid? dutyId, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
         var activity = await Find(id, db, ct);
         var scope = await OrganizerScope(activity, db, http, ct);
@@ -411,24 +428,82 @@ internal static class CampusActivityEndpoints
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             await db.Entry(activity).ReloadAsync(ct);
-            Require(activity.ClubId == scope.Club.ClubId && activity.Status == ActivityStatuses.Scheduled && Now(http) < activity.EndTimeUtc,
-                409, "ACTIVITY_DUTIES_LOCKED", "Only the current organizer can assign work before the activity ends.");
-            Require(!await db.Set<CampusActivityDuty>().AnyAsync(x => x.ActivityId == id && x.UserId == input.UserId && x.Role == input.Role, ct),
+            RequireEditableDuties(activity, scope, http);
+            var duties = db.Set<CampusActivityDuty>();
+            var duty = dutyId is Guid existingId ? await EditableDuty(id, existingId, input.ExpectedVersion, db, ct) : null;
+            if (duty?.Role == "HOST" && input.Role != "HOST") await RequireOtherHost(id, duty.Id, db, ct);
+            Require(!await duties.AnyAsync(x => x.ActivityId == id && x.Id != dutyId && x.UserId == input.UserId && x.Role == input.Role, ct),
                 409, "DUTY_ALREADY_ASSIGNED", "This student already has this role.");
-            var duty = new CampusActivityDuty
+            if (input.Role == "STAFF" && duty?.Role != "STAFF")
             {
-                Id = Guid.NewGuid(),
-                Version = Guid.NewGuid(),
-                ActivityId = id,
-                UserId = input.UserId,
-                Role = input.Role!,
-                DisplayName = user!.DisplayName,
-                Responsibility = responsibility!,
-                AssignedBy = scope.Account.Id,
-                AssignedAtUtc = Now(http)
-            };
-            db.Add(duty);
+                if (duty is null) await RequireOtherHost(id, null, db, ct);
+                if (activity.CampusStaffCapacity is int capacity)
+                    Require(await duties.CountAsync(x => x.ActivityId == id && x.Role == "STAFF", ct) < capacity,
+                        409, "STAFF_CAPACITY_REACHED", "Increase the number of staff slots before adding another staff member.");
+            }
+            if (duty is null)
+            {
+                duty = new CampusActivityDuty { Id = Guid.NewGuid(), ActivityId = id };
+                duties.Add(duty);
+            }
+            duty.Version = Guid.NewGuid();
+            duty.UserId = input.UserId;
+            duty.Role = input.Role!;
+            duty.DisplayName = user!.DisplayName;
+            duty.Responsibility = responsibility!;
+            duty.AssignedBy = scope.Account.Id;
+            duty.AssignedAtUtc = Now(http);
             return Results.Ok(new { duty.Id, duty.Version });
+        }, ct);
+    }
+
+    private static async Task<CampusActivityDuty> EditableDuty(int id, Guid dutyId, Guid? version, ActivityDbContext db, CancellationToken ct)
+    {
+        var duty = await db.Set<CampusActivityDuty>().SingleOrDefaultAsync(x => x.ActivityId == id && x.Id == dutyId, ct);
+        Require(duty is not null, 404, "DUTY_NOT_FOUND", "Assignment not found.");
+        Require(duty!.Version == version && duty.ConfirmedAtUtc is null, 409, "DUTY_ALREADY_DECIDED", "Reload this assignment.");
+        return duty;
+    }
+
+    private static async Task RequireOtherHost(int id, Guid? dutyId, ActivityDbContext db, CancellationToken ct) =>
+        Require(await db.Set<CampusActivityDuty>().AnyAsync(x => x.ActivityId == id && x.Id != dutyId && x.Role == "HOST", ct),
+            409, "HOST_REQUIRED", "Keep at least one Host assigned to the activity.");
+
+    private static async Task<IResult> RemoveDuty(int id, Guid dutyId, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    {
+        var activity = await Find(id, db, ct);
+        var scope = await OrganizerScope(activity, db, http, ct);
+        Manager(scope);
+        var input = await Body<VersionInput>(http, ct);
+        return await ApiOperations.ExecuteAsync(http, db, input, async () =>
+        {
+            await db.Entry(activity).ReloadAsync(ct);
+            RequireEditableDuties(activity, scope, http);
+            var duty = await EditableDuty(id, dutyId, input.ExpectedVersion, db, ct);
+            if (duty.Role == "HOST") await RequireOtherHost(id, duty.Id, db, ct);
+            db.Remove(duty);
+            return Results.Ok(new { duty.Id });
+        }, ct);
+    }
+
+    private static async Task<IResult> SetStaffCapacity(int id, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    {
+        var activity = await Find(id, db, ct);
+        var scope = await OrganizerScope(activity, db, http, ct);
+        Manager(scope);
+        var input = await Body<StaffCapacityInput>(http, ct);
+        Require(input.StaffCapacity is null or >= 0, 400, "INVALID_STAFF_CAPACITY", "Use a non-negative number of staff slots.");
+        return await ApiOperations.ExecuteAsync(http, db, input, async () =>
+        {
+            await db.Entry(activity).ReloadAsync(ct);
+            RequireEditableDuties(activity, scope, http);
+            Require(activity.Version == input.ExpectedVersion, 409, "STALE_VERSION", "Reload the activity before changing staff slots.");
+            if (input.StaffCapacity is int capacity)
+                Require(await db.Set<CampusActivityDuty>().CountAsync(x => x.ActivityId == id && x.Role == "STAFF", ct) <= capacity,
+                    409, "STAFF_CAPACITY_BELOW_ASSIGNED", "Keep enough slots for staff already assigned.");
+            activity.CampusStaffCapacity = input.StaffCapacity;
+            activity.Version = Guid.NewGuid();
+            return Results.Ok(new { activity.Version, StaffCapacity = activity.CampusStaffCapacity });
         }, ct);
     }
 
@@ -711,5 +786,6 @@ internal static class CampusActivityEndpoints
         DateTimeOffset OpensAt, DateTimeOffset ClosesAt, string? Location, AttendancePolicyRequest? AttendancePolicy = null);
     private sealed record AttendanceInput(int UserId);
     private sealed record CampusXpInput(Guid ExpectedVersion, Guid PolicyVersion, string? Tier, IReadOnlyList<PillarWeight>? PillarWeights);
-    private sealed record DutyInput(int UserId, string? Role, string? Responsibility);
+    private sealed record DutyInput(int UserId, string? Role, string? Responsibility, Guid? ExpectedVersion = null);
+    private sealed record StaffCapacityInput(Guid ExpectedVersion, int? StaffCapacity);
 }
