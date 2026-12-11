@@ -5,6 +5,15 @@ namespace ClubReportHub.Shared.Rosters;
 
 public sealed class SemesterRosterClient(HttpClient client, IConfiguration configuration)
 {
+    public async Task<bool> CanStudentSignInAsync(StudentRosterAccessQuery query, CancellationToken ct)
+    {
+        using var request = Request(HttpMethod.Post, "api/internal/semester-roster/student-access");
+        request.Content = JsonContent.Create(query);
+        using var response = await client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<bool>(ct);
+    }
+
     public async Task<RolloverRosterPair> RolloverAsync(string previous, string current, string campus, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Get, "api/internal/semester-roster/rollover-source?" +

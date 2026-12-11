@@ -9,6 +9,7 @@ using AuthService.Extensions;
 using AuthService.Models;
 using AuthService.Services;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Rosters;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -280,10 +281,15 @@ public sealed partial class RefreshTokenSecurityTests
                 ["Jwt:Audience"] = "ClubReportHub.Client",
                 ["Jwt:SigningKey"] = SigningKey,
                 ["Jwt:ExpirationMinutes"] = "30",
-                ["Jwt:RefreshTokenExpirationDays"] = "7"
+                ["Jwt:RefreshTokenExpirationDays"] = "7",
+                ["GoogleAuthentication:ClientId"] = "test-client",
+                ["Security:InternalWorkflowToken"] = "test-internal-token"
             });
 
             builder.Services.AddAuthServices(builder.Configuration, builder.Environment);
+            builder.Services.AddSingleton<IGoogleIdTokenValidator, RefreshTestGoogleValidator>();
+            builder.Services.AddSingleton(new SemesterRosterClient(
+                new HttpClient(new RefreshTestRosterHandler()) { BaseAddress = new Uri("http://roster/") }, builder.Configuration));
             // Match production: ClubAccessClient configures the shared cache with SizeLimit.
             builder.Services.AddClubAccessClient(builder.Configuration);
             var descriptor = builder.Services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<AuthDbContext>));
@@ -317,6 +323,7 @@ public sealed partial class RefreshTokenSecurityTests
                 Username = "refreshtest",
                 FullName = "Refresh Test User",
                 Email = "refresh@fpt.edu.vn",
+                GoogleSubject = "test-google-user",
                 IsActive = true,
                 IsLocked = false,
                 SecurityVersion = 1
@@ -340,5 +347,18 @@ public sealed partial class RefreshTokenSecurityTests
             await Db.DisposeAsync();
             await Connection.DisposeAsync();
         }
+    }
+
+    private sealed class RefreshTestGoogleValidator : IGoogleIdTokenValidator
+    {
+        public Task<GoogleIdentity?> ValidateAsync(string credential, CancellationToken cancellationToken = default) =>
+            Task.FromResult<GoogleIdentity?>(credential == "test-google-credential"
+                ? new("test-google-user", "refresh@fpt.edu.vn", true, "fpt.edu.vn") : null);
+    }
+
+    private sealed class RefreshTestRosterHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(true) });
     }
 }

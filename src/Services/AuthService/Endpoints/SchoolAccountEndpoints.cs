@@ -1,4 +1,5 @@
 using AuthService.Data;
+using AuthService.Models;
 using AuthService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
@@ -27,12 +28,55 @@ public static class SchoolAccountEndpoints
                 .Where(x => byEmail ? emails.Contains(x.Email.ToLower()) : ids.Contains(x.Id)).ToArrayAsync(ct);
             var userIds = users.Select(x => x.Id).ToArray();
             var profiles = await db.UserProfiles.AsNoTracking().Where(x => userIds.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId, ct);
-            var domains = (configuration["Roster:SchoolEmailDomains"] ?? "fpt.edu.vn").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             return Results.Ok(users.Select(x => new SchoolAccount(x.Id, x.Email.Trim().ToLowerInvariant(),
                 profiles.TryGetValue(x.Id, out var profile) && !string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.DisplayName : x.FullName,
-                x.CampusCode, x.IsActive, x.IsLocked, ActorAccountPolicy.HasValidActorConfiguration(x)
-                    && x.UserRoles.Any(r => r.Role.Name is AuthRoles.ClubMember or AuthRoles.ClubManager),
-                domains.Contains(x.Email.Split('@').Last(), StringComparer.OrdinalIgnoreCase))));
+                x.CampusCode, x.IsActive, x.IsLocked, IsRosterStudent(x),
+                SchoolRosterEmail.IsAllowed(x.Email.Trim(), configuration))));
         }).AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
+        app.MapPost("/api/internal/semester-roster/accounts/provision", Provision)
+            .AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
     }
+
+    private static async Task<IResult> Provision(HttpContext http, AuthDbContext db, IConfiguration configuration, CancellationToken ct)
+    {
+        if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+        var input = await BoundedJsonRequest.ReadAsync<SchoolAccountProvisionInput>(http, 256 * 1024, ct);
+        RosterErrors.Check(CampusCodes.FiveCampuses.Contains(input.CampusCode) && input.Emails is { Length: > 0 and <= 500 }
+            && input.Emails.All(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200 && SchoolRosterEmail.IsAllowed(x.Trim(), configuration)),
+            400, "INVALID_ACCOUNT_QUERY", "Use one to 500 school email addresses for a canonical campus.");
+
+        var emails = input.Emails.Select(x => x.Trim().ToLowerInvariant()).Distinct().ToArray();
+        var users = await db.Users.Include(x => x.UserRoles).ThenInclude(x => x.Role)
+            .Where(x => emails.Contains(x.Email.ToLower())).ToArrayAsync(ct);
+        RosterErrors.Check(users.All(user => user.CampusCode == input.CampusCode && IsRosterStudent(user)),
+            409, "ACCOUNT_SCOPE_CHANGED", "An existing account no longer matches the student campus or role.");
+        var existingEmails = users.Select(user => user.Email.ToLowerInvariant()).ToHashSet();
+        var missing = emails.Where(email => !existingEmails.Contains(email)).ToArray();
+        if (missing.Length == 0) return Results.Ok(users.Select(Account));
+
+        var role = await db.Roles.SingleOrDefaultAsync(x => x.Name == AuthRoles.ClubMember, ct)
+            ?? throw new RosterException(503, "ACCOUNT_ROLE_UNAVAILABLE", "The student role is unavailable.");
+        var created = missing.Select(email => new User
+        {
+            Email = email,
+            Username = "roster-" + Guid.NewGuid().ToString("N"),
+            FullName = email[..email.LastIndexOf('@')],
+            CampusCode = input.CampusCode,
+            UserRoles = [new UserRole { Role = role }]
+        }).ToArray();
+        db.Users.AddRange(created);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
+        {
+            throw new RosterException(409, "ACCOUNT_SCOPE_CHANGED", "Accounts changed during import. Try the roster import again.");
+        }
+
+        return Results.Ok(users.Concat(created).Select(Account));
+    }
+
+    private static bool IsRosterStudent(User user) =>
+        ActorAccountPolicy.HasValidActorConfiguration(user) && ActorAccountPolicy.IsStudent(user);
+
+    private static SchoolAccount Account(User user) =>
+        new(user.Id, user.Email.ToLowerInvariant(), user.FullName, user.CampusCode, user.IsActive, user.IsLocked, true, true);
 }

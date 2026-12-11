@@ -48,6 +48,8 @@ public static class EmailLoginEndpoints
         catch (FormatException) { return Rejected(); }
         if (user is null || string.IsNullOrEmpty(user.PasswordHash) || verified == PasswordVerificationResult.Failed
             || !user.IsActive || user.IsLocked || !ActorAccountPolicy.HasValidActorConfiguration(user)) return Rejected();
+        if (ActorAccountPolicy.IsStudent(user))
+            return Results.Json(new { code = "STUDENT_GOOGLE_SIGN_IN_REQUIRED", message = "Sinh viên đăng nhập bằng Google với email do trường cấp." }, statusCode: 403);
         if (verified == PasswordVerificationResult.SuccessRehashNeeded)
         {
             user.PasswordHash = Hasher.HashPassword(user, input.Password);

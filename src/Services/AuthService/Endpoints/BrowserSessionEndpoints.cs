@@ -134,7 +134,7 @@ public static class BrowserSessionEndpoints
     private static UserSummary Summary(User user) => new(user.Id, user.Username, user.FullName, user.Email,
         user.UserRoles.Select(x => x.Role.Name).OrderBy(x => x).ToArray(), user.IsActive, user.IsLocked, user.CampusCode);
 
-    private static async Task<IResult> Check(HttpContext context, AuthDbContext db, CancellationToken ct)
+    private static async Task<IResult> Check(HttpContext context, AuthDbContext db, StudentRosterAccess roster, CancellationToken ct)
     {
         if (!Guard(context)) return Results.StatusCode(StatusCodes.Status403Forbidden);
         var identity = Read(context);
@@ -143,10 +143,13 @@ public static class BrowserSessionEndpoints
         var expiries = await db.RefreshTokens.AsNoTracking().Where(x => x.UserId == identity.UserId
             && x.FamilyId == identity.FamilyId && x.RevokedAtUtc == null).Select(x => x.ExpiresAtUtc).ToListAsync(ct);
         if (user is null || !expiries.Any(expiry => expiry > DateTimeOffset.UtcNow)) return Results.NoContent();
+        var access = await roster.CheckSessionAsync(user, ct);
+        if (access == StudentRosterAccessStatus.Unavailable) return Results.StatusCode(503);
+        if (access == StudentRosterAccessStatus.Denied) return Results.NoContent();
         return Results.Ok(new { user = Summary(user), browserSessionId = identity.SessionId });
     }
 
-    private static async Task<IResult> Restore(HttpContext context, AuthDbContext db, RefreshTokenService refresh, CancellationToken ct)
+    private static async Task<IResult> Restore(HttpContext context, AuthDbContext db, RefreshTokenService refresh, StudentRosterAccess roster, CancellationToken ct)
     {
         if (!Guard(context)) return Results.StatusCode(StatusCodes.Status403Forbidden);
         var identity = Read(context);
@@ -157,6 +160,9 @@ public static class BrowserSessionEndpoints
             .Where(x => x.UserId == identity.UserId && x.RevokedAtUtc == null).Select(x => x.ExpiresAtUtc).ToListAsync(ct);
         var user = await ValidUser(db, identity, ct);
         if (user is null || identity.Expires <= DateTime.UtcNow || !expiries.Any(expiry => expiry > DateTimeOffset.UtcNow)) return Results.NoContent();
+        var access = await roster.CheckSessionAsync(user, ct);
+        if (access == StudentRosterAccessStatus.Unavailable) return Results.StatusCode(503);
+        if (access == StudentRosterAccessStatus.Denied) return Results.NoContent();
         var raw = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
         var branch = new RefreshToken
         {

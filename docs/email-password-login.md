@@ -2,7 +2,7 @@
 
 `POST /api/auth/email-login` accepts `{ "email": "…", "password": "…" }`.
 Emails are trimmed and matched without case sensitivity; passwords are never trimmed.
-Only an existing active, unlocked account with a valid actor role and password hash can log in.
+Active, unlocked Admin and CTSV accounts with a password hash can use this endpoint.
 The API uses ASP.NET Identity password hashing, a generic credentials error, and an email-login rate limit.
 It never creates an account or changes roles during login.
 
@@ -13,7 +13,20 @@ proxy secret, email allow-list or `LOCAL_DEV_LOGIN_*` configuration.
 
 The old `/api/auth/dev-login` and `/api/auth/test-login` routes are removed in all environments.
 The existing `/api/auth/internal/login` route remains a compatibility alias for the same
-password verification and session creation. Google login remains available.
+password verification and session creation. Admin and CTSV can also use Google login.
+
+## Student sign-in and semester roster
+
+CTSV previews and confirms the CSV for its campus. Confirmation reuses existing
+student accounts and creates missing school accounts without a password. Students
+use their verified school Google identity. Sign-in, token refresh and browser
+session restoration require an ACTIVE row in the current semester roster.
+An access token already issued can remain valid until it expires.
+
+Release AuthService and AdminService together. They use the shared internal
+workflow token. ClubHub and AuthService need matching Google client IDs.
+Both backend services need the same `Roster:SchoolEmailDomains` setting
+when overriding the default `fpt.edu.vn`.
 
 ## Existing accounts and initial passwords
 

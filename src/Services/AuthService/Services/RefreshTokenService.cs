@@ -18,7 +18,8 @@ public enum RefreshTokenStatus
     Expired,
     RevokedWithinGracePeriod,
     CompromisedFamilyRevoked,
-    AccountNotAllowed
+    AccountNotAllowed,
+    RosterUnavailable
 }
 
 public sealed record RotateRefreshTokenResult(
@@ -33,6 +34,7 @@ public sealed class RefreshTokenService
     private readonly JwtTokenFactory _tokenFactory;
     private readonly JwtOptions _jwtOptions;
     private readonly IMemoryCache _cache;
+    private readonly StudentRosterAccess _studentRoster;
 
     public const int RotationGracePeriodSeconds = 30;
 
@@ -40,12 +42,14 @@ public sealed class RefreshTokenService
         AuthDbContext db,
         JwtTokenFactory tokenFactory,
         IOptions<JwtOptions> jwtOptions,
-        IMemoryCache cache)
+        IMemoryCache cache,
+        StudentRosterAccess studentRoster)
     {
         _db = db;
         _tokenFactory = tokenFactory;
         _jwtOptions = jwtOptions.Value;
         _cache = cache;
+        _studentRoster = studentRoster;
     }
 
     public static string HashToken(string token)
@@ -100,7 +104,8 @@ public sealed class RefreshTokenService
 
     public async Task<RotateRefreshTokenResult> RotateRefreshTokenAsync(
         string rawRefreshToken,
-        string? clientIp)
+        string? clientIp,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rawRefreshToken))
         {
@@ -126,6 +131,12 @@ public sealed class RefreshTokenService
         {
             return new RotateRefreshTokenResult(RefreshTokenStatus.Expired, User: oldToken.User);
         }
+
+        var access = await _studentRoster.CheckSessionAsync(oldToken.User, ct);
+        if (access == StudentRosterAccessStatus.Unavailable)
+            return new(RefreshTokenStatus.RosterUnavailable, User: oldToken.User);
+        if (access == StudentRosterAccessStatus.Denied)
+            return new(RefreshTokenStatus.AccountNotAllowed, User: oldToken.User);
 
         if (oldToken.IsRevoked)
         {

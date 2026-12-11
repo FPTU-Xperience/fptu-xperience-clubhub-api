@@ -79,6 +79,12 @@ public static class AuthEndpoints
             GoogleSignInStatus.NotConfigured => Results.Problem(
                 title: "Google sign-in is not configured.",
                 statusCode: StatusCodes.Status503ServiceUnavailable),
+            GoogleSignInStatus.StudentNotOnRoster => Results.Json(
+                new { code = "STUDENT_NOT_ON_ROSTER", message = "Bạn chưa có trạng thái đang học trong danh sách sinh viên của học kỳ hiện hành. Vui lòng liên hệ CTSV." },
+                statusCode: StatusCodes.Status403Forbidden),
+            GoogleSignInStatus.RosterUnavailable => Results.Json(
+                new { code = "ROSTER_UNAVAILABLE", message = "Chưa thể kiểm tra danh sách sinh viên. Vui lòng thử lại sau." },
+                statusCode: StatusCodes.Status503ServiceUnavailable),
             _ => Results.Json(
                 new { message = "Bạn không có quyền truy cập." },
                 statusCode: StatusCodes.Status403Forbidden)
@@ -89,7 +95,8 @@ public static class AuthEndpoints
         RefreshTokenRequest request,
         RefreshTokenService refreshTokenService,
         HttpContext httpContext,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
     {
         var logger = loggerFactory.CreateLogger("AuthService.TokenRefresh");
         var correlationId = httpContext.GetCorrelationId();
@@ -102,7 +109,7 @@ public static class AuthEndpoints
             return Results.Unauthorized();
         }
 
-        var result = await refreshTokenService.RotateRefreshTokenAsync(request.RefreshToken, clientIp);
+        var result = await refreshTokenService.RotateRefreshTokenAsync(request.RefreshToken, clientIp, cancellationToken);
 
         if (result.Status == RefreshTokenStatus.Success)
         {
@@ -122,6 +129,9 @@ public static class AuthEndpoints
 
         return result.Status switch
         {
+            RefreshTokenStatus.RosterUnavailable => Results.Json(
+                new { code = "ROSTER_UNAVAILABLE", message = "Chưa thể kiểm tra danh sách sinh viên. Vui lòng thử lại sau." },
+                statusCode: StatusCodes.Status503ServiceUnavailable),
             RefreshTokenStatus.AccountNotAllowed =>
                 Results.Json(
                     new { message = "Bạn không có quyền truy cập." },

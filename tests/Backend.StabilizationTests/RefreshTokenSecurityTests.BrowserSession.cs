@@ -13,7 +13,7 @@ public sealed partial class RefreshTokenSecurityTests
     {
         using var client = fixture.CreateClient();
         client.DefaultRequestHeaders.Add("Origin", ClubOrigin);
-        var response = await client.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        var response = await client.PostAsJsonAsync("/api/auth/google", new { credential = "test-google-credential" });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
         Assert.Contains("httponly", setCookie, StringComparison.OrdinalIgnoreCase);
@@ -37,7 +37,7 @@ public sealed partial class RefreshTokenSecurityTests
         fixture.App.Configuration["Sso:ClubHubOrigin"] = ClubOrigin;
         using var client = fixture.CreateClient();
         client.DefaultRequestHeaders.Add("Origin", ClubOrigin);
-        var login = await client.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        var login = await client.PostAsJsonAsync("/api/auth/google", new { credential = "test-google-credential" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var cookie = Assert.Single(login.Headers.GetValues("Set-Cookie"));
         Assert.StartsWith("__Host-fptux-session=", cookie);
@@ -79,7 +79,7 @@ public sealed partial class RefreshTokenSecurityTests
         fixture.App.Configuration["Sso:AllowLocalOrigins"] = "true";
         using var loginClient = fixture.CreateClient();
         loginClient.DefaultRequestHeaders.Add("Origin", origin);
-        var login = await loginClient.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        var login = await loginClient.PostAsJsonAsync("/api/auth/google", new { credential = "test-google-credential" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var setCookie = Assert.Single(login.Headers.GetValues("Set-Cookie"));
         Assert.StartsWith("__Host-fptux-session=", setCookie);

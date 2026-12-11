@@ -85,7 +85,16 @@ internal static class SemesterRosterWorkflow
             { Error("row", "INVALID_ROW", "Use a school email, bounded student code, canonical campus and ACTIVE/INACTIVE."); continue; }
             var email = row.Email.Trim().ToLowerInvariant(); var studentCode = row.StudentCode.Trim().ToUpperInvariant();
             if (!seenEmails.Add(email) || !seenCodes.Add(studentCode)) { Error("email", "DUPLICATE_IDENTITY", "Email and student code must be unique in one campus roster."); continue; }
-            if (!profiles.TryGetValue(email, out var account)) { Error("email", "IDENTITY_UNMATCHED", "No existing canonical account matches this email; accounts are never created by import."); continue; }
+            if (!accounts.IsSchoolEmail(email))
+            { Error("email", "SCHOOL_EMAIL_REQUIRED", "Use a valid email address on an approved school domain."); continue; }
+            if (!profiles.TryGetValue(email, out var account))
+            {
+                if (row.UserId.HasValue)
+                    Error("userId", "IDENTITY_MISMATCH", "The supplied user ID does not match an existing account.");
+                else
+                    result.Add(new(0, email, studentCode, campus, row.Status == "ACTIVE"));
+                continue;
+            }
             if (!seenUsers.Add(account.UserId) || row.UserId.HasValue && row.UserId != account.UserId || account.CampusCode != campus)
             { Error("userId", "IDENTITY_MISMATCH", "User/campus does not match the canonical account."); continue; }
             if (!account.IsStudent || !account.IsSchoolEmail || row.Status == "ACTIVE" && (!account.IsActive || account.IsLocked))
@@ -96,11 +105,34 @@ internal static class SemesterRosterWorkflow
     }
     internal static async Task Revalidate(IReadOnlyList<RosterCandidate> rows, string campus, SchoolAccountClient accounts, CancellationToken ct)
     {
-        var users = (await accounts.UsersAsync(rows.Select(x => x.UserId), ct)).ToDictionary(x => x.UserId);
-        foreach (var row in rows)
+        var existing = rows.Where(x => x.UserId > 0).ToArray();
+        var users = (await accounts.UsersAsync(existing.Select(x => x.UserId), ct)).ToDictionary(x => x.UserId);
+        foreach (var row in existing)
             RosterErrors.Check(users.TryGetValue(row.UserId, out var account) && account.IsStudent && account.IsSchoolEmail
                 && account.Email.Equals(row.Email, StringComparison.OrdinalIgnoreCase) && account.CampusCode == campus
                 && (!row.Active || account.IsActive && !account.IsLocked), 409, "ROSTER_CHANGED", "Account identity/eligibility changed after preview. Create a new preview.");
+    }
+
+    internal static async Task<RosterCandidate[]> ProvisionMissing(
+        RosterCandidate[] rows, string campus, SchoolAccountClient accounts, CancellationToken ct)
+    {
+        var newRows = rows.Where(row => row.UserId == 0).ToArray();
+        if (newRows.Length == 0) return rows;
+
+        var provisioned = (await accounts.ProvisionAsync(newRows.Select(row => row.Email), campus, ct))
+            .ToDictionary(account => account.Email, StringComparer.OrdinalIgnoreCase);
+        var resolved = rows.Select(row =>
+        {
+            if (row.UserId > 0) return row;
+            RosterErrors.Check(provisioned.TryGetValue(row.Email, out var account)
+                && account.UserId > 0 && account.IsStudent && account.IsSchoolEmail && account.CampusCode == campus
+                && (!row.Active || account.IsActive && !account.IsLocked), 409, "ROSTER_CHANGED",
+                "A new account no longer matches the roster. Create a new preview.");
+            return row with { UserId = account!.UserId };
+        }).ToArray();
+        RosterErrors.Check(resolved.Select(row => row.UserId).Distinct().Count() == resolved.Length,
+            409, "ROSTER_CHANGED", "Accounts changed after preview. Create a new preview.");
+        return resolved;
     }
     internal static IReadOnlyList<RosterRowInput> Csv(string value)
     {
