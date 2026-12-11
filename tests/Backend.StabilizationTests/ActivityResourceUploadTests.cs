@@ -89,8 +89,10 @@ public sealed partial class ActivityResourceContractTests
         Assert.Empty(storage.Objects);
     }
 
-    [Fact]
-    public async Task EditorialSaveAttachesOnlyVerifiedPublicUrlAndKeepsInternalFilesProtected()
+    [Theory]
+    [InlineData("handout.pdf", "handout.pdf", "application/pdf")]
+    [InlineData("archive.zip", "verified.bin", "application/octet-stream")]
+    public async Task EditorialSaveAttachesOnlyVerifiedPublicUrlAndKeepsInternalFilesProtected(string name, string verifiedFile, string mime)
     {
         await using var f = await Fixture.Create();
         using var manager = f.Client(200);
@@ -105,14 +107,14 @@ public sealed partial class ActivityResourceContractTests
             form.Add(new StringContent("Mixed attachments"), "body");
             form.Add(new StringContent(""), "version");
             form.Add(new StringContent("[]"), "retain");
-            form.Add(new StringContent(JsonSerializer.Serialize(new[] { new { id = publicId, name = "handout.pdf", url } })), "publicFiles");
-            var file = new ByteArrayContent("%PDF-1.4"u8.ToArray());
-            file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-            form.Add(file, internalId.ToString("D"), "internal.pdf");
+            form.Add(new StringContent(JsonSerializer.Serialize(new[] { new { id = publicId, name, url } })), "publicFiles");
+            var file = new ByteArrayContent("internal text"u8.ToArray());
+            file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            form.Add(file, internalId.ToString("D"), "internal.txt");
             return await actor.PutAsync(path, form);
         }
 
-        const string staging = "https://media.example.test/staging/handout.pdf";
+        var staging = $"https://media.example.test/staging/{name}";
         Assert.Equal(HttpStatusCode.Forbidden, (await Save(member, staging)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Save(manager, "https://example.test/unverified.pdf")).StatusCode);
         var result = await Save(manager, staging);
@@ -120,7 +122,9 @@ public sealed partial class ActivityResourceContractTests
         var rows = (await Json(result)).GetProperty("files").EnumerateArray().ToArray();
         var external = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == publicId);
         var internalFile = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == internalId);
-        Assert.Equal("https://media.example.test/activities/1/documents/handout.pdf", external.GetProperty("publicUrl").GetString());
+        Assert.Equal($"https://media.example.test/activities/1/documents/{verifiedFile}", external.GetProperty("publicUrl").GetString());
+        Assert.Equal(name, external.GetProperty("name").GetString());
+        Assert.Equal(mime, external.GetProperty("mimeType").GetString());
         Assert.Equal(JsonValueKind.Null, internalFile.GetProperty("publicUrl").ValueKind);
         var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
         Assert.StartsWith("activities/1/documents/", Assert.Single(storage.Objects.Keys));

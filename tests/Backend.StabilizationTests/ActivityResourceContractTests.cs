@@ -264,12 +264,19 @@ public sealed partial class ActivityResourceContractTests
                 {
                     var input = await request.Content!.ReadFromJsonAsync<JsonElement>();
                     var requestUrl = input.GetProperty("publicUrl").GetString();
+                    var name = input.GetProperty("fileName").GetString();
                     if (actor != 200 || input.GetProperty("kind").GetString() != "editorial-public-activity"
-                        || input.GetProperty("ownerId").GetInt32() != 1
-                        || requestUrl != "https://media.example.test/staging/handout.pdf"
+                        || input.GetProperty("ownerId").GetInt32() != 1 || name is not ("handout.pdf" or "archive.zip")
+                        || requestUrl != $"https://media.example.test/staging/{name}"
                         || !request.Headers.TryGetValues("X-Internal-Workflow-Token", out var tokens) || tokens.Single() != "test-workflow")
                         return new(HttpStatusCode.Conflict);
-                    result = new { publicUrl = "https://media.example.test/activities/1/documents/handout.pdf", contentType = "application/pdf", sizeBytes = 15 };
+                    var generic = name == "archive.zip";
+                    result = new
+                    {
+                        publicUrl = $"https://media.example.test/activities/1/documents/{(generic ? "verified.bin" : name)}",
+                        contentType = generic ? "application/octet-stream" : "application/pdf",
+                        sizeBytes = 15
+                    };
                 }
                 else if (path == "/api/clubs/me/access") result = actor == 200 && f.ManagerEnabled ? new[] { new ClubAccessSnapshot(1, "Club One", true, false, true, [200]) }
                     : actor == 100 ? new[] { new ClubAccessSnapshot(1, "Club One", false, false, true, [200]) } : Array.Empty<ClubAccessSnapshot>();

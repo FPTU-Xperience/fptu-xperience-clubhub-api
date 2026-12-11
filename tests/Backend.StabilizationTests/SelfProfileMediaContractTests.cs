@@ -179,7 +179,7 @@ public sealed class SelfProfileMediaContractTests
         internal void Upload(JsonElement intent) => Staging[intent.GetProperty("key").GetString()!] = Png.ToArray();
         public string PublicUrl(string key) => "https://media.example.test/" + key;
         public Task<string> SignAsync(PublicMediaIntent intent, CancellationToken ct) => Task.FromResult("https://test.r2.cloudflarestorage.com/bucket/" + intent.Key + "?signature=test");
-        public Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct)
+        public Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct, string? downloadName = null)
         {
             if (Unavailable) throw new HttpRequestException("Test storage unavailable.");
             if (Timeout) throw new TaskCanceledException("Test storage timeout.");

@@ -15,7 +15,7 @@ namespace AuthService.Endpoints;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PublicMediaIntentRequest(string Kind, string OwnerId, string ContentType, long SizeBytes);
-public sealed record VerifyMediaRequest(string Kind, int OwnerId, string PublicUrl);
+public sealed record VerifyMediaRequest(string Kind, int OwnerId, string PublicUrl, string? FileName = null);
 
 public static class PublicMediaEndpoints
 {
@@ -100,7 +100,11 @@ public static class PublicMediaEndpoints
             if (row is null) return ApiOperations.Error(409, "MEDIA_OWNER_MISMATCH", "The URL was not issued for this actor, kind and owner.");
             if (row.VerifiedUrl is not null) return Verified(row);
             if (row.ExpiresAt <= DateTimeOffset.UtcNow) return ApiOperations.Error(409, "MEDIA_INTENT_EXPIRED", "Upload a new image.");
-            try { row.VerifiedUrl = await storage.VerifyAsync(row, ct); }
+            var name = EditorialPublicMedia.Scope(row.Kind) is not null && input.FileName is { Length: > 0 and <= 200 }
+                ? Path.GetFileName(input.FileName.Replace('\\', '/')) : null;
+            if (name is not null && (name.Length == 0 || name.Any(char.IsControl)))
+                return ApiOperations.Error(400, "INVALID_MEDIA_NAME", "Provide a valid file name.");
+            try { row.VerifiedUrl = await storage.VerifyAsync(row, ct, name); }
             catch (InvalidDataException) { return ApiOperations.Error(400, "INVALID_IMAGE", "Image size, decoded content or dimensions are invalid."); }
             catch (Exception exception) when (exception is AmazonS3Exception or HttpRequestException) { return ApiOperations.Error(503, "MEDIA_STORAGE_UNAVAILABLE", "Storage verification is unavailable."); }
             row.Version = Guid.NewGuid();

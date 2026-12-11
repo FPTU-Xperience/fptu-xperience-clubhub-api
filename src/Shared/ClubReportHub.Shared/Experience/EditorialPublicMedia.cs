@@ -5,6 +5,8 @@ namespace ClubReportHub.Shared.Experience;
 
 public static class EditorialPublicMedia
 {
+    public const string BinaryContentType = "application/octet-stream";
+
     public static string Kind(string scope) => $"editorial-public-{scope}";
 
     public static string? Scope(string kind) => kind switch
@@ -28,6 +30,9 @@ public static class EditorialPublicMedia
         "image/jpeg" => "jpg",
         "image/png" => "png",
         "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        BinaryContentType => "bin",
         "application/pdf" => "pdf",
         "application/msword" => "doc",
         "application/vnd.ms-excel" => "xls",
@@ -36,13 +41,20 @@ public static class EditorialPublicMedia
         _ => ""
     };
 
-    public static bool IsDocument(string contentType) => Extension(contentType) is "pdf" or "doc" or "xls" or "docx" or "xlsx";
+    public static bool IsDocument(string contentType) => Extension(contentType) is "bin" or "pdf" or "doc" or "xls" or "docx" or "xlsx";
 
-    public static long MaximumBytes(string contentType) =>
-        Extension(contentType).Length == 0 ? 0 : (IsDocument(contentType) ? 20L : 5L) * 1024 * 1024;
+    public static long MaximumBytes(string contentType) => contentType switch
+    {
+        "video/mp4" or "video/webm" => 25L * 1024 * 1024,
+        _ when IsDocument(contentType) => 20L * 1024 * 1024,
+        _ when Extension(contentType).Length > 0 => 5L * 1024 * 1024,
+        _ => 0
+    };
 
     public static void ValidateDocument(byte[] bytes, string contentType)
     {
+        if (contentType == BinaryContentType) return;
+
         var extension = Extension(contentType);
         var data = bytes.AsSpan();
         var signature = extension switch

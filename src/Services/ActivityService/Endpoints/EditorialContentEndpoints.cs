@@ -16,6 +16,8 @@ internal static class EditorialContentEndpoints
     private const long ContentQuota = 50 * 1024 * 1024;
     private static readonly HashSet<string> Documents = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".doc", ".docx", ".xls", ".xlsx" };
+    private static readonly HashSet<string> PreviewMedia = new(StringComparer.OrdinalIgnoreCase)
+        { ".jpg", ".jpeg", ".png", ".webp", ".mp4", ".webm" };
 
     internal static void MapEditorialContentEndpoints(this IEndpointRouteBuilder app)
     {
@@ -135,13 +137,12 @@ internal static class EditorialContentEndpoints
         {
             Require(Guid.TryParseExact(file.Name, "D", out var fileId) && ids.Add(fileId), 400, "INVALID_CONTENT_FILE", "Provide a unique file identifier.");
             var name = ValidateName(file.FileName);
-            var kind = Documents.Contains(Path.GetExtension(name)) ? "DOCUMENT" : "MEDIA";
-            var mime = ActivityResourceEndpoints.FileType(name, kind, file.Length);
+            var (kind, mime) = FileType(name, file.Length);
             Require(file.ContentType is "" or "application/octet-stream" || file.ContentType == mime, 400, "FILE_TYPE_MISMATCH", "File type and extension must agree.");
             using var buffer = new MemoryStream();
             await file.CopyToAsync(buffer, ct);
             var bytes = buffer.ToArray();
-            ActivityResourceEndpoints.ValidateFile(bytes, mime);
+            if (mime != EditorialPublicMedia.BinaryContentType) ActivityResourceEndpoints.ValidateFile(bytes, mime);
             var entityFolder = scope switch
             {
                 "club" => "clubs",
@@ -149,7 +150,8 @@ internal static class EditorialContentEndpoints
                 _ => "activities"
             };
             var typeFolder = kind == "DOCUMENT" ? "documents" : "media";
-            var objectKey = $"{entityFolder}/{ownerId}/{typeFolder}/{Guid.NewGuid():N}{Path.GetExtension(name).ToLowerInvariant()}";
+            var extension = mime == EditorialPublicMedia.BinaryContentType ? ".bin" : Path.GetExtension(name).ToLowerInvariant();
+            var objectKey = $"{entityFolder}/{ownerId}/{typeFolder}/{Guid.NewGuid():N}{extension}";
             uploads.Add((new EditorialFile { Id = fileId, ContentId = key, Name = name, MimeType = mime, Kind = kind,
                 StorageKey = objectKey, SizeBytes = bytes.LongLength }, bytes));
         }
@@ -164,15 +166,15 @@ internal static class EditorialContentEndpoints
                     400, "INVALID_CONTENT_FILE", "Provide a unique file identifier.");
                 var name = ValidateName(file!.Name);
                 Require(!string.IsNullOrWhiteSpace(file.Url), 400, "INVALID_PUBLIC_FILE", "Provide a public upload intent URL.");
-                var verified = await media.VerifyAsync(file.Url, null, EditorialPublicMedia.Kind(scope), ownerId, http, ct);
+                var verified = await media.VerifyAsync(file.Url, null, EditorialPublicMedia.Kind(scope), ownerId, http, ct, name);
                 Require(verified.StatusCode == 200, verified.StatusCode, verified.Code ?? "INVALID_PUBLIC_FILE", "Could not verify this public attachment.");
                 var publicUrl = verified.PublicUrl;
                 var mime = verified.ContentType;
                 var size = verified.SizeBytes ?? 0;
                 Require(publicUrl is { Length: <= 260 } && mime is not null && size > 0 && size <= EditorialPublicMedia.MaximumBytes(mime),
                     400, "INVALID_PUBLIC_FILE", "Invalid public attachment metadata.");
-                var kind = EditorialPublicMedia.IsDocument(mime!) ? "DOCUMENT" : "MEDIA";
-                Require(ActivityResourceEndpoints.FileType(name, kind, size) == mime,
+                var (kind, expectedMime) = FileType(name, size);
+                Require(expectedMime == mime,
                     400, "FILE_TYPE_MISMATCH", "File type and extension must agree.");
                 verifiedFiles.Add(new EditorialFile { Id = file.Id, ContentId = key, Name = name, MimeType = mime!,
                     Kind = kind, StorageKey = publicUrl!, SizeBytes = size });
@@ -231,6 +233,18 @@ internal static class EditorialContentEndpoints
         }
         await Cleanup(storage, removedKeys, http);
         return Results.Ok(new { body = row.Body, version = row.Version, canEdit = true, files = await Files(db, key).ToListAsync(ct) });
+    }
+
+    private static (string Kind, string Mime) FileType(string name, long size)
+    {
+        var extension = Path.GetExtension(name);
+        var kind = PreviewMedia.Contains(extension) ? "MEDIA" : "DOCUMENT";
+        if (kind == "MEDIA" || Documents.Contains(extension))
+            return (kind, ActivityResourceEndpoints.FileType(name, kind, size));
+
+        Require(size > 0 && size <= EditorialPublicMedia.MaximumBytes(EditorialPublicMedia.BinaryContentType),
+            413, "FILE_TOO_LARGE", "Attachments support up to 20 MB.");
+        return (kind, EditorialPublicMedia.BinaryContentType);
     }
 
     private static string ValidateName(string? value)

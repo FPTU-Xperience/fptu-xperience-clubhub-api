@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
@@ -11,7 +12,7 @@ public interface IPublicMediaStorage
 {
     string PublicUrl(string key);
     Task<string> SignAsync(PublicMediaIntent intent, CancellationToken ct);
-    Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct);
+    Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct, string? downloadName = null);
 }
 
 public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMediaStorage
@@ -45,7 +46,7 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
             Expires = intent.ExpiresAt.UtcDateTime
         });
     }
-    public async Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct)
+    public async Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct, string? downloadName = null)
     {
         using var client = Client();
         using var obj = await client.GetObjectAsync(new GetObjectRequest { BucketName = configuration["Media:R2:Bucket"], Key = intent.Key }, ct);
@@ -62,6 +63,8 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
         var bytes = memory.ToArray();
         var isDocument = editorialScope is not null && EditorialPublicMedia.IsDocument(intent.ContentType);
         if (isDocument) EditorialPublicMedia.ValidateDocument(bytes, intent.ContentType);
+        else if (editorialScope is not null && intent.ContentType is "video/mp4" or "video/webm")
+            ValidateVideo(bytes, intent.ContentType);
         else Validate(bytes, intent.ContentType);
         // The final key is never granted to a browser PUT. Replacing a staging
         // object after validation cannot alter an attached public image.
@@ -89,10 +92,20 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
             DisablePayloadSigning = true,
             DisableDefaultChecksumValidation = true
         };
-        if (isDocument) finalObject.Headers.ContentDisposition = "attachment";
+        if (isDocument)
+            finalObject.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileNameStar = downloadName }.ToString();
         await client.PutObjectAsync(finalObject, ct);
         return PublicUrl(finalKey);
     }
+    private static void ValidateVideo(byte[] bytes, string contentType)
+    {
+        var data = bytes.AsSpan();
+        var valid = contentType == "video/mp4"
+            ? data.Length >= 12 && data.Slice(4, 4).SequenceEqual("ftyp"u8)
+            : data.StartsWith(new byte[] { 26, 69, 223, 163 });
+        if (!valid) throw new InvalidDataException("Video contents do not match the declared type.");
+    }
+
     private static string StagingContentType(PublicMediaIntent intent) =>
         EditorialPublicMedia.Scope(intent.Kind) is not null && EditorialPublicMedia.IsDocument(intent.ContentType)
             ? "application/octet-stream"
