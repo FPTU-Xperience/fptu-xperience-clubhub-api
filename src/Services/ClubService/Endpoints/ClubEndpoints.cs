@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
@@ -72,11 +73,11 @@ public static class ClubEndpoints
             .WithDescription("Create a new club (Admin only)")
             .RequireAuthorization(AuthPolicies.StudentAffairsAdministration);
 
-        // PUT /api/clubs/{id} - Update club (Admin only)
+        // Administrators edit the profile; the current owner may only toggle recruitment.
         clubs.MapPut("/{id:int}", UpdateClub)
             .WithName("UpdateClub")
-            .WithDescription("Update club details (Admin only)")
-            .RequireAuthorization(AuthPolicies.StudentAffairsAdministration);
+            .Accepts<UpdateClubRequest>("application/json")
+            .WithDescription("Update club details as administrator, or only isRecruiting as the club owner");
 
         // DELETE /api/clubs/{id} - Soft delete club (Admin only)
         clubs.MapDelete("/{id:int}", DeleteClub)
@@ -412,10 +413,35 @@ public static class ClubEndpoints
 
     private static async Task<IResult> UpdateClub(
         int id,
-        UpdateClubRequest request,
+        JsonElement body,
+        ClaimsPrincipal user,
         ClubDbContext db,
         CancellationToken cancellationToken)
     {
+        if (!user.IsStudentAffairsAdministrator())
+        {
+            if (!await db.UserOwnsClubAsync(id, user.GetUserId(), cancellationToken)) return Results.Forbid();
+            if (body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Count() != 1 ||
+                !body.TryGetProperty("isRecruiting", out var recruiting) ||
+                recruiting.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return ApiOperations.Error(400, "INVALID_RECRUITMENT_UPDATE", "Provide only the boolean isRecruiting field.");
+
+            var ownedClub = await db.Clubs.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+            if (ownedClub is null) return Results.NotFound();
+            if (!ownedClub.IsActive || ownedClub.PausedAtUtc.HasValue || ownedClub.DeletedAtUtc.HasValue)
+                return ApiOperations.Error(409, "CLUB_INACTIVE", "An inactive club cannot change recruitment.");
+            ownedClub.IsRecruiting = recruiting.GetBoolean();
+            ownedClub.ConcurrencyToken = Guid.NewGuid();
+            try { await db.SaveChangesAsync(cancellationToken); }
+            catch (DbUpdateConcurrencyException)
+            { return ApiOperations.Error(409, "STALE_VERSION", "Reload the club before saving."); }
+            return Results.Ok(new { ownedClub.Id, ownedClub.IsRecruiting });
+        }
+
+        UpdateClubRequest? request;
+        try { request = body.Deserialize<UpdateClubRequest>(AdminUpdateJson); }
+        catch (JsonException) { return Results.BadRequest(); }
+        if (request is null) return Results.BadRequest();
         var club = await db.Clubs
             .Include(x => x.ManagerAssignments)
             .Include(x => x.Memberships)
@@ -502,6 +528,8 @@ public static class ClubEndpoints
         { return ApiOperations.Error(409, "STALE_VERSION", "Reload the club before saving."); }
         return Results.Ok(ClubMappers.ToResponse(club));
     }
+
+    private static readonly JsonSerializerOptions AdminUpdateJson = new(JsonSerializerDefaults.Web);
 
     private static async Task<IResult> DeleteClub(
         int id,
