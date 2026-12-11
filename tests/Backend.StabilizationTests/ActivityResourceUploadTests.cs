@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text;
 using ActivityService.Models;
 using ActivityService.Services;
@@ -86,6 +87,43 @@ public sealed partial class ActivityResourceContractTests
         });
         Assert.Equal(HttpStatusCode.OK, (await Save(manager, version, false)).StatusCode);
         Assert.Empty(storage.Objects);
+    }
+
+    [Fact]
+    public async Task EditorialSaveAttachesOnlyVerifiedPublicUrlAndKeepsInternalFilesProtected()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var member = f.Client(100);
+        var internalId = Guid.NewGuid();
+        var publicId = Guid.NewGuid();
+        const string path = "/api/activities/editorial/activity/1";
+
+        async Task<HttpResponseMessage> Save(HttpClient actor, string url)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent("Mixed attachments"), "body");
+            form.Add(new StringContent(""), "version");
+            form.Add(new StringContent("[]"), "retain");
+            form.Add(new StringContent(JsonSerializer.Serialize(new[] { new { id = publicId, name = "handout.pdf", url } })), "publicFiles");
+            var file = new ByteArrayContent("%PDF-1.4"u8.ToArray());
+            file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            form.Add(file, internalId.ToString("D"), "internal.pdf");
+            return await actor.PutAsync(path, form);
+        }
+
+        const string staging = "https://media.example.test/staging/handout.pdf";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Save(member, staging)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Save(manager, "https://example.test/unverified.pdf")).StatusCode);
+        var result = await Save(manager, staging);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        var rows = (await Json(result)).GetProperty("files").EnumerateArray().ToArray();
+        var external = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == publicId);
+        var internalFile = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == internalId);
+        Assert.Equal("https://media.example.test/activities/1/documents/handout.pdf", external.GetProperty("publicUrl").GetString());
+        Assert.Equal(JsonValueKind.Null, internalFile.GetProperty("publicUrl").ValueKind);
+        var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
+        Assert.StartsWith("activities/1/documents/", Assert.Single(storage.Objects.Keys));
     }
 
     [Fact]

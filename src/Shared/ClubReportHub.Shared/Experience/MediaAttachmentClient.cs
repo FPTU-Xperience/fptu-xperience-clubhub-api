@@ -5,7 +5,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace ClubReportHub.Shared.Experience;
 
-public sealed record MediaAttachmentResult(string? PublicUrl, int StatusCode, string? Code);
+public sealed record MediaAttachmentResult(string? PublicUrl, int StatusCode, string? Code, string? ContentType = null, long? SizeBytes = null);
 public sealed class MediaAttachmentClient(HttpClient client, IConfiguration configuration)
 {
     public async Task<MediaAttachmentResult> VerifyAsync(string? url, string? current, string kind, int owner,
@@ -28,11 +28,11 @@ public sealed class MediaAttachmentClient(HttpClient client, IConfiguration conf
             if (string.IsNullOrWhiteSpace(result?.PublicUrl) || !Uri.TryCreate(result.PublicUrl, UriKind.Absolute, out var verified)
                 || verified.Scheme != "https" || !string.IsNullOrEmpty(verified.UserInfo) || verified.AbsolutePath.StartsWith("/staging/", StringComparison.Ordinal))
                 return new(null, 503, "INVALID_MEDIA_VERIFICATION_RESPONSE");
-            return new(result.PublicUrl, 200, null);
+            return new(result.PublicUrl, 200, null, result.ContentType, result.SizeBytes);
         }
         catch (HttpRequestException) { return new(null, 503, "MEDIA_SERVICE_UNAVAILABLE"); }
         catch (System.Text.Json.JsonException) { return new(null, 503, "INVALID_MEDIA_VERIFICATION_RESPONSE"); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(null, 503, "MEDIA_SERVICE_UNAVAILABLE"); }
     }
-    private sealed record MediaUrl(string PublicUrl);
+    private sealed record MediaUrl(string PublicUrl, string? ContentType, long? SizeBytes);
 }
