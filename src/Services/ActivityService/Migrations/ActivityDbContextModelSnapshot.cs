@@ -1160,6 +1160,22 @@ namespace ActivityService.Migrations
                     b.ToTable("ActivityRecruitmentPosition");
                 });
 
+            modelBuilder.Entity("ActivityService.Models.ActivityReminderPreference", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("LeadMinutes")
+                        .HasColumnType("int");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("ActivityReminderPreferences", t =>
+                        {
+                            t.HasCheckConstraint("CK_ActivityReminderPreferences_LeadMinutes", "[LeadMinutes] IN (15, 30)");
+                        });
+                });
+
             modelBuilder.Entity("ActivityService.Models.ActivityRescheduleRequest", b =>
                 {
                     b.Property<Guid>("Id")

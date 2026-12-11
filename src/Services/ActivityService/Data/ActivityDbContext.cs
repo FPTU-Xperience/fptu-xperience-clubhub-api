@@ -8,6 +8,7 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
 {
     public DbSet<ClubActivity> Activities => Set<ClubActivity>();
     public DbSet<ActivityParticipant> ActivityParticipants => Set<ActivityParticipant>();
+    public DbSet<ActivityReminderPreference> ActivityReminderPreferences => Set<ActivityReminderPreference>();
     public DbSet<ActivityAttendance> ActivityAttendances => Set<ActivityAttendance>();
     public DbSet<AttendanceQrCode> AttendanceQrCodes => Set<AttendanceQrCode>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
@@ -46,6 +47,13 @@ public sealed class ActivityDbContext(DbContextOptions<ActivityDbContext> option
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ActivityReminderPreference>(entity =>
+        {
+            entity.HasKey(row => row.UserId);
+            entity.Property(row => row.UserId).ValueGeneratedNever();
+            entity.ToTable(table => table.HasCheckConstraint("CK_ActivityReminderPreferences_LeadMinutes",
+                $"[LeadMinutes] IN ({ActivityReminderPreference.ShortLeadMinutes}, {ActivityReminderPreference.DefaultLeadMinutes})"));
+        });
         ActivityContestModel.Apply(modelBuilder, Database.ProviderName);
         ActivityActionConfiguration.Configure(modelBuilder);
         ActivityResourceConfiguration.Configure(modelBuilder);
