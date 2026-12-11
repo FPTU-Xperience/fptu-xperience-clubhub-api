@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text;
 using ActivityService.Models;
 using ActivityService.Services;
@@ -86,6 +87,98 @@ public sealed partial class ActivityResourceContractTests
         });
         Assert.Equal(HttpStatusCode.OK, (await Save(manager, version, false)).StatusCode);
         Assert.Empty(storage.Objects);
+    }
+
+    [Theory]
+    [InlineData("handout.pdf", "handout.pdf", "application/pdf")]
+    [InlineData("archive.zip", "verified.bin", "application/octet-stream")]
+    public async Task EditorialSaveAttachesOnlyVerifiedPublicUrlAndKeepsInternalFilesProtected(string name, string verifiedFile, string mime)
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var member = f.Client(100);
+        var internalId = Guid.NewGuid();
+        var publicId = Guid.NewGuid();
+        const string path = "/api/activities/editorial/activity/1";
+
+        async Task<HttpResponseMessage> Save(HttpClient actor, string url)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent("Mixed attachments"), "body");
+            form.Add(new StringContent(""), "version");
+            form.Add(new StringContent("[]"), "retain");
+            form.Add(new StringContent(JsonSerializer.Serialize(new[] { new { id = publicId, name, url } })), "publicFiles");
+            var file = new ByteArrayContent("internal text"u8.ToArray());
+            file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            form.Add(file, internalId.ToString("D"), "internal.txt");
+            return await actor.PutAsync(path, form);
+        }
+
+        var staging = $"https://media.example.test/staging/{name}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Save(member, staging)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Save(manager, "https://example.test/unverified.pdf")).StatusCode);
+        var result = await Save(manager, staging);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        var rows = (await Json(result)).GetProperty("files").EnumerateArray().ToArray();
+        var external = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == publicId);
+        var internalFile = Assert.Single(rows, row => row.GetProperty("id").GetGuid() == internalId);
+        Assert.Equal($"https://media.example.test/activities/1/documents/{verifiedFile}", external.GetProperty("publicUrl").GetString());
+        Assert.Equal(name, external.GetProperty("name").GetString());
+        Assert.Equal(mime, external.GetProperty("mimeType").GetString());
+        Assert.Equal(JsonValueKind.Null, internalFile.GetProperty("publicUrl").ValueKind);
+        var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
+        Assert.StartsWith("activities/1/documents/", Assert.Single(storage.Objects.Keys));
+    }
+
+    [Fact]
+    public async Task ProposalFilesStayPrivateUntilReferencedByApprovedActivity()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var member = f.Client(100);
+        var visible = Guid.NewGuid();
+        var unreferenced = Guid.NewGuid();
+        await f.Db(async db =>
+        {
+            db.Add(new ActivityApplication { Id = 7, ClubId = 1, CampusCode = "HN", Status = "DRAFT" });
+            await db.SaveChangesAsync();
+        });
+
+        const string path = "/api/activities/editorial/application/7";
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync(path)).StatusCode);
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(""), "body");
+        form.Add(new StringContent(""), "version");
+        form.Add(new StringContent("[]"), "retain");
+        foreach (var id in new[] { visible, unreferenced })
+        {
+            var bytes = new ByteArrayContent(Encoding.UTF8.GetBytes("%PDF-1.4\n%%EOF"));
+            bytes.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            form.Add(bytes, id.ToString("D"), "guide.pdf");
+        }
+        var saved = await manager.PutAsync(path, form);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var storage = (TestEditorialFileStorage)f.App.Services.GetRequiredService<IEditorialFileStorage>();
+        Assert.Equal(2, storage.Objects.Count);
+        Assert.All(storage.Objects.Keys, key => Assert.StartsWith("activity-applications/7/documents/", key));
+
+        var beforeApproval = await Json(await member.GetAsync("/api/activities/editorial/activity/1"));
+        Assert.Empty(beforeApproval.GetProperty("inheritedFiles").EnumerateArray());
+        await f.Db(async db =>
+        {
+            var application = await db.Set<ActivityApplication>().SingleAsync(row => row.Id == 7);
+            application.Status = "APPROVED";
+            db.Add(new ActivityExecution { ActivityId = 1, ApplicationId = 7, IsPublished = true });
+            var activity = await db.Activities.SingleAsync(row => row.Id == 1);
+            activity.Description = "clubhub-rich-text:v1\n" + $$"""[{"tag":"p","children":[{"file":"{{visible:D}}"}]}]""";
+            await db.SaveChangesAsync();
+        });
+
+        var linked = await Json(await member.GetAsync("/api/activities/editorial/activity/1"));
+        Assert.Equal(visible, Assert.Single(linked.GetProperty("inheritedFiles").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.Empty(linked.GetProperty("files").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PutAsync(path, form)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync(path)).StatusCode);
     }
 
     private static async Task<HttpResponseMessage> UploadFile(HttpClient client, string key, string visibility = "CLUB", string bytes = "%PDF-1.4\n%%EOF")

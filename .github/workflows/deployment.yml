@@ -122,10 +122,27 @@ jobs:
             test -n "${api_project}"
             export API_NETWORK="${api_project}_internal-net"
             docker network inspect "${API_NETWORK}" >/dev/null
+            mongo_id="$(docker ps -aq --filter label=com.docker.compose.project=fptux-recommendation --filter label=com.docker.compose.service=recommendation-mongo)"
             if [ ! -s "${DEPLOY_ROOT}/mongo.password" ]; then
+              # Generate only on first install, never for an initialized Mongo volume.
+              volumes="$(docker volume ls --format '{{.Name}}')"
+              if [[ -n "$mongo_id" || -e "${DEPLOY_ROOT}/mongo-password.sha256" ]] || grep -Fxq 'fptux-recommendation-mongo' <<< "$volumes"; then
+                echo 'Missing Mongo password for existing deployment. Restore the original mongo.password; do not remove the volume.' >&2
+                exit 1
+              fi
               openssl rand -hex 32 > "${DEPLOY_ROOT}/mongo.password"
             fi
-            export MONGODB_PASSWORD="$(cat "${DEPLOY_ROOT}/mongo.password")"
+            if [[ -n "$mongo_id" ]]; then
+              health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' "$mongo_id")"
+              if [[ "$health" != healthy ]]; then
+                echo 'Existing recommendation Mongo is not ready; stopping before application replacement.' >&2
+                # Probe output, raw logs and container environment can contain credentials.
+                docker inspect --format 'state={{.State.Status}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}{{if .State.Health}} health={{.State.Health.Status}}{{range .State.Health.Log}}{{println}}{{.End}} probe_exit={{.ExitCode}}{{end}}{{end}}' "$mongo_id" >&2
+                exit 1
+              fi
+            fi
+            MONGODB_PASSWORD="$(cat "${DEPLOY_ROOT}/mongo.password")"
+            export MONGODB_PASSWORD
             bash "${DEPLOY_ROOT}/releases/${RELEASE_SHA}/ops/deploy.sh"
 
       - name: Copy source into versioned release directory
@@ -271,25 +288,68 @@ jobs:
 
               echo "Creating and verifying database backups before deployment..."
               backup_timestamp="$(date +%Y%m%d_%H%M%S)"
+              backup_root="${TARGET_ROOT}/database-backups"
+              backup_dir="${backup_root}/${backup_timestamp}"
+              container_backup_dir="/tmp/clubreporthub-backups/${backup_timestamp}"
+              # Check both filesystems after image loading and before creating either directory.
+              bash ops/check_backup_storage.sh "${backup_root}"
+              umask 077
+              install -d -m 700 "${backup_dir}"
+
+              # Capture the pipeline status: process substitution would hide a failed sqlcmd.
+              database_list="$(docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
+                -S localhost -U sa -P "${SQL_PASSWORD}" -C -b -h -1 -W \
+                -Q "SET NOCOUNT ON; SELECT name FROM sys.databases WHERE name LIKE N'ClubReportHub[_]%' AND state = 0 ORDER BY name;" \
+                | tr -d '\r' | sed '/^[[:space:]]*$/d')" || { echo 'Cannot enumerate databases; refusing deployment.' >&2; exit 1; }
+              database_names=()
+              if [[ -n "$database_list" ]]; then mapfile -t database_names <<< "$database_list"; fi
+
+              if [ "${#database_names[@]}" -eq 0 ]; then
+                echo "No online ClubReportHub databases exist; no pre-deployment backup is required."
+              else
+                docker exec clubreporthub-sqlserver sh -ceu "
+                  rm -rf '${container_backup_dir}'
+                  mkdir -p '${container_backup_dir}'
+                  chmod 700 '${container_backup_dir}'
+                "
+
               docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
                 -S localhost -U sa -P "${SQL_PASSWORD}" -C -b \
                 -Q "
                   DECLARE @name NVARCHAR(256), @sql NVARCHAR(MAX);
                   DECLARE db_cursor CURSOR FOR
-                    SELECT name FROM sys.databases WHERE name LIKE 'ClubReportHub_%';
+                    SELECT name FROM sys.databases WHERE name LIKE N'ClubReportHub[_]%' AND state = 0 ORDER BY name;
                   OPEN db_cursor;
                   FETCH NEXT FROM db_cursor INTO @name;
                   WHILE @@FETCH_STATUS = 0
                   BEGIN
-                    SET @sql = 'BACKUP DATABASE [' + @name + '] TO DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH FORMAT, INIT, CHECKSUM, COMPRESSION;';
+                    SET @sql = N'BACKUP DATABASE ' + QUOTENAME(@name) + N' TO DISK = N''${container_backup_dir}/' + REPLACE(@name, N'''', N'''''') + N'.bak'' WITH FORMAT, INIT, CHECKSUM, COMPRESSION;';
                     EXEC sp_executesql @sql;
-                    SET @sql = 'RESTORE VERIFYONLY FROM DISK = ''/var/opt/mssql/backup_' + @name + '_${backup_timestamp}.bak'' WITH CHECKSUM;';
+                    SET @sql = N'RESTORE VERIFYONLY FROM DISK = N''${container_backup_dir}/' + REPLACE(@name, N'''', N'''''') + N'.bak'' WITH CHECKSUM;';
                     EXEC sp_executesql @sql;
                     FETCH NEXT FROM db_cursor INTO @name;
                   END
                   CLOSE db_cursor;
                   DEALLOCATE db_cursor;
                 "
+
+                docker cp "clubreporthub-sqlserver:${container_backup_dir}/." "${backup_dir}/"
+                docker exec clubreporthub-sqlserver rm -rf "${container_backup_dir}"
+
+                for database_name in "${database_names[@]}"; do
+                  backup_file="${backup_dir}/${database_name}.bak"
+                  if [ ! -s "${backup_file}" ]; then
+                    echo "Verified SQL backup is missing or empty: ${backup_file}" >&2
+                    exit 1
+                  fi
+                done
+
+                find "${backup_dir}" -maxdepth 1 -type f -name 'ClubReportHub_*.bak' -print0 |
+                  sort -z | xargs -0r sha256sum > "${backup_dir}/SHA256SUMS"
+                sha256sum -c "${backup_dir}/SHA256SUMS"
+                chmod 600 "${backup_dir}"/*
+                echo "Verified database backups retained at ${backup_dir}."
+              fi
             else
               echo "No existing SQL Server container; first deployment has no databases to back up."
             fi

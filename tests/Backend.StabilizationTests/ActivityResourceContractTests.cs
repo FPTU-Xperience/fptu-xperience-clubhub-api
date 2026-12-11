@@ -260,6 +260,24 @@ public sealed partial class ActivityResourceContractTests
                 }
                 else if (path.StartsWith("/api/internal/experience/clubs/", StringComparison.Ordinal))
                 { var member = int.Parse(request.RequestUri.Query.Split('=').Last()); result = new ClubExperienceAuthority(1, "Club One", "HN", true, member is 100 or 200, DateTimeOffset.UtcNow.AddDays(-10)); }
+                else if (path == "/api/internal/media/verify")
+                {
+                    var input = await request.Content!.ReadFromJsonAsync<JsonElement>();
+                    var requestUrl = input.GetProperty("publicUrl").GetString();
+                    var name = input.GetProperty("fileName").GetString();
+                    if (actor != 200 || input.GetProperty("kind").GetString() != "editorial-public-activity"
+                        || input.GetProperty("ownerId").GetInt32() != 1 || name is not ("handout.pdf" or "archive.zip")
+                        || requestUrl != $"https://media.example.test/staging/{name}"
+                        || !request.Headers.TryGetValues("X-Internal-Workflow-Token", out var tokens) || tokens.Single() != "test-workflow")
+                        return new(HttpStatusCode.Conflict);
+                    var generic = name == "archive.zip";
+                    result = new
+                    {
+                        publicUrl = $"https://media.example.test/activities/1/documents/{(generic ? "verified.bin" : name)}",
+                        contentType = generic ? "application/octet-stream" : "application/pdf",
+                        sizeBytes = 15
+                    };
+                }
                 else if (path == "/api/clubs/me/access") result = actor == 200 && f.ManagerEnabled ? new[] { new ClubAccessSnapshot(1, "Club One", true, false, true, [200]) }
                     : actor == 100 ? new[] { new ClubAccessSnapshot(1, "Club One", false, false, true, [200]) } : Array.Empty<ClubAccessSnapshot>();
                 return result is null ? new(HttpStatusCode.NotFound) : new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };
@@ -271,6 +289,7 @@ public sealed partial class ActivityResourceContractTests
             builder.Services.AddSingleton(new CurrentUserProfileClient(Http(), builder.Configuration)); builder.Services.AddSingleton(new ClubExperienceAuthorityClient(Http(), builder.Configuration));
             builder.Services.AddSingleton(new ReportVerificationClient(Http(), NullLogger<ReportVerificationClient>.Instance));
             builder.Services.AddSingleton(new ClubMemberRosterClient(Http()));
+            builder.Services.AddSingleton(new MediaAttachmentClient(Http(), builder.Configuration));
             builder.Services.AddSingleton<ActivityService.Services.IEditorialFileStorage, TestEditorialFileStorage>();
             var app = builder.Build(); f = new(sqlite, app, sqlConnection); app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints();
             try
