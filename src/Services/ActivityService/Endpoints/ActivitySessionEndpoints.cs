@@ -22,13 +22,12 @@ public static class ActivitySessionEndpoints
         var sessions = app.MapGroup("/api/activities/{activityId:int}/sessions")
             .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
         sessions.MapGet("/", ListAsync);
+        sessions.MapGet("/operator", SessionAttendanceEndpoints.OperatorSessionsAsync);
         sessions.MapPost("/", CreateAsync);
         sessions.MapPatch("/{sessionId:int}", UpdateAsync);
         sessions.MapPost("/{sessionId:int}/close", CloseAsync);
         sessions.MapPost("/{sessionId:int}/cancel", CancelAsync);
         sessions.MapPost("/{sessionId:int}/personal-attendance-code", SessionAttendanceEndpoints.IssueCodeAsync);
-        sessions.MapPost("/{sessionId:int}/self-attendance-code", SessionAttendanceEndpoints.IssueSelfCodeAsync);
-        sessions.MapPost("/{sessionId:int}/self-check-in", SessionAttendanceEndpoints.SelfCheckInAsync);
         sessions.MapPost("/{sessionId:int}/shared-attendance-code", SessionAttendanceEndpoints.IssueSharedCodeAsync);
         app.MapPost("/api/activities/{activityId:int}/resolve-attendance-code", SessionAttendanceEndpoints.ResolveCodeAsync)
             .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");
@@ -154,7 +153,7 @@ public static class ActivitySessionEndpoints
             if (occurrences.Count == 0 || occurrences.Count > configuration.GetValue("Activities:MaxSessionsPerRequest", 100))
                 return ApiOperations.Error(400, "SESSION_LIMIT", "The request must produce a permitted number of sessions.");
             var series = Guid.NewGuid();
-            var activityGeofence = await ApplicationGeofenceAsync(activityId, db, cancellationToken);
+            var venue = request.AttendancePolicy.Mode == "ONSITE" ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null;
             var blueprint = JsonSerializer.Deserialize<ExperienceSourceSnapshot>(activity.ScoringSnapshotJson!, JsonOptions)!;
             var rows = new List<ActivitySession>();
             var firstStart = occurrences[0].Start;
@@ -163,8 +162,7 @@ public static class ActivitySessionEndpoints
                 var shift = occurrence.Start - firstStart;
                 var policy = request.AttendancePolicy with
                 { OpensAt = request.AttendancePolicy.OpensAt + shift, ClosesAt = request.AttendancePolicy.ClosesAt + shift };
-                if (policy.Mode == "ONSITE" && activityGeofence is not null)
-                    policy = policy with { Geofence = activityGeofence };
+                policy = policy with { Geofence = venue };
                 var error = ValidatePolicy(policy, occurrence.Start, occurrence.End, configuration);
                 if (error is not null || occurrence.Start < activity.StartTimeUtc || occurrence.End > activity.EndTimeUtc)
                     return ApiOperations.Error(400, "INVALID_SESSION", error ?? "Sessions must fit the activity time range.");
@@ -177,7 +175,7 @@ public static class ActivitySessionEndpoints
                     SemesterId = blueprint.SemesterId,
                     StartTimeUtc = occurrence.Start,
                     EndTimeUtc = occurrence.End,
-                    Location = policy.Mode == "ONSITE" && activityGeofence is not null
+                    Location = policy.Mode == "ONSITE"
                         ? activity.Location : request.Location?.Trim() ?? activity.Location,
                     CreatedAtUtc = Now(http),
                     UpdatedAtUtc = Now(http),
@@ -215,10 +213,8 @@ public static class ActivitySessionEndpoints
             var end = request.EndAt ?? session.EndTimeUtc;
             var policy = request.AttendancePolicy ?? new AttendancePolicyRequest(session.Mode, session.OpensAt, session.ClosesAt,
                 session.Latitude.HasValue ? new AttendanceGeofence(session.Latitude.Value, session.Longitude!.Value, session.RadiusMeters!.Value) : null, session.ManualConfirmationEnabled);
-            var activityGeofence = policy.Mode == "ONSITE" ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null;
-            if (activityGeofence is not null)
-                policy = policy with { Geofence = activityGeofence };
-            var location = activityGeofence is not null ? session.Activity.Location : request.Location?.Trim() ?? session.Location;
+            policy = policy with { Geofence = policy.Mode == "ONSITE" ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null };
+            var location = policy.Mode == "ONSITE" ? session.Activity.Location : request.Location?.Trim() ?? session.Location;
             var error = ValidatePolicy(policy, start, end, configuration);
             if (error is not null || start < session.Activity.StartTimeUtc || end > session.Activity.EndTimeUtc || request.Location?.Length > 200)
                 return ApiOperations.Error(400, "INVALID_SESSION", error ?? "The session must fit the activity range.");
@@ -319,7 +315,7 @@ public static class ActivitySessionEndpoints
             return "Check session times, attendance window, mode and the five-minute QR rotation.";
         var geo = policy.Geofence;
         if (policy.Mode == "ONLINE") return geo is null ? null : "Online attendance does not use a geofence.";
-        return geo is null || !double.IsFinite(geo.Latitude) || !double.IsFinite(geo.Longitude) || !double.IsFinite(geo.RadiusMeters)
+        return geo is null ? null : !double.IsFinite(geo.Latitude) || !double.IsFinite(geo.Longitude) || !double.IsFinite(geo.RadiusMeters)
             || geo.Latitude is < -90 or > 90 || geo.Longitude is < -180 or > 180 || geo.RadiusMeters <= 0
             || geo.RadiusMeters > configuration.GetValue("Attendance:MaxRadiusMeters", 5000d) ? "Provide a valid onsite geofence." : null;
     }

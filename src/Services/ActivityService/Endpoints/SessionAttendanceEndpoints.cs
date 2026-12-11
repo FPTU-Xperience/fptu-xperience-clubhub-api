@@ -28,20 +28,37 @@ internal static class SessionAttendanceEndpoints
 
     internal static bool IsConfigured(ActivitySession session) => session.Mode switch
     {
-        "ONLINE" => !string.IsNullOrEmpty(session.ScoringSnapshotJson),
-        "ONSITE" => !string.IsNullOrEmpty(session.ScoringSnapshotJson) && session.Latitude.HasValue
-            && session.Longitude.HasValue && session.RadiusMeters is > 0,
+        "ONLINE" or "ONSITE" => !string.IsNullOrEmpty(session.ScoringSnapshotJson),
         _ => false
     };
 
-    private static async Task<bool> CanRedeemAsync(ClubActivity activity, HttpContext http, ClubAccessClient access, CancellationToken ct)
+    internal static async Task<bool> CanRedeemAsync(ClubActivity activity, HttpContext http, ClubAccessClient access, CancellationToken ct)
     {
-        if (!await CanManageClubOrReviewAllAsync(activity.ClubId, http.User, access, http, ct, true)) return false;
-        if (activity.ClubId != 0) return true;
         var actor = http.User.GetUserId();
-        var profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
-        return profile is { IsActive: true, IsLocked: false } && activity.OrganizerCampusCode is not null
-            && profile.CampusCode == activity.OrganizerCampusCode;
+        var db = http.RequestServices.GetRequiredService<ActivityDbContext>();
+        if (await db.Set<ActivityStaffAssignment>().AnyAsync(x => x.ActivityId == activity.Id && x.UserId == actor
+            && x.Status == "ASSIGNED" && (x.AssignmentKind == "STAFF" || x.AssignmentKind == "HOST"), ct)) return true;
+        // School-hosted activities have no club president; preserve campus-scoped organizer access.
+        if (activity.ClubId == 0 && CanReviewAllActivities(http.User))
+        {
+            var profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([actor], ct)).GetValueOrDefault(actor);
+            return profile is { IsActive: true, IsLocked: false } && activity.OrganizerCampusCode != null && profile.CampusCode == activity.OrganizerCampusCode;
+        }
+        return activity.ClubId > 0 && (await access.GetMyAccessAsync(http.GetBearerToken(), ct, bypassCache: true))
+            .Any(scope => scope.ClubId == activity.ClubId && scope.IsManager);
+    }
+
+    internal static async Task<IResult> OperatorSessionsAsync(int activityId, ActivityDbContext db, HttpContext http,
+        ClubAccessClient access, IConfiguration configuration, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var activity = await db.Activities.AsNoTracking().SingleOrDefaultAsync(x => x.Id == activityId, ct);
+        if (activity is null || !await CanRedeemAsync(activity, http, access, ct)) return Results.Forbid();
+        var now = ActivitySessionEndpoints.Now(http);
+        var sessions = await db.Sessions.AsNoTracking().Include(x => x.Activity).Where(x => x.ActivityId == activityId
+            && x.OpensAt <= now && now < x.ClosesAt).OrderBy(x => x.Id).ToListAsync(ct);
+        return Results.Ok(new { asOf = now, availableSessions = sessions.Where(x => AttendanceChallenge.Configured(configuration)
+            && IsConfigured(x) && IsOpen(x, now)).Select(x => new { x.Id, x.Mode, closesAt = x.ClosesAt }) });
     }
 
     internal static async Task<IResult> IssueCodeAsync(int activityId, int sessionId, PersonalAttendanceCodeRequest request,
@@ -53,7 +70,9 @@ internal static class SessionAttendanceEndpoints
         if (session is null) return Results.NotFound();
         if (!IsOpen(session, ActivitySessionEndpoints.Now(http))) return Closed();
         if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
-        if (!IsConfigured(session)) return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
+        if (session.Mode != "ONSITE" || !IsConfigured(session)) return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
+        if (session.Activity.ClubId == 0 && session.Mode == "ONSITE" && !AttendanceChallenge.InsideGeofence(session, request.Location, configuration))
+            return ApiOperations.Error(403, "LOCATION_OUTSIDE_POLICY", "Campus attendance requires a location inside its geofence.");
         var actor = http.User.GetUserId();
         if (!await db.ActivityParticipants.AnyAsync(x => x.ActivityId == activityId && x.UserId == actor, ct)) return NotRegistered();
         try
@@ -61,8 +80,6 @@ internal static class SessionAttendanceEndpoints
             if (!await IsEligibleAsync(session, actor, http, roster, issuing: true, ct)) return Results.Forbid();
         }
         catch (HttpRequestException) { return ApiOperations.Error(503, "ATTENDANCE_AUTHORITY_UNAVAILABLE", "Attendance authority is unavailable."); }
-        if (session.Mode == "ONSITE" && !AttendanceChallenge.InsideGeofence(session, request.Location, configuration))
-            return ApiOperations.Error(403, "LOCATION_OUTSIDE_POLICY", "Provide an accurate location inside the geofence or request manual confirmation.");
         if (await db.ActivityAttendances.AnyAsync(x => x.SessionId == sessionId && x.UserId == actor
                 && (x.VerificationStatus == "VERIFIED" || x.VerificationStatus == "REVOKED"), ct)) return UsedCode();
 
@@ -93,7 +110,7 @@ internal static class SessionAttendanceEndpoints
         var now = ActivitySessionEndpoints.Now(http);
         if (!IsOpen(session, now)) return Closed();
         if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
-        if (!IsConfigured(session)) return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
+        if (session.Mode != "ONLINE" || !IsConfigured(session)) return ApiOperations.Error(409, "QR_NOT_CONFIGURED", "This session is configured for manual attendance.");
         return Results.Ok(new
         {
             code = AttendanceChallenge.IssueShared(session, now, configuration),
@@ -102,34 +119,6 @@ internal static class SessionAttendanceEndpoints
             expiresAt = AttendanceChallenge.SharedExpiry(session, now),
             serverTime = now
         });
-    }
-
-    internal static async Task<IResult> IssueSelfCodeAsync(int activityId, int sessionId, ActivityDbContext db,
-        HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
-    {
-        http.Response.Headers.CacheControl = "no-store";
-        var session = await db.Sessions.Include(x => x.Activity).SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == activityId, ct);
-        if (session is null) return Results.NotFound();
-        if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
-        var actor = http.User.GetUserId();
-        var error = await ParticipantErrorAsync(session, actor, db, http, roster, ct);
-        if (error is not null) return error;
-        if (await db.ActivityAttendances.AnyAsync(x => x.SessionId == sessionId && x.UserId == actor &&
-            (x.VerificationStatus == "VERIFIED" || x.VerificationStatus == "REVOKED"), ct)) return UsedCode();
-        var now = ActivitySessionEndpoints.Now(http);
-        if (!IsOpen(session, now) || !IsConfigured(session)) return Closed();
-        return Results.Ok(new { challenge = AttendanceChallenge.IssueSelf(session, actor, now, configuration), sessionId,
-            expiresAt = AttendanceChallenge.SharedExpiry(session, now), serverTime = now });
-    }
-
-    internal static async Task<IResult> SelfCheckInAsync(int activityId, int sessionId, PersonalAttendanceCodeRequest request,
-        ActivityDbContext db, HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
-    {
-        var session = await db.Sessions.Include(x => x.Activity).SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == activityId, ct);
-        if (session is null) return Results.NotFound();
-        var error = await ParticipantErrorAsync(session, http.User.GetUserId(), db, http, roster, ct);
-        if (error is not null) return error;
-        return await RecordSelfAsync(session, request, request.Location, null, db, http, configuration, ct);
     }
 
     internal static async Task<IResult> PreviewSharedCodeAsync(int activityId, SharedAttendanceCodeRequest request,
@@ -161,10 +150,10 @@ internal static class SessionAttendanceEndpoints
     {
         var outcome = await ValidateSharedCodeAsync(activityId, request, db, http, roster, configuration, ct);
         if (outcome.Error is not null) return outcome.Error;
-        return await RecordSelfAsync(outcome.Session!, request, request.Location, request.Code, db, http, configuration, ct);
+        return await RecordSelfAsync(outcome.Session!, request, request.Code, db, http, configuration, ct);
     }
 
-    private static async Task<IResult> RecordSelfAsync<T>(ActivitySession session, T request, AttendanceLocation? location, string? code,
+    private static async Task<IResult> RecordSelfAsync<T>(ActivitySession session, T request, string code,
         ActivityDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct) where T : class
     {
         var activityId = session.ActivityId;
@@ -175,15 +164,8 @@ internal static class SessionAttendanceEndpoints
             await db.Entry(session.Activity).ReloadAsync(ct);
             var now = ActivitySessionEndpoints.Now(http);
             if (!IsOpen(session, now) || !IsConfigured(session)) return Closed();
-            var method = "SELF_CHECK_IN";
-            if (code is not null)
-            {
-                if (AttendanceChallenge.IsCurrentSelf(code, session, actor, now, configuration)) method = "SELF_QR";
-                else if (AttendanceChallenge.IsCurrentShared(code, session, now, configuration)) method = "SHARED_QR";
-                else return InvalidCode();
-            }
-            if (session.Mode == "ONSITE" && !AttendanceChallenge.InsideGeofence(session, location, configuration))
-                return ApiOperations.Error(403, "LOCATION_OUTSIDE_POLICY", "Provide an accurate location inside the geofence or request manual confirmation.");
+            if (session.Mode != "ONLINE" || !AttendanceChallenge.IsCurrentShared(code, session, now, configuration)) return InvalidCode();
+            const string method = "SHARED_QR";
             var participant = await db.ActivityParticipants.SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == actor, ct);
             if (participant is null) return NotRegistered();
             var existing = await db.ActivityAttendances.SingleOrDefaultAsync(x => x.SessionId == session.Id && x.UserId == actor, ct);
@@ -226,8 +208,7 @@ internal static class SessionAttendanceEndpoints
         if (sessions.Count == 0) return (null, Results.NotFound());
         var actor = http.User.GetUserId();
         var session = sessions.SingleOrDefault(x => IsOpen(x, now) && IsConfigured(x)
-            && (AttendanceChallenge.IsCurrentShared(request.Code, x, now, configuration)
-                || AttendanceChallenge.IsCurrentSelf(request.Code, x, actor, now, configuration)));
+            && x.Mode == "ONLINE" && AttendanceChallenge.IsCurrentShared(request.Code, x, now, configuration));
         if (session is null)
         {
             if (!sessions.Any(x => IsOpen(x, now))) return (null, Closed());
@@ -264,11 +245,12 @@ internal static class SessionAttendanceEndpoints
         var session = await db.Sessions.AsNoTracking().Include(x => x.Activity)
             .SingleOrDefaultAsync(x => x.Id == code.SessionId && x.ActivityId == activityId, ct);
         var now = ActivitySessionEndpoints.Now(http);
-        if (session is null || !IsOpen(session, now) || !AttendanceChallenge.IsCurrent(code, session, now, configuration)) return InvalidCode();
+        if (session is null || session.Mode != "ONSITE" || !IsOpen(session, now) || !AttendanceChallenge.IsCurrent(code, session, now, configuration)) return InvalidCode();
         if (code.RedeemedAt.HasValue) return UsedCode();
         var participant = await db.ActivityParticipants.AsNoTracking().SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == participantId, ct);
         if (participant is null) return NotRegistered();
-        return Results.Ok(new { activityId, sessionId = session.Id, participantName = participant.FullName,
+        var profile = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>().GetAsync([participantId], ct)).GetValueOrDefault(participantId);
+        return Results.Ok(new { activityId, sessionId = session.Id, participantName = participant.FullName, participantEmail = profile?.Email,
             expiresAt = code.ExpiresAt, serverTime = now });
     }
 
@@ -296,7 +278,7 @@ internal static class SessionAttendanceEndpoints
         if (!IsOpen(session, ActivitySessionEndpoints.Now(http))) return Closed();
         if (!AttendanceChallenge.Configured(configuration)) return Unconfigured();
         var code = await AttendanceChallenge.FindAsync(request.Challenge, activityId, db, ct);
-        if (code?.ParticipantUserId is not int participantId || participantId == actor ||
+        if (session.Mode != "ONSITE" || code?.ParticipantUserId is not int participantId || participantId == actor ||
             !AttendanceChallenge.IsCurrent(code, session, ActivitySessionEndpoints.Now(http), configuration)) return InvalidCode();
         try
         {
@@ -350,7 +332,7 @@ internal static class SessionAttendanceEndpoints
             var member = await roster.GetMyApprovedMembershipAsync(session.Activity.ClubId, participantId, http.GetBearerToken(), ct);
             return member is not null && (member.ReviewedAtUtc ?? member.RequestedAtUtc) <= session.StartTimeUtc;
         }
-        var members = await roster.ResolveByUserIdsAsync(session.Activity.ClubId, [participantId], http.GetBearerToken(), ct);
-        return members.Any(x => x.UserId == participantId && x.Status == "Approved" && x.JoinedAtUtc <= session.StartTimeUtc);
+        var club = await http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>().GetAsync(session.Activity.ClubId, participantId, ct);
+        return club is { IsActive: true, IsApprovedMember: true } && club.ClubId == session.Activity.ClubId && club.JoinedAt <= session.StartTimeUtc;
     }
 }

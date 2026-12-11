@@ -36,8 +36,7 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         var clock = (ManagerClock)app.Services.GetRequiredService<TimeProvider>();
         const string issuePath = "/api/activities/1/sessions/1/personal-attendance-code";
         const string resolvePath = "/api/activities/1/resolve-attendance-code";
-        var location = new AttendanceLocation(10, 106, 10);
-        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsJsonAsync(issuePath, new PersonalAttendanceCodeRequest(new(0, 0, 10)))).StatusCode);
+        AttendanceLocation? location = null;
         var issued = await member.PostAsJsonAsync(issuePath, new PersonalAttendanceCodeRequest(location));
         Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
         var payload = await issued.Content.ReadFromJsonAsync<JsonElement>();
@@ -83,50 +82,29 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task Student_SelfAttendanceRequiresOwnerWindowAndMobileLocation(bool scan, bool onsite)
+    [InlineData("HOST")]
+    [InlineData("STAFF")]
+    public async Task AssignedAttendanceOperatorCanPreviewButCannotConfirmAfterRemoval(string kind)
     {
         await using var app = await CreateManagerSessionAppAsync();
         using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
-        using var other = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
-        const string sessions = "/api/activities/1/sessions/1";
-        const string direct = sessions + "/self-check-in";
-        const string preview = "/api/activities/1/preview-shared-attendance-code";
-        const string redeem = "/api/activities/1/redeem-shared-attendance-code";
+        using var staff = CreateAdminContractClient(app, 105, AuthRoles.ClubMember);
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
-        var session = await db.Sessions.SingleAsync();
-        if (!onsite) { session.Mode = "ONLINE"; await db.SaveChangesAsync(); }
-        var issued = await member.PostAsync(sessions + "/self-attendance-code", null);
-        issued.EnsureSuccessStatusCode();
-        var code = (await issued.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challenge").GetString();
-        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync(preview, new { code })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(preview, new { code })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(redeem, new { code })).StatusCode);
-        var path = scan ? redeem : direct;
-        async Task<HttpStatusCode> Submit(AttendanceLocation? location)
-        {
-            member.DefaultRequestHeaders.Remove("Idempotency-Key");
-            member.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
-            object body = scan ? new { code, location } : new { location };
-            return (await member.PostAsJsonAsync(path, body)).StatusCode;
-        }
-        if (onsite)
-        {
-            Assert.Equal(HttpStatusCode.Forbidden, await Submit(null));
-            Assert.Equal(HttpStatusCode.Forbidden, await Submit(new(0, 0, 10)));
-        }
-        Assert.Equal(HttpStatusCode.OK, await Submit(onsite ? new(10, 106, 10) : null));
-        Assert.Equal(HttpStatusCode.Conflict, await Submit(onsite ? new(10, 106, 10) : null));
-        var attendance = await db.ActivityAttendances.SingleAsync();
-        Assert.Equal(scan ? "SELF_QR" : "SELF_CHECK_IN", attendance.VerificationMethod);
-        Assert.Equal(104, attendance.UserId);
-        var clock = (ManagerClock)app.Services.GetRequiredService<TimeProvider>();
-        clock.Current = session.EndTimeUtc;
-        Assert.Equal(HttpStatusCode.Conflict, await Submit(null));
+        var assignment = new ActivityStaffAssignment { ActivityId = 2, UserId = 105, AssignmentKind = kind };
+        db.Add(assignment); await db.SaveChangesAsync();
+        var personal = await member.PostAsJsonAsync("/api/activities/1/sessions/1/personal-attendance-code", new {});
+        var code = (await personal.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challenge").GetString();
+        const string resolve = "/api/activities/1/resolve-attendance-code";
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(resolve, new { code })).StatusCode);
+        assignment.ActivityId = 1; await db.SaveChangesAsync();
+        var preview = await staff.PostAsJsonAsync(resolve, new { code }); preview.EnsureSuccessStatusCode();
+        Assert.Contains("@", (await preview.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("participantEmail").GetString());
+        Assert.Empty(await db.ActivityAttendances.ToListAsync());
+        assignment.Status = "REMOVED"; await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync("/api/activities/1/check-in", new { sessionId = 1, challenge = code })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await member.PostAsJsonAsync("/api/activities/1/sessions/1/self-check-in", new {})).StatusCode);
+        Assert.Empty(await db.ActivityAttendances.ToListAsync());
     }
 
     [Fact]
@@ -139,6 +117,13 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         const string previewPath = "/api/activities/1/preview-shared-attendance-code";
         const string redeemPath = "/api/activities/1/redeem-shared-attendance-code";
 
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsync(issuePath, null)).StatusCode);
+        await using (var setup = app.Services.CreateAsyncScope())
+        {
+            var database = setup.ServiceProvider.GetRequiredService<ActivityDbContext>();
+            (await database.Sessions.SingleAsync()).Mode = "ONLINE";
+            await database.SaveChangesAsync();
+        }
         var issued = await manager.PostAsync(issuePath, null);
         Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
         var issuedBody = await issued.Content.ReadFromJsonAsync<JsonElement>();
@@ -151,7 +136,9 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         var previewBody = await preview.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Published activity", previewBody.GetProperty("title").GetString());
         Assert.Equal("Campus", previewBody.GetProperty("location").GetString());
-        Assert.True(previewBody.GetProperty("requiresLocation").GetBoolean());
+        Assert.False(previewBody.GetProperty("requiresLocation").GetBoolean());
+        using var outsider = CreateAdminContractClient(app, 106, AuthRoles.ClubMember);
+        Assert.Equal(HttpStatusCode.Conflict, (await outsider.PostAsJsonAsync(redeemPath, new { code })).StatusCode);
 
         member.DefaultRequestHeaders.Add("Idempotency-Key", "shared-self-check-in");
         var body = new { code, location = new AttendanceLocation(10, 106, 10) };
