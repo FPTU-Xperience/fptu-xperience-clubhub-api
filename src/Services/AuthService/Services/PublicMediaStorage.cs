@@ -1,7 +1,9 @@
+using System.Net.Http.Headers;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using AuthService.Models;
+using ClubReportHub.Shared.Experience;
 using SkiaSharp;
 
 namespace AuthService.Services;
@@ -10,7 +12,7 @@ public interface IPublicMediaStorage
 {
     string PublicUrl(string key);
     Task<string> SignAsync(PublicMediaIntent intent, CancellationToken ct);
-    Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct);
+    Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct, string? downloadName = null);
 }
 
 public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMediaStorage
@@ -40,23 +42,30 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
             BucketName = configuration["Media:R2:Bucket"],
             Key = intent.Key,
             Verb = HttpVerb.PUT,
-            ContentType = intent.ContentType,
+            ContentType = StagingContentType(intent),
             Expires = intent.ExpiresAt.UtcDateTime
         });
     }
-    public async Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct)
+    public async Task<string> VerifyAsync(PublicMediaIntent intent, CancellationToken ct, string? downloadName = null)
     {
         using var client = Client();
         using var obj = await client.GetObjectAsync(new GetObjectRequest { BucketName = configuration["Media:R2:Bucket"], Key = intent.Key }, ct);
-        if (obj.ContentLength != intent.SizeBytes || obj.Headers.ContentType != intent.ContentType) throw new InvalidDataException("Uploaded object does not match its intent.");
+        if (obj.ContentLength != intent.SizeBytes || obj.Headers.ContentType != StagingContentType(intent)) throw new InvalidDataException("Uploaded object does not match its intent.");
+        var editorialScope = EditorialPublicMedia.Scope(intent.Kind);
+        var maximumBytes = editorialScope is null ? 5_242_880 : EditorialPublicMedia.MaximumBytes(intent.ContentType);
         using var memory = new MemoryStream(); var buffer = new byte[81920];
         int length;
         while ((length = await obj.ResponseStream.ReadAsync(buffer, ct)) > 0)
         {
-            if (memory.Length + length > 5_242_880) throw new InvalidDataException("Image exceeds the size limit.");
+            if (memory.Length + length > maximumBytes) throw new InvalidDataException("File exceeds the size limit.");
             memory.Write(buffer, 0, length);
         }
-        var bytes = memory.ToArray(); Validate(bytes, intent.ContentType);
+        var bytes = memory.ToArray();
+        var isDocument = editorialScope is not null && EditorialPublicMedia.IsDocument(intent.ContentType);
+        if (isDocument) EditorialPublicMedia.ValidateDocument(bytes, intent.ContentType);
+        else if (editorialScope is not null && intent.ContentType is "video/mp4" or "video/webm")
+            ValidateVideo(bytes, intent.ContentType);
+        else Validate(bytes, intent.ContentType);
         // The final key is never granted to a browser PUT. Replacing a staging
         // object after validation cannot alter an attached public image.
         var folder = intent.Kind switch
@@ -68,11 +77,13 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
             "student-avatar" => $"students/{intent.OwnerId}/avatar",
             "student-cover" => $"students/{intent.OwnerId}/cover",
             "campus-plan" or "campus-reward" => $"backoffice/{intent.OwnerId}/{intent.Kind}",
+            _ when editorialScope is not null => $"{EditorialPublicMedia.Folder(editorialScope)}/{intent.OwnerId}/{(isDocument ? "documents" : "media")}",
             _ => throw new InvalidDataException("Unsupported image kind.")
         };
-        var finalKey = $"{folder}/{Guid.NewGuid():N}.{Extension(intent.ContentType)}";
+        var extension = editorialScope is null ? Extension(intent.ContentType) : EditorialPublicMedia.Extension(intent.ContentType);
+        var finalKey = $"{folder}/{Guid.NewGuid():N}.{extension}";
         using var body = new MemoryStream(bytes);
-        await client.PutObjectAsync(new PutObjectRequest
+        var finalObject = new PutObjectRequest
         {
             BucketName = configuration["Media:R2:Bucket"],
             Key = finalKey,
@@ -80,9 +91,26 @@ public sealed class PublicMediaStorage(IConfiguration configuration) : IPublicMe
             ContentType = intent.ContentType,
             DisablePayloadSigning = true,
             DisableDefaultChecksumValidation = true
-        }, ct);
+        };
+        if (isDocument)
+            finalObject.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileNameStar = downloadName }.ToString();
+        await client.PutObjectAsync(finalObject, ct);
         return PublicUrl(finalKey);
     }
+    private static void ValidateVideo(byte[] bytes, string contentType)
+    {
+        var data = bytes.AsSpan();
+        var valid = contentType == "video/mp4"
+            ? data.Length >= 12 && data.Slice(4, 4).SequenceEqual("ftyp"u8)
+            : data.StartsWith(new byte[] { 26, 69, 223, 163 });
+        if (!valid) throw new InvalidDataException("Video contents do not match the declared type.");
+    }
+
+    private static string StagingContentType(PublicMediaIntent intent) =>
+        EditorialPublicMedia.Scope(intent.Kind) is not null && EditorialPublicMedia.IsDocument(intent.ContentType)
+            ? "application/octet-stream"
+            : intent.ContentType;
+
     public static string Extension(string contentType) => contentType switch { "image/jpeg" => "jpg", "image/png" => "png", "image/webp" => "webp", _ => throw new InvalidDataException("Unsupported image type.") };
     public static void Validate(byte[] bytes, string contentType)
     {
