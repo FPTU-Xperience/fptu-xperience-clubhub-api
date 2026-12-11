@@ -458,6 +458,13 @@ services:
       Jwt__Audience: "ClubReportHub.Client"
       Jwt__SigningKey: "${JWT_SIGNING_KEY:?JWT_SIGNING_KEY is required}"
       Services__AuthServiceUrl: "http://auth-service:8080/"
+      HelpChat__Enabled: "${HELP_CHAT_ENABLED:-false}"
+      HelpChat__AllowExternal: "${HELP_CHAT_ALLOW_EXTERNAL:-false}"
+      HelpChat__ApiKey: "${HELP_CHAT_API_KEY:-}"
+      HelpChat__Model: "${HELP_CHAT_MODEL:-gpt-5.6-luna}"
+      HelpChat__ReasoningEffort: "${HELP_CHAT_REASONING_EFFORT:-xhigh}"
+      HelpChat__TimeoutSeconds: "${HELP_CHAT_TIMEOUT_SECONDS:-45}"
+      HelpChat__BaseUrl: "${HELP_CHAT_BASE_URL:-https://chat.aikeygiare.store/api/proxy/text-chat/v1}"
     deploy:
       resources:
         limits:
