@@ -1,10 +1,626 @@
 [
   {
+    "id": "activity-detail-overview",
+    "audience": "clubhub",
+    "screen": "activity-detail",
+    "label": "Đọc trang chi tiết hoạt động",
+    "text": "Trang chi tiết giúp bạn kiểm tra đơn vị tổ chức, đối tượng tham gia, lịch, địa điểm và điều kiện trước khi đăng ký.",
+    "steps": [
+      "Từ Hoạt động, mở đúng sự kiện và đọc mô tả, thời gian, địa điểm và đối tượng tham gia.",
+      "Kiểm tra trạng thái đăng ký trên trang. Thao tác phụ thuộc vào đối tượng, thời hạn, chỗ còn lại và quyền của bạn.",
+      "Khi đã đăng ký, vào Lịch tham gia để kiểm tra lịch và trạng thái. Điểm danh theo hướng dẫn của ban tổ chức khi phiên được mở."
+    ],
+    "targetKey": "activities",
+    "buttonLabel": "Mở danh sách Hoạt động",
+    "aliases": ["trang chi tiết hoạt động", "chi tiết sự kiện để làm gì", "đọc thông tin sự kiện"],
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-club-governance",
+    "audience": "affairs",
+    "screen": "school-clubs",
+    "view": "requests-governance",
+    "label": "Xử lý yêu cầu quản trị CLB",
+    "text": "Mục Yêu cầu quản trị tiếp nhận đề nghị chuyển chủ nhiệm và giải thể từ CLB để CTSV xem xét theo phạm vi phụ trách.",
+    "steps": [
+      "Vào Câu lạc bộ, mở tab Yêu cầu rồi chọn Yêu cầu quản trị.",
+      "Mở đúng hồ sơ, kiểm tra loại yêu cầu, lý do và thông tin người được đề nghị nếu là chuyển chủ nhiệm.",
+      "Đọc hệ quả của quyết định trong hộp xác nhận. Sau khi xử lý, kiểm tra kết quả trên hồ sơ và đối chiếu tab Lãnh đạo CLB khi cần."
+    ],
+    "targetKey": "affairs-governance",
+    "buttonLabel": "Mở Yêu cầu quản trị CLB",
+    "aliases": ["yêu cầu quản trị", "duyệt giải thể", "duyệt chuyển chủ nhiệm"],
+    "defaultForScreen": true
+  },
+  {
+    "id": "club-event-tasks",
+    "audience": "clubhub",
+    "screen": "club-contributions",
+    "label": "Nhiệm vụ & đóng góp của CLB",
+    "text": "Tab này gom tuyển dụng và phân công cho các sự kiện của CLB trong học kỳ đang chọn. Nhiệm vụ cấp trường nằm ở một trang riêng.",
+    "steps": [
+      "Vào CLB của tôi, chọn CLB và học kỳ. Trong Nhiệm vụ & đóng góp, lọc Tất cả, Tuyển dụng hoặc Phân công.",
+      "Mở một sự kiện. Tuyển dụng và duyệt đơn cho biết vị trí và hồ sơ ứng tuyển. Thao tác ứng tuyển hoặc duyệt chỉ xuất hiện khi đợt tuyển và quyền của bạn cho phép.",
+      "Trong Phân công và minh chứng, người được giao xem việc của mình, xác nhận hoặc gửi minh chứng khi có thao tác tương ứng. Người phụ trách xử lý theo quyền; việc gửi minh chứng chưa đồng nghĩa đã được ghi XP."
+    ],
+    "targetKey": "club-contributions",
+    "buttonLabel": "Mở Nhiệm vụ & đóng góp của CLB",
+    "aliases": [
+      "nhiệm vụ đóng góp",
+      "nhiệm vụ và đóng góp",
+      "nhiệm vụ sự kiện clb",
+      "tuyển staff",
+      "phân công và minh chứng"
+    ],
+    "clubPermission": "view",
+    "defaultForScreen": true
+  },
+  {
+    "id": "club-workspace-home",
+    "audience": "clubhub",
+    "screen": "club-home",
+    "label": "Trang chủ workspace CLB",
+    "text": "Trang chủ workspace là điểm vào để xem lịch hoạt động, thông tin CLB và các mục tương ứng với quyền của bạn.",
+    "steps": [
+      "Mở CLB của tôi rồi chọn CLB đã được cấp quyền.",
+      "Kiểm tra vai trò bên cạnh tên CLB và chọn đúng học kỳ. Khi đổi CLB, quyền ở CLB trước không tự chuyển sang CLB mới."
+    ],
+    "targetKey": "club-home",
+    "buttonLabel": "Mở Trang chủ workspace CLB",
+    "aliases": [
+      "trang chủ workspace",
+      "trang chủ clb",
+      "tổng quan clb"
+    ],
+    "clubPermission": "view"
+  },
+  {
+    "id": "club-activity-list",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Hoạt động trong workspace CLB",
+    "text": "Mục Hoạt động trong workspace hiển thị hoạt động của CLB theo học kỳ và quyền xem.",
+    "steps": [
+      "Chọn đúng học kỳ và mở chi tiết một hoạt động. Các mục lịch, điểm danh, tài liệu, phân công hoặc recap có thể thay đổi theo hoạt động và quyền.",
+      "Để tham gia một sự kiện, kiểm tra đối tượng và trạng thái mở đăng ký ở chi tiết. Các thao tác quản lý chỉ hiện cho người có quyền."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động trong workspace CLB",
+    "aliases": [
+      "tab hoạt động của clb",
+      "danh sách hoạt động clb",
+      "xem hoạt động của clb"
+    ],
+    "clubPermission": "view"
+  },
+  {
+    "id": "club-member-list",
+    "audience": "clubhub",
+    "screen": "club-members",
+    "label": "Danh sách thành viên CLB",
+    "text": "Mục Thành viên hiển thị người tham gia CLB theo quyền và học kỳ đang xem.",
+    "steps": [
+      "Mở Thành viên trong workspace. Tìm người hoặc xem vai trò được hiển thị.",
+      "Duyệt đơn, mời thành viên và quản lý vai trò dùng quyền khác nhau."
+    ],
+    "targetKey": "club-members",
+    "buttonLabel": "Mở Danh sách thành viên CLB",
+    "aliases": [
+      "danh sách thành viên clb",
+      "tab thành viên",
+      "xem thành viên"
+    ],
+    "clubPermission": "view"
+  },
+  {
+    "id": "club-roles",
+    "audience": "clubhub",
+    "screen": "club-members",
+    "label": "Quản lý vai trò và quyền trong CLB",
+    "text": "Người có quyền quản lý vai trò dùng mục Thành viên để kiểm tra vai trò và quyền được giao trong từng CLB.",
+    "steps": [
+      "Chọn đúng CLB và học kỳ rồi vào Thành viên. Mở phần quản lý vai trò nếu tài khoản có quyền.",
+      "Đối chiếu người nhận, vai trò và quyền được giao trước khi lưu. Khi hệ thống từ chối, kiểm tra quyền của chính bạn ở CLB này."
+    ],
+    "targetKey": "club-members",
+    "buttonLabel": "Mở Quản lý vai trò và quyền trong CLB",
+    "aliases": [
+      "phân quyền clb",
+      "bổ nhiệm thành viên",
+      "quản lý vai trò clb",
+      "thu hồi quyền clb"
+    ],
+    "clubPermission": "manage"
+  },
+  {
+    "id": "club-profile",
+    "audience": "clubhub",
+    "screen": "club-page",
+    "label": "Chỉnh sửa trang công khai của CLB",
+    "text": "Để đổi giới thiệu, logo hoặc ảnh bìa của CLB, mở Trang CLB trong workspace. Quyền sửa nội dung và quyền cập nhật ảnh có thể được giao riêng.",
+    "steps": [
+      "Mở workspace của CLB, vào Trang CLB và xem phần thông tin hoặc hình ảnh mà giao diện cho phép sửa.",
+      "Kiểm tra bản xem trước và lưu thay đổi. Muốn xem dưới góc nhìn sinh viên, mở trang CLB từ danh sách Câu lạc bộ."
+    ],
+    "targetKey": "club-page",
+    "buttonLabel": "Mở Trang CLB",
+    "aliases": [
+      "trang clb",
+      "sửa trang clb",
+      "đổi logo clb",
+      "đổi ảnh bìa clb",
+      "sửa giới thiệu clb"
+    ],
+    "clubPermission": "club-profile"
+  },
+  {
+    "id": "club-declaration-review",
+    "audience": "clubhub",
+    "screen": "club-declarations",
+    "label": "Xử lý trải nghiệm tự khai gửi qua CLB",
+    "text": "Đây là hàng đợi trải nghiệm sinh viên gửi qua CLB. Xử lý của CLB và quyết định điểm của CTSV là hai bước riêng.",
+    "steps": [
+      "Mở Trải nghiệm tự khai trong workspace, chọn hồ sơ và đọc nội dung, minh chứng cùng phiên bản hiện hành.",
+      "Dùng thao tác phản hồi hoặc chuyển CTSV khi trang cho phép. Sinh viên tự khai hồ sơ mới từ Trải nghiệm tự khai cá nhân."
+    ],
+    "targetKey": "club-declarations",
+    "buttonLabel": "Mở Xử lý trải nghiệm tự khai gửi qua CLB",
+    "aliases": [
+      "trải nghiệm tự khai của clb",
+      "xét trải nghiệm qua clb",
+      "clb chuyển trải nghiệm lên ctsv"
+    ],
+    "clubPermission": "club-declaration"
+  },
+  {
+    "id": "club-finance",
+    "audience": "clubhub",
+    "screen": "club-finance",
+    "label": "Tài chính VND của CLB",
+    "text": "Mục Tài chính theo dõi các khoản bằng VND của CLB. Quỹ XP phục vụ ghi điểm hoạt động có nghiệp vụ riêng.",
+    "steps": [
+      "Chọn đúng CLB, học kỳ và kiểm tra quyền xem tài chính.",
+      "Đọc trạng thái hồ sơ trước khi cập nhật. Nếu cần soạn hoặc gửi hồ sơ tài chính, kiểm tra quyền tương ứng với loại hồ sơ trên màn hình."
+    ],
+    "targetKey": "club-finance",
+    "buttonLabel": "Mở Tài chính VND của CLB",
+    "aliases": [
+      "tab tài chính clb",
+      "tài chính vnd clb",
+      "xem ngân sách vnd clb"
+    ],
+    "clubPermission": "club.finance.read"
+  },
+  {
+    "id": "invitations",
+    "audience": "clubhub",
+    "screen": "clubs",
+    "label": "Lời mời và đơn gia nhập của tôi",
+    "text": "CLB của tôi là nơi xem các workspace đã có quyền và theo dõi đơn hoặc lời mời gia nhập.",
+    "steps": [
+      "Mở CLB của tôi và xem Đơn của tôi hoặc lời mời nếu có.",
+      "Đọc tên CLB và tình trạng. Chấp nhận, từ chối hoặc rút đơn khi hệ thống còn cho phép."
+    ],
+    "targetKey": "my-clubs",
+    "buttonLabel": "Mở Lời mời và đơn gia nhập của tôi",
+    "aliases": [
+      "lời mời vào clb",
+      "đơn gia nhập của tôi",
+      "chấp nhận lời mời clb",
+      "rút đơn gia nhập"
+    ]
+  },
+  {
+    "id": "study-calendar",
+    "audience": "clubhub",
+    "screen": "study-schedule",
+    "label": "Thời khóa biểu",
+    "text": "Thời khóa biểu là màn hình lịch học, tách khỏi Lịch tham gia hoạt động của ClubHub.",
+    "steps": [
+      "Mở Thời khóa biểu và xem dữ liệu theo tuần. Chọn tuần cần kiểm tra.",
+      "Muốn xem sự kiện đã đăng ký, dùng Lịch tham gia."
+    ],
+    "targetKey": "study-schedule",
+    "buttonLabel": "Mở Thời khóa biểu",
+    "aliases": [
+      "thời khóa biểu",
+      "lịch học",
+      "xem lịch học"
+    ]
+  },
+  {
+    "id": "discover-home",
+    "audience": "clubhub",
+    "screen": "home",
+    "label": "Khám phá ClubHub",
+    "text": "Trang Khám phá gợi ý CLB và hoạt động để sinh viên bắt đầu tìm cộng đồng và sự kiện phù hợp.",
+    "steps": [
+      "Dùng nhóm lĩnh vực hoặc ô tìm kiếm ở phần CLB. Với hoạt động, chọn trạng thái và mở chi tiết."
+    ],
+    "targetKey": "home",
+    "buttonLabel": "Mở Khám phá ClubHub",
+    "aliases": [
+      "trang khám phá",
+      "hoạt động dành cho bạn",
+      "clb dành cho bạn"
+    ],
+    "defaultForScreen": true
+  },
+  {
+    "id": "notifications",
+    "audience": "clubhub",
+    "screen": "home",
+    "label": "Thông báo ClubHub",
+    "text": "Mở biểu tượng chuông ở thanh điều hướng hoặc cạnh tài khoản trong workspace.",
+    "steps": [
+      "Mở thông báo để đọc nội dung và xem liên kết liên quan nếu thông báo có đính kèm.",
+      "Nếu không có thông báo, kiểm tra tài khoản đang dùng và tải lại danh sách khi cần."
+    ],
+    "targetKey": null,
+    "buttonLabel": null,
+    "aliases": [
+      "thông báo clubhub",
+      "chuông thông báo",
+      "xem thông báo"
+    ]
+  },
+  {
+    "id": "account-session",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Tài khoản và đăng xuất ClubHub",
+    "text": "Menu tài khoản là nơi xem thông tin phiên làm việc và đăng xuất khỏi ClubHub.",
+    "steps": [
+      "Mở menu cạnh ảnh đại diện hoặc tên tài khoản rồi chọn Đăng xuất. Chờ hệ thống xử lý trước khi đăng nhập bằng tài khoản khác."
+    ],
+    "targetKey": null,
+    "buttonLabel": null,
+    "aliases": [
+      "đăng xuất",
+      "đổi tài khoản",
+      "thoát tài khoản"
+    ]
+  },
+  {
+    "id": "work-queue",
+    "audience": "affairs",
+    "screen": "school-work",
+    "label": "Việc cần xử lý",
+    "text": "Việc cần xử lý tập trung công việc CTSV theo trạng thái và phạm vi đang chọn.",
+    "steps": [
+      "Dùng Cần xử lý, Đang chờ phản hồi, Đã xử lý hoặc Số liệu tổng quan.",
+      "Mở hồ sơ gốc trước khi quyết định. Nếu danh sách trống, kiểm tra campus, kỳ và bộ lọc."
+    ],
+    "targetKey": "affairs-work",
+    "buttonLabel": "Mở Việc cần xử lý",
+    "aliases": [
+      "việc cần xử lý",
+      "hàng đợi ctsv",
+      "đang chờ phản hồi"
+    ],
+    "view": "actionable",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-periods",
+    "audience": "affairs",
+    "screen": "school-terms",
+    "label": "Học kỳ",
+    "text": "Mục Học kỳ dùng để xem và quản lý danh mục các kỳ theo quyền CTSV.",
+    "steps": [
+      "Mở Học kỳ & sinh viên → Học kỳ. Đối chiếu mã kỳ và ngày bắt đầu, kết thúc trước khi cập nhật.",
+      "Để nhập danh sách sinh viên vào một kỳ, chuyển sang tab Danh sách sinh viên."
+    ],
+    "targetKey": "affairs-periods",
+    "buttonLabel": "Mở Học kỳ",
+    "aliases": [
+      "mở học kỳ",
+      "tạo học kỳ",
+      "quản lý học kỳ",
+      "danh mục học kỳ"
+    ],
+    "view": "periods",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-deadlines",
+    "audience": "affairs",
+    "screen": "school-terms",
+    "label": "Deadline học kỳ",
+    "text": "Tab Deadline dùng để tra cứu mốc hạn thuộc phạm vi học kỳ được chọn.",
+    "steps": [
+      "Mở Học kỳ & sinh viên → Deadline, kiểm tra mốc áp dụng và kỳ đang xem. Kiểm tra thêm hạn riêng trên hồ sơ nếu có."
+    ],
+    "targetKey": "affairs-deadlines",
+    "buttonLabel": "Mở Deadline học kỳ",
+    "aliases": [
+      "deadline học kỳ",
+      "hạn nộp đầu kỳ",
+      "quản lý deadline"
+    ],
+    "view": "deadlines",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-rollover",
+    "audience": "affairs",
+    "screen": "school-terms",
+    "label": "Chuyển kỳ",
+    "text": "Mục Chuyển kỳ giúp CTSV theo dõi các tác vụ và phạm vi chuyển kỳ. Chuyển kỳ CLB và kế nhiệm còn có dữ liệu trong chi tiết CLB.",
+    "steps": [
+      "Chọn kỳ và campus đúng phạm vi. Kiểm tra roster và bản xem trước khi xác nhận thao tác nếu có.",
+      "Kiểm tra lại kết quả hoặc lỗi được hiển thị sau khi hệ thống xử lý."
+    ],
+    "targetKey": "affairs-rollover",
+    "buttonLabel": "Mở Chuyển kỳ",
+    "aliases": [
+      "chuyển kỳ",
+      "rollover",
+      "xem trước chuyển học kỳ"
+    ],
+    "view": "rollover",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-club-registry",
+    "audience": "affairs",
+    "screen": "school-clubs",
+    "label": "Danh sách CLB",
+    "text": "Danh sách CLB dùng để tìm CLB theo phạm vi và mở hồ sơ từng CLB.",
+    "steps": [
+      "Vào Câu lạc bộ → Danh sách CLB. Chọn CLB để xem thông tin, lãnh đạo và các phần được phép.",
+      "Hồ sơ xin thành lập hoặc đề xuất thay đổi có hàng đợi riêng ở Hồ sơ & yêu cầu."
+    ],
+    "targetKey": "affairs-registry",
+    "buttonLabel": "Mở Danh sách CLB",
+    "aliases": [
+      "danh sách clb ctsv",
+      "danh mục clb",
+      "xem chi tiết clb ctsv"
+    ],
+    "view": "registry",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-leadership",
+    "audience": "affairs",
+    "screen": "school-clubs",
+    "label": "Lãnh đạo và kế nhiệm CLB",
+    "text": "Mục Lãnh đạo theo dõi các việc liên quan vai trò lãnh đạo CLB. Một số thao tác kế nhiệm nằm trong chi tiết CLB.",
+    "steps": [
+      "Chọn CLB và học kỳ rồi đối chiếu hồ sơ, người đề cử và trạng thái. Kiểm tra chi tiết Chuyển kỳ & kế nhiệm khi cần."
+    ],
+    "targetKey": "affairs-leadership",
+    "buttonLabel": "Mở Lãnh đạo và kế nhiệm CLB",
+    "aliases": [
+      "lãnh đạo clb",
+      "kế nhiệm clb",
+      "chuyển chủ nhiệm",
+      "đề cử khôi phục"
+    ],
+    "view": "leadership",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-xp-budget",
+    "audience": "affairs",
+    "screen": "school-clubs",
+    "label": "Ngân sách điểm của CLB",
+    "text": "Ngân sách điểm theo dõi phần phân bổ điểm cho CLB. Điểm chính thức của sinh viên chỉ xuất hiện sau bước ghi nhận hợp lệ.",
+    "steps": [
+      "Mở Câu lạc bộ → Ngân sách điểm. Lọc theo kỳ và CLB, rồi đối chiếu loại quỹ, số liệu và lịch sử trước khi quyết định."
+    ],
+    "targetKey": "affairs-xp-budget",
+    "buttonLabel": "Mở Ngân sách điểm của CLB",
+    "aliases": [
+      "ngân sách điểm clb",
+      "quỹ xp của clb",
+      "cấp quỹ điểm"
+    ],
+    "view": "bonus",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-vnd",
+    "audience": "affairs",
+    "screen": "school-clubs",
+    "label": "Tài chính VND ở CTSV",
+    "text": "Tab Tài chính VND theo dõi hồ sơ tài chính tiền tệ theo phạm vi được phân công.",
+    "steps": [
+      "Chọn CLB và kỳ, mở hồ sơ phù hợp để đọc số liệu và trạng thái. Kiểm tra tài liệu đính kèm khi hồ sơ có."
+    ],
+    "targetKey": "affairs-vnd",
+    "buttonLabel": "Mở Tài chính VND ở CTSV",
+    "aliases": [
+      "tài chính vnd",
+      "xét tài chính clb",
+      "tài chính ctsv"
+    ],
+    "view": "finance",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-activity-manage",
+    "audience": "affairs",
+    "screen": "school-activities",
+    "label": "Hoạt động cấp trường",
+    "text": "Tab Hoạt động cấp trường dùng để quản lý sự kiện do trường tổ chức và các trường hợp bàn giao CLB.",
+    "steps": [
+      "Mở Hoạt động → Hoạt động cấp trường, chọn campus và xem chi tiết sự kiện.",
+      "Theo dõi cấu hình tổ chức, bàn giao và vận hành bằng thao tác hợp lệ theo trạng thái của hoạt động."
+    ],
+    "targetKey": "affairs-campus-events",
+    "buttonLabel": "Mở Hoạt động cấp trường",
+    "aliases": [
+      "tạo hoạt động cấp trường",
+      "tổ chức hoạt động cấp trường",
+      "tab hoạt động cấp trường",
+      "bàn giao hoạt động"
+    ],
+    "view": "school",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-campus-maps",
+    "audience": "affairs",
+    "screen": "school-activities",
+    "label": "Sơ đồ campus của CTSV",
+    "text": "Tab Sơ đồ campus hiển thị sơ đồ địa điểm theo campus để đối chiếu với công tác tổ chức và đặt chỗ.",
+    "steps": [
+      "Chọn campus thích hợp và xem khu vực, địa điểm trên sơ đồ. Để xử lý một yêu cầu đặt, mở Đặt địa điểm & thiết bị."
+    ],
+    "targetKey": "affairs-campus-maps",
+    "buttonLabel": "Mở Sơ đồ campus của CTSV",
+    "aliases": [
+      "sơ đồ campus",
+      "bản đồ cơ sở",
+      "xem sơ đồ địa điểm"
+    ],
+    "view": "campus-maps",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-engagement",
+    "audience": "affairs",
+    "screen": "school-monitoring",
+    "label": "Gắn kết sinh viên",
+    "text": "Mục Gắn kết sinh viên dùng để theo dõi chỉ số theo nhóm sinh viên, campus và học kỳ.",
+    "steps": [
+      "Chọn phạm vi rồi kiểm tra danh sách hoặc biểu đồ. Nếu xuất báo cáo, đối chiếu bộ lọc đang chọn trước khi tải."
+    ],
+    "targetKey": "affairs-engagement",
+    "buttonLabel": "Mở Gắn kết sinh viên",
+    "aliases": [
+      "gắn kết sinh viên",
+      "radar sinh viên",
+      "thống kê gắn kết"
+    ],
+    "view": "engagement",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-anomalies",
+    "audience": "affairs",
+    "screen": "school-monitoring",
+    "label": "Bất thường và điều chỉnh",
+    "text": "Tab Bất thường giúp rà soát đóng góp cần kiểm tra và đối chiếu nguồn ghi nhận gốc.",
+    "steps": [
+      "Mở trường hợp cụ thể, đọc học kỳ, nguồn và số liệu gốc. Chỉ dùng thao tác điều chỉnh hoặc đảo khi có quyền và có căn cứ."
+    ],
+    "targetKey": "affairs-anomalies",
+    "buttonLabel": "Mở Bất thường và điều chỉnh",
+    "aliases": [
+      "bất thường",
+      "điều chỉnh bút toán",
+      "đảo điểm"
+    ],
+    "view": "anomalies",
+    "defaultForScreen": true
+  },
+  {
+    "id": "school-policy-history",
+    "audience": "affairs",
+    "screen": "school-policies",
+    "label": "Lịch sử phiên bản chính sách XP",
+    "text": "Mục Lịch sử phiên bản cung cấp các phiên bản chính sách để tra cứu khi đối soát.",
+    "steps": [
+      "Đối chiếu kỳ, trạng thái, phiên bản và thời điểm hiệu lực. Để xem thiết lập hiện hành, mở Chính sách hiệu lực."
+    ],
+    "targetKey": "affairs-policy-history",
+    "buttonLabel": "Mở Lịch sử phiên bản chính sách XP",
+    "aliases": [
+      "lịch sử phiên bản chính sách",
+      "chính sách phiên bản cũ",
+      "lịch sử xp policy"
+    ],
+    "view": "history",
+    "defaultForScreen": true
+  },
+  {
+    "id": "admin-identity",
+    "audience": "admin",
+    "screen": "system-configuration",
+    "label": "Cấu hình định danh",
+    "text": "Mục Định danh tập trung các thiết lập đăng nhập và định danh được hiển thị cho quản trị hệ thống.",
+    "steps": [
+      "Mở Cấu hình & tích hợp → Định danh và đối chiếu giá trị, phạm vi trước khi sửa."
+    ],
+    "targetKey": "admin-identity",
+    "buttonLabel": "Mở Cấu hình định danh",
+    "aliases": [
+      "tab định danh",
+      "cấu hình định danh",
+      "cấu hình đăng nhập"
+    ],
+    "view": "identity",
+    "defaultForScreen": true
+  },
+  {
+    "id": "admin-timetable",
+    "audience": "admin",
+    "screen": "system-configuration",
+    "label": "Cấu hình thời khóa biểu",
+    "text": "Tab Thời khóa biểu dành cho các thiết lập liên quan dữ liệu lịch học trên Admin.",
+    "steps": [
+      "Mở Cấu hình & tích hợp → Thời khóa biểu. Kiểm tra nguồn và kết quả trên giao diện trước khi xác nhận thay đổi."
+    ],
+    "targetKey": "admin-timetable",
+    "buttonLabel": "Mở Cấu hình thời khóa biểu",
+    "aliases": [
+      "cấu hình thời khóa biểu",
+      "cấu hình lịch học"
+    ],
+    "view": "timetable",
+    "defaultForScreen": true
+  },
+  {
+    "id": "admin-campus-map",
+    "audience": "admin",
+    "screen": "system-configuration",
+    "label": "Cấu hình sơ đồ campus",
+    "text": "Tab Sơ đồ campus của Admin phục vụ thiết lập sơ đồ theo campus.",
+    "steps": [
+      "Chọn campus cần cấu hình và kiểm tra sơ đồ hiện tại. Dùng thao tác cập nhật nếu tài khoản được phép."
+    ],
+    "targetKey": "admin-campus-map",
+    "buttonLabel": "Mở Cấu hình sơ đồ campus",
+    "aliases": [
+      "cấu hình sơ đồ campus",
+      "bản đồ campus admin"
+    ],
+    "view": "campus-maps",
+    "defaultForScreen": true
+  },
+  {
+    "id": "admin-verifiers",
+    "audience": "admin",
+    "screen": "system-configuration",
+    "label": "Phân công xác minh",
+    "text": "Tab Phân công xác minh là nơi quản trị xem và thiết lập người phụ trách xác minh theo phạm vi giao diện.",
+    "steps": [
+      "Chọn đúng phạm vi, kiểm tra người được phân công và trạng thái trước khi lưu."
+    ],
+    "targetKey": "admin-verifiers",
+    "buttonLabel": "Mở Phân công xác minh",
+    "aliases": [
+      "phân công xác minh",
+      "thiết lập người xác minh",
+      "cấu hình verifier"
+    ],
+    "view": "verifiers",
+    "defaultForScreen": true
+  },
+  {
     "id": "activity-find",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "activities",
     "label": "Tìm hoạt động",
     "text": "Mở Hoạt động, dùng tìm kiếm hoặc bộ lọc, rồi mở chi tiết để xem lịch, đối tượng và điều kiện tham gia.",
+    "steps": [
+      "Vào Hoạt động và nhập tên hoặc từ khóa để thu hẹp danh sách.",
+      "Mở thẻ hoạt động để xem lịch, địa điểm, đối tượng tham gia và tình trạng đăng ký."
+    ],
     "targetKey": "activities",
     "buttonLabel": "Mở Hoạt động",
     "aliases": [
@@ -22,6 +638,10 @@
     "screen": "activities",
     "label": "Đăng ký hoạt động",
     "text": "Chọn hoạt động, xem điều kiện và hạn đăng ký rồi bấm Đăng ký nếu nút khả dụng. Sau khi đăng ký, xem lại trong Lịch tham gia.",
+    "steps": [
+      "Mở chi tiết hoạt động và kiểm tra đối tượng được đăng ký, thời hạn và số chỗ còn lại.",
+      "Bấm Đăng ký nếu nút đang khả dụng. Vào Lịch tham gia để kiểm tra hoạt động đã được ghi nhận."
+    ],
     "targetKey": "activities",
     "buttonLabel": "Tìm hoạt động để đăng ký",
     "aliases": [
@@ -34,10 +654,15 @@
   },
   {
     "id": "schedule-view",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "schedule",
     "label": "Xem lịch tham gia",
     "text": "Mở Lịch tham gia để xem các hoạt động đã đăng ký. Chọn hoạt động để kiểm tra thông tin mới nhất.",
+    "steps": [
+      "Mở Lịch tham gia và tìm hoạt động đã đăng ký.",
+      "Mở chi tiết để đối chiếu thời gian, địa điểm và thông tin điểm danh nếu có."
+    ],
     "targetKey": "schedule",
     "buttonLabel": "Mở Lịch tham gia",
     "aliases": [
@@ -52,6 +677,10 @@
     "screen": "schedule",
     "label": "Hủy đăng ký hoạt động",
     "text": "Mở Lịch tham gia và chọn hoạt động. Kiểm tra hạn hủy rồi dùng nút hủy nếu hoạt động còn cho phép.",
+    "steps": [
+      "Vào Lịch tham gia và mở hoạt động cần hủy.",
+      "Kiểm tra còn trong thời hạn hủy. Bấm Hủy đăng ký khi trang cho phép và kiểm tra lại lịch sau khi xác nhận."
+    ],
     "targetKey": "schedule",
     "buttonLabel": "Mở Lịch tham gia",
     "aliases": [
@@ -67,6 +696,11 @@
     "screen": "schedule",
     "label": "Điểm danh hoạt động",
     "text": "Mở hoạt động đã đăng ký và vào tab Điểm danh khi phiên đã mở. Làm theo điều kiện hiển thị trên trang của phiên.",
+    "steps": [
+      "Mở hoạt động đã đăng ký rồi vào tab Điểm danh.",
+      "Chọn đúng phiên đã mở và làm theo yêu cầu trên trang. Nếu tab hoặc nút chưa hiện, kiểm tra tình trạng đăng ký và khung giờ của phiên.",
+      "Nếu ban tổ chức cung cấp mã QR dùng chung, quét bằng ClubHub Mobile, kiểm tra hoạt động và phiên hiển thị, rồi xác nhận. Phiên tại chỗ có thể yêu cầu quyền vị trí."
+    ],
     "targetKey": "schedule",
     "buttonLabel": "Mở Lịch tham gia",
     "aliases": [
@@ -79,10 +713,15 @@
   },
   {
     "id": "club-find",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "clubs",
     "label": "Tìm hoặc gia nhập CLB",
     "text": "Mở danh sách Câu lạc bộ, chọn CLB rồi xem điều kiện gia nhập. Nếu CLB đang nhận đơn, dùng nút trên trang CLB để gửi đăng ký.",
+    "steps": [
+      "Vào Câu lạc bộ và tìm theo tên hoặc dùng bộ lọc.",
+      "Mở trang CLB để xem mô tả và điều kiện gia nhập. Nếu đang tuyển và tài khoản đủ điều kiện, gửi đơn ngay tại trang."
+    ],
     "targetKey": "clubs",
     "buttonLabel": "Mở Câu lạc bộ",
     "aliases": [
@@ -100,6 +739,10 @@
     "screen": "clubs",
     "label": "Xem CLB của tôi",
     "text": "Mở CLB của tôi để xem CLB bạn đang tham gia và kiểm tra trạng thái đơn gia nhập.",
+    "steps": [
+      "Vào CLB của tôi để xem CLB đã tham gia.",
+      "Kiểm tra trạng thái đơn gia nhập. Chọn CLB đã có quyền truy cập để mở không gian làm việc."
+    ],
     "targetKey": "my-clubs",
     "buttonLabel": "Mở CLB của tôi",
     "aliases": [
@@ -115,6 +758,11 @@
     "screen": "clubs",
     "label": "Đăng ký thành lập CLB",
     "text": "Mở CLB của tôi, vào Đơn thành lập CLB, rồi chọn Đăng ký mở CLB nếu tài khoản đủ điều kiện. Điền hồ sơ và kiểm tra thông tin người được đề xuất trước khi gửi CTSV.",
+    "steps": [
+      "Mở CLB của tôi rồi chọn Đơn thành lập CLB.",
+      "Chọn Đăng ký mở CLB, điền thông tin theo biểu mẫu và đối chiếu người được đề xuất.",
+      "Kiểm tra lại hồ sơ trước khi gửi CTSV, sau đó theo dõi trạng thái hồ sơ."
+    ],
     "targetKey": "club-formation",
     "buttonLabel": "Mở Đơn thành lập CLB",
     "aliases": [
@@ -127,10 +775,16 @@
   },
   {
     "id": "declaration-submit",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "experience",
     "label": "Khai trải nghiệm cá nhân",
     "text": "Mở Trải nghiệm tự khai, tạo bản khai và nhập thông tin đúng kỳ. Đính kèm minh chứng, kiểm tra lại, rồi chọn cách gửi mà biểu mẫu hỗ trợ.",
+    "steps": [
+      "Vào Trải nghiệm tự khai và tạo bản khai mới cho đúng kỳ.",
+      "Điền thông tin trải nghiệm, ngày và minh chứng mà biểu mẫu yêu cầu.",
+      "Kiểm tra lựa chọn gửi trực tiếp hoặc qua CLB nếu khả dụng. Sau khi gửi, theo dõi trạng thái và yêu cầu bổ sung."
+    ],
     "targetKey": "declarations",
     "buttonLabel": "Mở Trải nghiệm tự khai",
     "aliases": [
@@ -143,10 +797,15 @@
   },
   {
     "id": "profile-view",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "profile",
     "label": "Xem hồ sơ và điểm trải nghiệm",
     "text": "Mở Hồ sơ để xem thông tin cá nhân và phần điểm hoặc thành tích hiển thị. Đối chiếu theo kỳ và nguồn ghi nhận tương ứng nếu có.",
+    "steps": [
+      "Mở Hồ sơ bằng tài khoản đang dùng.",
+      "Xem phần điểm và thành tích. Kiểm tra kỳ và nguồn ghi nhận nếu màn hình hiển thị thông tin này."
+    ],
     "targetKey": "profile",
     "buttonLabel": "Mở Hồ sơ",
     "aliases": [
@@ -161,10 +820,15 @@
   },
   {
     "id": "quest-join",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "quests",
     "label": "Xem nhiệm vụ cấp trường",
     "text": "Mở Nhiệm vụ cấp trường, chọn nhiệm vụ để xem điều kiện, thời hạn và cách ghi nhận tiến độ.",
+    "steps": [
+      "Mở Nhiệm vụ cấp trường và chọn nhiệm vụ bạn muốn tham gia.",
+      "Đọc tiêu chí, hạn và cách ghi nhận tiến độ trước khi dùng nút tham gia nếu có."
+    ],
     "targetKey": "quests",
     "buttonLabel": "Mở Nhiệm vụ cấp trường",
     "aliases": [
@@ -180,6 +844,10 @@
     "screen": "activities",
     "label": "Xem cuộc thi và bảng xếp hạng",
     "text": "Mở hoạt động có tổ chức cuộc thi và chọn Bảng xếp hạng nếu tab này xuất hiện. Thể thức và phần thưởng tùy từng hoạt động.",
+    "steps": [
+      "Mở trang chi tiết của hoạt động có tổ chức cuộc thi.",
+      "Xem thông tin thể thức, điểm và phần thưởng, rồi mở Bảng xếp hạng nếu hoạt động có tab này."
+    ],
     "targetKey": "activities",
     "buttonLabel": "Mở Hoạt động",
     "aliases": [
@@ -191,10 +859,12 @@
   },
   {
     "id": "report-view",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "club-reports",
     "label": "Xem báo cáo CLB",
-    "text": "Mở Báo cáo trong workspace CLB. Kiểm tra học kỳ ở đầu trang rồi chọn báo cáo bạn được phép xem.",
+    "text": "Bạn có thể tra cứu các báo cáo được phép xem trong học kỳ đã chọn.",
+    "steps": ["Vào Báo cáo của CLB và chọn học kỳ ở đầu workspace.", "Chọn đúng báo cáo trong danh sách. Quyền xem phụ thuộc loại hồ sơ, người tạo và trạng thái. Thành viên thường xem được báo cáo thông thường đã duyệt.", "Nếu chưa thấy báo cáo, kiểm tra lại kỳ và bộ lọc trạng thái."],
     "targetKey": "club-reports",
     "buttonLabel": "Mở tab Báo cáo",
     "aliases": [
@@ -211,7 +881,8 @@
     "audience": "clubhub",
     "screen": "club-reports",
     "label": "Soạn nháp báo cáo CLB",
-    "text": "Mở Báo cáo và chọn tạo báo cáo phù hợp với kỳ. Nhập nội dung, đính kèm tài liệu rồi lưu nháp. Nộp báo cáo là thao tác riêng cần quyền tương ứng.",
+    "text": "Quyền soạn nháp cho phép chuẩn bị hồ sơ để người có quyền nộp gửi duyệt.",
+    "steps": ["Mở Báo cáo của CLB. Kiểm tra học kỳ và chọn Tạo báo cáo hoặc mở bản nháp được phép chỉnh sửa.", "Chọn đúng loại báo cáo, điền các trường bắt buộc và thêm tài liệu theo mẫu.", "Bấm Lưu nháp, sau đó mở lại hồ sơ để kiểm tra nội dung."],
     "targetKey": "club-reports",
     "buttonLabel": "Mở tab Báo cáo",
     "aliases": [
@@ -229,7 +900,8 @@
     "audience": "clubhub",
     "screen": "club-reports",
     "label": "Nộp báo cáo CLB",
-    "text": "Mở Báo cáo, chọn đúng báo cáo và học kỳ, kiểm tra tài liệu rồi bấm nút gửi duyệt khi đủ điều kiện trên trang.",
+    "text": "Bạn có quyền nộp báo cáo thông thường ở CLB này. Nút trên từng hồ sơ còn phụ thuộc người lập và trạng thái.",
+    "steps": ["Mở Báo cáo, kiểm tra học kỳ rồi chọn hồ sơ do bạn lập đang ở trạng thái Nháp hoặc đã bị trả lại.", "Bổ sung các trường và tài liệu mà mẫu yêu cầu, lưu thay đổi rồi bấm Gửi duyệt trên trang hồ sơ.", "Nếu nút chưa hiện, kiểm tra hồ sơ có phải do bạn lập, kỳ có đang lưu trữ hoặc hồ sơ đã được gửi đi chưa."],
     "targetKey": "club-reports",
     "buttonLabel": "Mở tab Báo cáo",
     "aliases": [
@@ -242,11 +914,68 @@
     "clubPermission": "manage"
   },
   {
+    "id": "report-finance-view",
+    "audience": "clubhub",
+    "screen": "club-reports",
+    "label": "Xem hồ sơ tài chính CLB",
+    "text": "Danh sách tài chính và nội dung hồ sơ phụ thuộc quyền xem tại CLB này.",
+    "targetKey": "club-reports",
+    "buttonLabel": "Mở tab Báo cáo",
+    "aliases": [
+      "Xem hồ sơ tài chính CLB"
+    ],
+    "clubPermission": "club.finance.read",
+    "steps": [
+      "Mở Báo cáo và chọn đúng học kỳ.",
+      "Lọc hồ sơ tài chính rồi mở dự toán hoặc quyết toán cần xem."
+    ]
+  },
+  {
+    "id": "report-finance-draft",
+    "audience": "clubhub",
+    "screen": "club-reports",
+    "label": "Soạn dự toán hoặc quyết toán CLB",
+    "text": "Bạn có quyền soạn hồ sơ tài chính tại CLB này.",
+    "targetKey": "club-reports",
+    "buttonLabel": "Mở tab Báo cáo",
+    "aliases": [
+      "Soạn dự toán hoặc quyết toán CLB"
+    ],
+    "clubPermission": "club.finance.draft.write",
+    "steps": [
+      "Mở Báo cáo và chọn mẫu dự toán hoặc quyết toán đúng học kỳ.",
+      "Điền hạng mục, số tiền và tài liệu theo mẫu, rồi lưu nháp."
+    ]
+  },
+  {
+    "id": "report-finance-submit",
+    "audience": "clubhub",
+    "screen": "club-reports",
+    "label": "Nộp hồ sơ tài chính CLB",
+    "text": "Bạn có quyền nộp hồ sơ tài chính tại CLB này. Trang hồ sơ còn kiểm tra người lập và trạng thái.",
+    "targetKey": "club-reports",
+    "buttonLabel": "Mở tab Báo cáo",
+    "aliases": [
+      "Nộp hồ sơ tài chính CLB"
+    ],
+    "clubPermission": "club.finance.submit",
+    "steps": [
+      "Mở Báo cáo, chọn đúng học kỳ và mở dự toán hoặc quyết toán do bạn lập.",
+      "Kiểm tra hạng mục, số tiền, tài liệu và trạng thái Nháp hoặc đã bị trả lại.",
+      "Lưu các thay đổi rồi bấm Gửi duyệt. Nếu nút chưa hiện, kiểm tra lại người lập, trạng thái và học kỳ."
+    ]
+  },
+  {
     "id": "activity-propose",
     "audience": "clubhub",
     "screen": "club-activities",
     "label": "Đề xuất triển khai hoạt động",
     "text": "Mở Hoạt động của CLB rồi chọn tạo hoạt động. Nhập thông tin kế hoạch, phần điểm nếu có và nhân sự, sau đó kiểm tra trước khi gửi CTSV.",
+    "steps": [
+      "Vào Hoạt động trong workspace của đúng CLB và kiểm tra học kỳ.",
+      "Chọn tạo hoạt động, điền kế hoạch và nhân sự. Chỉ điền phần đề xuất điểm nếu hoạt động có nhu cầu.",
+      "Kiểm tra lại hồ sơ và gửi CTSV khi đáp ứng điều kiện trên biểu mẫu."
+    ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động CLB",
     "aliases": [
@@ -259,11 +988,27 @@
     "clubPermission": "manage"
   },
   {
+    "id": "activity-edit",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Kiểm tra cách sửa hoạt động CLB",
+    "text": "Mở chi tiết hoạt động trong CLB. Chỉnh thông tin chính cần quyền nội dung và phụ thuộc trạng thái, lịch sử và hồ sơ nguồn.",
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["sửa hoạt động", "edit hoạt động", "chỉnh sửa sự kiện", "đổi địa điểm hoạt động"],
+    "clubPermission": "view"
+  },
+  {
     "id": "activity-execute",
     "audience": "clubhub",
     "screen": "club-activities",
     "label": "Công bố và tổ chức hoạt động CLB",
     "text": "Trong Hoạt động CLB, mở hồ sơ đã được duyệt. Kiểm tra thông tin triển khai và đăng ký, rồi dùng thao tác công bố hoặc tổ chức nếu trạng thái cho phép.",
+    "steps": [
+      "Mở Hoạt động của CLB và chọn hồ sơ đã được duyệt.",
+      "Kiểm tra các thông tin triển khai, đăng ký và nhân sự.",
+      "Dùng nút công bố hoặc tổ chức khi trang cho phép. Kiểm tra trạng thái sau khi hoàn thành."
+    ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động CLB",
     "aliases": [
@@ -277,11 +1022,66 @@
     "clubPermission": "manage"
   },
   {
+    "id": "activity-recruitment",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "view": "recruitment",
+    "defaultForScreen": true,
+    "label": "Tuyển dụng trong hoạt động CLB",
+    "text": "Tab Tuyển dụng hiển thị các vị trí và hồ sơ ứng tuyển của hoạt động có vị trí tuyển dụng.",
+    "steps": [
+      "Trong workspace, mở Hoạt động rồi chọn đúng sự kiện.",
+      "Mở Tuyển dụng nếu tab xuất hiện. Các thao tác ứng tuyển hoặc duyệt đơn phụ thuộc đợt tuyển và quyền của bạn.",
+      "Muốn xem người đã được giao việc hoặc tình trạng minh chứng, chọn Phân công."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["tab tuyển dụng", "vị trí tuyển dụng của hoạt động", "hồ sơ ứng tuyển hoạt động"],
+    "clubPermission": "view"
+  },
+  {
+    "id": "activity-media",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "view": "media",
+    "defaultForScreen": true,
+    "label": "Xem Media của hoạt động CLB",
+    "text": "Tab Media hiển thị nội dung hình ảnh được phép xem của hoạt động. Tệp để đọc hoặc tải về có thể nằm trong tab Tài liệu.",
+    "steps": [
+      "Trong Hoạt động của CLB, mở đúng sự kiện rồi chọn Media để xem thư viện.",
+      "Nếu có quyền chỉnh sửa nội dung, bạn có thể mở trình chỉnh sửa ở tab tương ứng. Chỉ đính kèm nội dung được phép công bố."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["tab media", "media của hoạt động", "thư viện hình ảnh của hoạt động"],
+    "clubPermission": "view"
+  },
+  {
+    "id": "activity-closing",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Nộp báo cáo kết thúc hoạt động",
+    "text": "Báo cáo kết thúc nằm trong chi tiết hoạt động. Kiểm tra thống kê điểm danh, nhiệm vụ và trạng thái nộp trước khi gửi CTSV.",
+    "steps": [
+      "Mở Hoạt động của đúng CLB, vào chi tiết hoạt động và tìm mục Báo cáo kết thúc trong phần tổng kết.",
+      "Nếu hoạt động đã hoàn thành và form được mở, điền Tổng kết, có thể bổ sung Đề xuất cải thiện rồi bấm Nộp báo cáo.",
+      "Kiểm tra hạn và trạng thái. Báo cáo nộp quá hạn được lưu nhưng không đủ điều kiện duyệt. Nếu CTSV trả sửa, xem ghi chú và gửi lại khi trang cho phép."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["báo cáo kết thúc", "nộp tổng kết hoạt động", "nộp recap"],
+    "clubPermission": "manage"
+  },
+  {
     "id": "club-members",
     "audience": "clubhub",
     "screen": "club-members",
     "label": "Duyệt đơn và mời thành viên",
     "text": "Mở Thành viên của CLB để xem các đơn gia nhập và thao tác mời thành viên theo quyền được giao.",
+    "steps": [
+      "Mở Thành viên trong đúng workspace CLB.",
+      "Dùng mục đơn gia nhập để xem tình trạng đơn. Dùng chức năng mời nếu mở được theo quyền của bạn."
+    ],
     "targetKey": "club-members",
     "buttonLabel": "Mở Thành viên",
     "aliases": [
@@ -294,10 +1094,15 @@
   },
   {
     "id": "club-gifts",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "club-gifts",
     "label": "Xem phần thưởng CLB",
     "text": "Mở Kho quà để xem vật phẩm và điều kiện đổi. Hệ thống sẽ kiểm tra số điểm và điều kiện khi bạn chọn đổi.",
+    "steps": [
+      "Mở Kho quà và chọn vật phẩm bạn muốn kiểm tra.",
+      "Đọc số điểm và điều kiện đổi. Hệ thống kiểm tra điều kiện tại bước đổi quà."
+    ],
     "targetKey": "club-gifts",
     "buttonLabel": "Mở Kho quà",
     "aliases": [
@@ -310,10 +1115,15 @@
   },
   {
     "id": "club-points",
+    "defaultForScreen": true,
     "audience": "clubhub",
     "screen": "club-points",
     "label": "Xem điểm và thành tích trong CLB",
     "text": "Mở Điểm & thành tích trong workspace của CLB để kiểm tra điểm và thông tin ghi nhận tại CLB đó.",
+    "steps": [
+      "Mở Điểm & thành tích trong workspace cần kiểm tra.",
+      "Đối chiếu học kỳ, tổng điểm và nguồn ghi nhận hiển thị."
+    ],
     "targetKey": "club-points",
     "buttonLabel": "Mở Điểm & thành tích",
     "aliases": [
@@ -325,10 +1135,17 @@
   },
   {
     "id": "roster-import",
+    "defaultForScreen": true,
+    "view": "students",
     "audience": "affairs",
     "screen": "school-terms",
     "label": "Nhập danh sách sinh viên",
     "text": "Mở Học kỳ & sinh viên, chọn Danh sách sinh viên và kiểm tra đúng kỳ, campus. Tải mẫu hoặc chọn CSV phù hợp, xem bản xem trước rồi xác nhận khi dữ liệu đúng.",
+    "steps": [
+      "Mở Học kỳ & sinh viên, chọn Danh sách sinh viên và kiểm tra đúng kỳ, campus.",
+      "Tải mẫu CSV hoặc chọn CSV phù hợp. Kiểm tra lỗi và số dòng trong bản xem trước.",
+      "Chỉ xác nhận khi danh sách xem trước và phạm vi cập nhật đúng với dữ liệu cần nhập."
+    ],
     "targetKey": "roster",
     "buttonLabel": "Mở Danh sách sinh viên",
     "aliases": [
@@ -341,10 +1158,17 @@
   },
   {
     "id": "club-report-review",
+    "defaultForScreen": true,
+    "view": "reports",
     "audience": "affairs",
     "screen": "school-clubs",
     "label": "Duyệt báo cáo đầu / cuối kỳ",
     "text": "Mở Báo cáo đầu / cuối kỳ trong Câu lạc bộ, chọn đúng học kỳ và hồ sơ cần xử lý. Đọc nội dung và tệp đính kèm trước khi duyệt hoặc yêu cầu sửa.",
+    "steps": [
+      "Mở Câu lạc bộ → Báo cáo đầu / cuối kỳ và chọn đúng kỳ.",
+      "Mở hồ sơ, đọc nội dung, minh chứng và trạng thái trước khi quyết định.",
+      "Dùng thao tác duyệt hoặc yêu cầu sửa mà trang hiển thị cho hồ sơ."
+    ],
     "targetKey": "affairs-club-reports",
     "buttonLabel": "Mở Báo cáo đầu / cuối kỳ",
     "aliases": [
@@ -358,10 +1182,16 @@
   },
   {
     "id": "club-application-review",
+    "defaultForScreen": true,
+    "view": "requests",
     "audience": "affairs",
     "screen": "school-clubs",
     "label": "Xem hồ sơ thành lập CLB",
     "text": "Mở Hồ sơ & yêu cầu trong Câu lạc bộ. Chọn hồ sơ, kiểm tra người đề xuất và thông tin CLB rồi thực hiện quyết định theo trạng thái.",
+    "steps": [
+      "Mở Câu lạc bộ → Hồ sơ & yêu cầu, rồi tìm đơn cần xử lý.",
+      "Kiểm tra người đề xuất, thông tin CLB và trạng thái. Chọn quyết định phù hợp nếu có quyền."
+    ],
     "targetKey": "affairs-club-requests",
     "buttonLabel": "Mở Hồ sơ & yêu cầu",
     "aliases": [
@@ -374,10 +1204,17 @@
   },
   {
     "id": "activity-review",
+    "defaultForScreen": true,
+    "view": "club",
     "audience": "affairs",
     "screen": "school-activities",
     "label": "Duyệt đề xuất hoạt động CLB",
     "text": "Mở Hoạt động CLB và tìm hồ sơ đề xuất. Kiểm tra kế hoạch, nhân sự và phần điểm nếu có trước khi đưa ra quyết định.",
+    "steps": [
+      "Mở Hoạt động CLB và chọn hồ sơ theo phạm vi của mình.",
+      "Đối chiếu kế hoạch, nhân sự và đề xuất điểm nếu có.",
+      "Ghi nhận quyết định trên hồ sơ nếu đang ở trạng thái cho phép xử lý."
+    ],
     "targetKey": "affairs-activities",
     "buttonLabel": "Mở Hoạt động CLB",
     "aliases": [
@@ -390,10 +1227,16 @@
   },
   {
     "id": "booking-review",
+    "defaultForScreen": true,
+    "view": "bookings",
     "audience": "affairs",
     "screen": "school-activities",
     "label": "Xem đặt địa điểm và thiết bị",
     "text": "Mở Đặt địa điểm & thiết bị, chọn yêu cầu và đối chiếu địa điểm, phiên, lịch khả dụng và trạng thái.",
+    "steps": [
+      "Mở Đặt địa điểm & thiết bị, tìm đúng yêu cầu và phiên hoạt động.",
+      "Đối chiếu địa điểm, khung giờ khả dụng và trạng thái trước khi xử lý."
+    ],
     "targetKey": "affairs-bookings",
     "buttonLabel": "Mở Đặt địa điểm & thiết bị",
     "aliases": [
@@ -406,10 +1249,16 @@
   },
   {
     "id": "declaration-review",
+    "defaultForScreen": true,
     "audience": "affairs",
     "screen": "school-experience",
     "label": "Duyệt trải nghiệm tự khai",
     "text": "Mở Trải nghiệm tự khai và chọn bản khai. Kiểm tra minh chứng, kỳ và trạng thái. Dùng thao tác duyệt, trả sửa hoặc từ chối nếu hồ sơ đang cho phép.",
+    "steps": [
+      "Mở Trải nghiệm tự khai, chọn bản khai đúng kỳ.",
+      "Đọc nội dung và minh chứng rồi kiểm tra trạng thái hiện tại.",
+      "Chọn duyệt, trả sửa hoặc từ chối theo thao tác trang đang cung cấp."
+    ],
     "targetKey": "affairs-declarations",
     "buttonLabel": "Mở Trải nghiệm tự khai",
     "aliases": [
@@ -422,10 +1271,16 @@
   },
   {
     "id": "xp-policy",
+    "defaultForScreen": true,
+    "view": "effective",
     "audience": "affairs",
     "screen": "school-policies",
     "label": "Xem thang điểm và chính sách",
     "text": "Mở Thang điểm & chính sách để kiểm tra phiên bản đang có hiệu lực. Chọn Lịch sử phiên bản khi cần đối chiếu thay đổi.",
+    "steps": [
+      "Mở Thang điểm & chính sách và kiểm tra kỳ, phạm vi áp dụng.",
+      "Đối chiếu phiên bản đang có hiệu lực. Mở Lịch sử phiên bản để xem thay đổi nếu cần."
+    ],
     "targetKey": "affairs-policies",
     "buttonLabel": "Mở Thang điểm & chính sách",
     "aliases": [
@@ -439,10 +1294,16 @@
   },
   {
     "id": "affairs-quests",
+    "defaultForScreen": true,
+    "view": "quests",
     "audience": "affairs",
     "screen": "school-activities",
     "label": "Quản lý nhiệm vụ cấp trường",
     "text": "Mở Nhiệm vụ & chiến dịch. Kiểm tra học kỳ, campus, tiêu chí và thời hạn của nhiệm vụ trước khi dùng thao tác công bố trên màn hình.",
+    "steps": [
+      "Mở Nhiệm vụ & chiến dịch và chọn đúng campus, học kỳ.",
+      "Kiểm tra tiêu chí, hạn và cấu hình nhiệm vụ trước khi công bố trên màn hình."
+    ],
     "targetKey": "affairs-quests",
     "buttonLabel": "Mở Nhiệm vụ & chiến dịch",
     "aliases": [
@@ -454,10 +1315,16 @@
   },
   {
     "id": "affairs-rewards",
+    "defaultForScreen": true,
+    "view": "rewards",
     "audience": "affairs",
     "screen": "school-activities",
     "label": "Quản lý phần thưởng cấp trường",
     "text": "Mở Phần thưởng cấp trường, chọn phần thưởng để kiểm tra điều kiện, phạm vi và tình trạng cấp thưởng trên trang.",
+    "steps": [
+      "Mở Phần thưởng cấp trường và chọn phần thưởng cần xem.",
+      "Kiểm tra điều kiện nhận, phạm vi và tình trạng cấp thưởng trước khi xử lý."
+    ],
     "targetKey": "affairs-rewards",
     "buttonLabel": "Mở Phần thưởng cấp trường",
     "aliases": [
@@ -469,10 +1336,16 @@
   },
   {
     "id": "kpi-view",
+    "defaultForScreen": true,
+    "view": "club-kpi",
     "audience": "affairs",
     "screen": "school-monitoring",
     "label": "Theo dõi KPI câu lạc bộ",
     "text": "Mở tab KPI câu lạc bộ. Kiểm tra kỳ và phạm vi trước khi so sánh chỉ số giữa các CLB.",
+    "steps": [
+      "Mở KPI câu lạc bộ và chọn kỳ, phạm vi cần xem.",
+      "So sánh các CLB trong cùng phạm vi. Mở chi tiết nếu cần đối chiếu số liệu."
+    ],
     "targetKey": "affairs-kpi",
     "buttonLabel": "Mở KPI câu lạc bộ",
     "aliases": [
@@ -483,10 +1356,16 @@
   },
   {
     "id": "xp-reconcile",
+    "defaultForScreen": true,
+    "view": "reconciliation",
     "audience": "affairs",
     "screen": "school-monitoring",
     "label": "Đối soát đóng góp",
     "text": "Mở Đối soát đóng góp và kiểm tra kỳ, nguồn ghi nhận và chi tiết giao dịch trước khi dùng thao tác xử lý có sẵn.",
+    "steps": [
+      "Mở Đối soát đóng góp rồi lọc đúng kỳ và nguồn ghi nhận.",
+      "Đối chiếu chi tiết giao dịch trước khi dùng thao tác xử lý mà màn hình cho phép."
+    ],
     "targetKey": "affairs-reconcile",
     "buttonLabel": "Mở Đối soát đóng góp",
     "aliases": [
@@ -498,10 +1377,15 @@
   },
   {
     "id": "account-manage",
+    "defaultForScreen": true,
     "audience": "admin",
     "screen": "system-accounts",
     "label": "Quản lý tài khoản",
     "text": "Mở Tài khoản, tìm người dùng rồi kiểm tra trạng thái và quyền hiện có. Thực hiện thay đổi tại màn hình quản trị nếu có thẩm quyền.",
+    "steps": [
+      "Mở Tài khoản và tìm đúng người dùng.",
+      "Kiểm tra trạng thái và quyền đang cấp trước khi dùng thao tác quản trị trên trang."
+    ],
     "targetKey": "admin-accounts",
     "buttonLabel": "Mở Tài khoản",
     "aliases": [
@@ -515,10 +1399,15 @@
   },
   {
     "id": "audit-view",
+    "defaultForScreen": true,
     "audience": "admin",
     "screen": "system-audit",
     "label": "Xem nhật ký và truy vết",
     "text": "Mở Nhật ký & truy vết rồi dùng bộ lọc để tìm sự kiện đúng với thao tác hoặc khoảng thời gian cần đối chiếu.",
+    "steps": [
+      "Mở Nhật ký & truy vết.",
+      "Lọc theo thao tác hoặc khoảng thời gian rồi mở bản ghi cần đối chiếu."
+    ],
     "targetKey": "admin-audit",
     "buttonLabel": "Mở Nhật ký & truy vết",
     "aliases": [
@@ -530,10 +1419,16 @@
   },
   {
     "id": "system-config",
+    "defaultForScreen": true,
+    "view": "platform",
     "audience": "admin",
     "screen": "system-configuration",
     "label": "Xem cấu hình và tích hợp",
     "text": "Mở Cấu hình & tích hợp, chọn nhóm cấu hình cần kiểm tra. Đọc phạm vi và thông tin hiện có trong trang trước khi thay đổi.",
+    "steps": [
+      "Mở Cấu hình & tích hợp rồi chọn đúng nhóm cấu hình.",
+      "Đối chiếu phạm vi và giá trị hiện tại trước khi dùng thao tác thay đổi trên màn hình."
+    ],
     "targetKey": "admin-config",
     "buttonLabel": "Mở Cấu hình & tích hợp",
     "aliases": [
@@ -545,10 +1440,15 @@
   },
   {
     "id": "system-operations",
+    "defaultForScreen": true,
     "audience": "admin",
     "screen": "system-operations",
     "label": "Xem trạng thái vận hành",
     "text": "Mở Vận hành hệ thống để xem tình trạng dịch vụ và thông tin vận hành mà bạn được phép truy cập.",
+    "steps": [
+      "Mở Vận hành hệ thống để kiểm tra trạng thái dịch vụ.",
+      "Mở mục vận hành liên quan để xem chi tiết theo phạm vi truy cập của bạn."
+    ],
     "targetKey": "admin-operations",
     "buttonLabel": "Mở Vận hành hệ thống",
     "aliases": [
