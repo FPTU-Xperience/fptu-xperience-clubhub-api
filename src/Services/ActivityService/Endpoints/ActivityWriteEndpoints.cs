@@ -50,6 +50,7 @@ internal static class ActivityWriteEndpoints
             return Results.Conflict(new { message = "Only a scheduled activity can be cancelled." });
 
         var now = httpContext.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var changed = await db.Activities
             .Where(x => x.Id == id && x.Status == ActivityStatuses.Scheduled
                 && x.UpdatedAtUtc == activity.UpdatedAtUtc)
@@ -59,6 +60,9 @@ internal static class ActivityWriteEndpoints
         if (changed == 0)
             return Results.Conflict(new { message = "Activity changed while it was being cancelled." });
 
+        await ActivityBookingEndpoints.CancelActivityBookings(db, id, user.GetUserId(), now, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         loggerFactory.CreateLogger("ActivityService.ActivityManagement")
             .LogInformation("Activity {ActivityId} cancelled by user {ActorId}", id, user.GetUserId());
         return Results.Ok(new { success = true });
@@ -354,11 +358,15 @@ internal static class ActivityWriteEndpoints
         var now = httpContext.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
         if (activity.Status != ActivityStatuses.Scheduled || now < activity.EndTimeUtc)
             return Results.Conflict(new { message = "Only a finished scheduled activity can be completed." });
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var changed = await db.Activities.Where(x => x.Id == id && x.Status == ActivityStatuses.Scheduled)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(x => x.Status, ActivityStatuses.Completed)
                 .SetProperty(x => x.UpdatedAtUtc, now), cancellationToken);
         if (changed == 0) return Results.Conflict(new { message = "Activity state changed during completion." });
+        await ActivityBookingEndpoints.CancelActivityBookings(db, id, user.GetUserId(), now, cancellationToken, pendingOnly: true);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { success = true, status = ActivityStatuses.Completed });
     }
 

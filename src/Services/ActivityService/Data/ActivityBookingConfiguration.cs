@@ -43,9 +43,20 @@ internal static class ActivityBookingConfiguration
         });
         model.Entity<ActivityBooking>(entity =>
         {
-            entity.ToTable(table => table.HasCheckConstraint("CK_ActivityBooking_Window", "EndsAtUtc > StartsAtUtc"));
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_ActivityBooking_Window", "EndsAtUtc > StartsAtUtc");
+                table.HasCheckConstraint("CK_ActivityBooking_Source",
+                    "(SessionId IS NOT NULL OR ApplicationId IS NOT NULL) AND " +
+                    "((ApplicationId IS NULL AND ApplicationRevision IS NULL) OR (ApplicationId IS NOT NULL AND ApplicationRevision IS NOT NULL))");
+            });
             entity.Property(x => x.CampusCode).HasMaxLength(8);
             entity.Property(x => x.OriginalLocation).HasMaxLength(200);
+            entity.Property(x => x.ApplicationTitle).HasMaxLength(200);
+            entity.Property(x => x.ApplicationClubName).HasMaxLength(200);
+            entity.HasIndex(x => new { x.ApplicationId, x.ApplicationRevision }).IsUnique();
+            entity.HasOne<ActivityApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Activity).WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.RequestedVenueType).HasMaxLength(40);
             entity.Property(x => x.Status).HasMaxLength(20);
             entity.Property(x => x.Version).IsConcurrencyToken();

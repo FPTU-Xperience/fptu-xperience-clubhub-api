@@ -115,13 +115,44 @@ internal static class ActivityActionHelpers
         Title = value.Title?.Trim() ?? "",
         Description = value.Description?.Trim() ?? "",
         Objective = value.Objective?.Trim() ?? "",
-        Location = value.Location?.Trim() ?? "",
+        Location = string.IsNullOrWhiteSpace(value.Location) && value.MapPoint is { } point
+            ? FormattableString.Invariant($"Tọa độ · {point.Latitude:F6}, {point.Longitude:F6}")
+            : value.Location?.Trim() ?? "",
         ExpectedVersion = null,
+        RawBudget = value.FixedActionXp ? null : value.RawBudget,
+        PolicyVersion = value.FixedActionXp ? null : value.PolicyVersion,
+        FundingAttributes = value.FixedActionXp ? null : value.FundingAttributes,
         Actions = value.Actions?.Select(x => x is null ? throw new JsonException() : x with { Name = x.Name?.Trim() ?? "" }).ToArray() ?? [],
         Staffing = value.Staffing?.Select(x => x is null ? throw new JsonException() : x with { DisplayName = null }).ToArray()
     };
     internal static void Validate(ActivityApplicationInput value, bool submit, HttpContext http)
     {
+        Require(value.MapPoint is null || (value.VenueIds is not { Length: > 0 }
+            && double.IsFinite(value.MapPoint.Latitude) && double.IsFinite(value.MapPoint.Longitude)
+            && value.MapPoint.Latitude is >= -90 and <= 90 && value.MapPoint.Longitude is >= -180 and <= 180),
+            400, "INVALID_MAP_POINT", "Ghim một điểm hợp lệ trên bản đồ hoặc chọn phòng campus.");
+        if (value.FixedActionXp)
+        {
+            Require((value.Title?.Length ?? 0) <= 120, 400, "INVALID_APPLICATION_TITLE", "Tên hoạt động tối đa 120 ký tự.");
+            Require(value.Objectives is { Count: <= 20 },
+                400, "INVALID_APPLICATION_OBJECTIVES", "Nhập tối đa 20 mục tiêu.");
+            if (value.ObjectiveDetails is { } details)
+            {
+                Require(details.Count == value.Objectives!.Count
+                    && details.All(x => x is { Title.Length: <= 120, Description.Length: <= 2000 })
+                    && details.Select(x => string.Join(" · ", new[] { x.Title.Trim(), x.Description.Trim() }
+                        .Where(text => text.Length > 0))).SequenceEqual(value.Objectives),
+                    400, "INVALID_APPLICATION_OBJECTIVES", "Tiêu đề mục tiêu tối đa 120 ký tự và nội dung tối đa 2.000 ký tự.");
+            }
+            else
+            {
+                Require(value.Objectives!.All(x => x is not null && x.Length <= 2000),
+                    400, "INVALID_APPLICATION_OBJECTIVES", "Mỗi mục tiêu tối đa 2.000 ký tự.");
+            }
+            if (submit)
+                Require(value.Objectives!.Count > 0 && value.Objectives.All(x => !string.IsNullOrWhiteSpace(x)),
+                    400, "APPLICATION_OBJECTIVES_REQUIRED", "Nhập ít nhất một mục tiêu trước khi gửi duyệt.");
+        }
         if (value.RawBudget.HasValue || value.PolicyVersion.HasValue || value.FundingAttributes is not null)
             Require(value.RawBudget is > 0 and <= 1_000_000_000 && decimal.Round(value.RawBudget.Value, 4) == value.RawBudget
                 && value.PolicyVersion is { } fundingPolicy && fundingPolicy != Guid.Empty
@@ -133,6 +164,7 @@ internal static class ActivityActionHelpers
             && value.Title?.Length <= 200 && value.Description?.Length <= 2000 && value.Objective?.Length <= 2000
             && value.Location?.Length <= 200 && ActivityScales.All.Contains(value.Scale)
             && value.Actions is { Count: <= 100 }, 400, "INVALID_APPLICATION", "Check content lengths, semester, scale and action count.");
+        if (value.FixedActionXp && !submit) return;
         Require(!value.StartTimeUtc.HasValue || !value.EndTimeUtc.HasValue || value.EndTimeUtc > value.StartTimeUtc,
             400, "INVALID_SCHEDULE", "The activity must end after it starts.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -145,11 +177,29 @@ internal static class ActivityActionHelpers
                 && action.ScaleSource is "ACTIVITY" or "OVERRIDE"
                 && (action.ScaleSource == "ACTIVITY" ? action.Scale is null : ActivityScales.All.Contains(action.Scale))
                 && action.ExpectedPeople is >= 1 and <= 100000 && action.ExpectedOccurrencesPerPerson is >= 1 and <= 1000
-                && action.MaxAwardsPerPerson >= action.ExpectedOccurrencesPerPerson && action.MaxAwardsPerPerson <= 1000
-                && action.MaxAwardCount >= (long)action.ExpectedPeople * action.ExpectedOccurrencesPerPerson
-                && action.MaxAwardCount <= 1000000 && action.VerificationMethod is "ATTENDANCE" or "WORK_REVIEW"
+                && action.MaxAwardsPerPerson is >= 1 and <= 1000 && action.MaxAwardCount is >= 1 and <= 1000000
+                && action.VerificationMethod is "ATTENDANCE" or "WORK_REVIEW"
                 && action.CompletionMode == "FULL_ONLY" && action.StackingRule == "ADDITIVE",
-                400, "INVALID_ACTION", "Use distinct action IDs, canonical codes, four-decimal positive points and bounded counts covering the plan.");
+                400, "INVALID_ACTION", "Use distinct action IDs, canonical codes, four-decimal positive points and bounded counts.");
+        }
+        if (value.FixedActionXp && submit)
+        {
+            var checkIns = value.Actions.Where(action => action.VerificationMethod == "ATTENDANCE").ToArray();
+            var hosts = value.Actions.Where(action => action.ContributionRole == "Leader").ToArray();
+            var staff = value.Actions.Where(action => action.ContributionRole == "Organizer").ToArray();
+            Require(checkIns.Length == 1 && checkIns[0].ContributionRole == "Participant" && hosts.Length == 1
+                && hosts[0].VerificationMethod == "WORK_REVIEW" && staff.Length == (value.IncludeStaff ? 1 : 0)
+                && staff.All(action => action.VerificationMethod == "WORK_REVIEW"),
+                400, "INVALID_FIXED_ACTION_PLAN", "Cần một phần việc Check-in, một phần việc Host và phần việc Staff nếu đã bật Staff.");
+            var attendees = checkIns[0].ExpectedPeople;
+            foreach (var action in hosts.Concat(staff))
+            {
+                var suggested = Math.Max(1, (int)Math.Ceiling(attendees / (action.ContributionRole == "Leader" ? 200m : 100m)));
+                var minimum = (suggested + 1) / 2;
+                var maximum = suggested * 3 / 2;
+                Require(action.ExpectedPeople >= minimum && action.ExpectedPeople <= maximum,
+                    400, "INVALID_ACTION_STAFFING_COUNT", $"{action.Name}: chọn từ {minimum} đến {maximum} người.");
+            }
         }
         if (value.Recruitment is { } recruitment)
         {
@@ -162,6 +212,9 @@ internal static class ActivityActionHelpers
                 Require(position is not null && ids.Contains(position.ActionClientId) && positions.Add(position.ActionClientId)
                     && position.Capacity > 0 && position.Capacity <= value.Actions.Single(x => x.ClientId == position.ActionClientId).ExpectedPeople,
                     400, "INVALID_POSITION", "Positions must reference distinct actions within planned capacity.");
+                if (value.FixedActionXp)
+                    Require(value.Actions.Single(x => x.ClientId == position!.ActionClientId).VerificationMethod != "ATTENDANCE",
+                        400, "INVALID_POSITION", "Tuyển bổ sung chỉ áp dụng cho phần việc Host hoặc Staff.");
             }
         }
         if (submit)
@@ -171,18 +224,18 @@ internal static class ActivityActionHelpers
             Require(value.StartTimeUtc > Now(http), 400, "APPLICATION_SCHEDULE_EXPIRED",
                 "The planned start time has passed. Request a revision so the club can update its schedule before approval.");
             Require(!string.IsNullOrWhiteSpace(value.Title) && !string.IsNullOrWhiteSpace(value.Description)
-                && !string.IsNullOrWhiteSpace(value.Objective) && !string.IsNullOrWhiteSpace(value.Location)
+                && (value.FixedActionXp || !string.IsNullOrWhiteSpace(value.Objective)) && !string.IsNullOrWhiteSpace(value.Location)
                 && value.IndependentActionsConfirmed && value.Actions.Count > 0
                 && value.Actions.All(x => !string.IsNullOrWhiteSpace(x.Name))
                 && value.EndTimeUtc > value.StartTimeUtc,
                 400, "INCOMPLETE_APPLICATION", "Complete the dossier, independent actions and future schedule before submission.");
         }
     }
-    internal static async Task<SemesterReference> Semester(ActivityApplicationInput input, HttpContext http, CancellationToken ct)
+    internal static async Task<SemesterReference> Semester(ActivityApplicationInput input, HttpContext http, CancellationToken ct, bool checkSchedule = true)
     {
         var semester = await http.RequestServices.GetRequiredService<SemesterCatalogClient>().ResolveAsync(input.Period!, http, ct);
         Require(semester is { IsActive: true, StartDate: not null, EndDate: not null }, 409, "SEMESTER_UNAVAILABLE", "Use an active authoritative semester with dates.");
-        Require((!input.StartTimeUtc.HasValue || input.StartTimeUtc >= semester!.StartDate)
+        Require(!checkSchedule || (!input.StartTimeUtc.HasValue || input.StartTimeUtc >= semester!.StartDate)
             && (!input.EndTimeUtc.HasValue || input.EndTimeUtc < semester!.EndDate!.Value.AddDays(1)),
             400, "OUTSIDE_SEMESTER", "The activity must fit the authoritative semester bounds.");
         return semester!;
@@ -230,8 +283,14 @@ internal static class ActivityActionHelpers
             activityTypeLabel = content.ActivityType is { } type ? RadarPillars.GetVietnameseName(type) : null,
             content.Description,
             content.Objective,
+            content.Objectives,
+            content.ObjectiveDetails,
+            content.FixedActionXp,
+            content.IncludeStaff,
             content.Location,
+            content.MapPoint,
             venueIds = content.VenueIds ?? [],
+            content.VenueLocation,
             content.StartTimeUtc,
             content.EndTimeUtc,
             content.Scale,

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ActivityService.Data;
+using ActivityService.Endpoints;
 using ActivityService.Models;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
@@ -45,8 +46,7 @@ internal static class ActivityClubPause
             if (execution is not null) { execution.IsPublished = false; execution.PublishAtUtc = null; execution.Version++; execution.PublicationVersion++; }
             foreach (var session in await db.Sessions.Where(x => x.ActivityId == activity.Id && x.Status != "CANCELLED").ToArrayAsync(ct))
             { session.Status = "CANCELLED"; session.Version = Guid.NewGuid(); }
-            foreach (var booking in await db.Set<ActivityBooking>().Where(x => x.Session.ActivityId == activity.Id && (x.Status == "PENDING" || x.Status == "CONFIRMED")).ToArrayAsync(ct))
-            { booking.Status = "CANCELLED"; booking.Version = Guid.NewGuid(); booking.ProcessedAtUtc = message.OccurredAtUtc; booking.ProcessedByUserId = message.ActorId; }
+            await ActivityBookingEndpoints.CancelActivityBookings(db, activity.Id, message.ActorId, message.OccurredAtUtc, ct);
             foreach (var attendance in await db.ActivityAttendances.Where(x => x.ActivityId == activity.Id && x.VerificationStatus == "VERIFIED").ToArrayAsync(ct))
             { attendance.VerificationStatus = "REVOKED"; attendance.RecognitionStatus = "REVOCATION_PENDING"; attendance.Version = Guid.NewGuid(); }
             db.SessionAudits.Add(new ActivitySessionAudit { ActivityId = activity.Id, Action = message.Disbanded ? "CLUB_DISBANDED_NOT_HELD" : "CLUB_PAUSED_NOT_HELD", ActorId = message.ActorId,

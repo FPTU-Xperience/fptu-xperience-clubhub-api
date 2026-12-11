@@ -40,6 +40,8 @@ public sealed class CampusBookingLayout
     public string? ImageUrl { get; set; }
     public int? PlanX { get; set; }
     public int? PlanY { get; set; }
+    public double? AttendanceLatitude { get; set; }
+    public double? AttendanceLongitude { get; set; }
 }
 
 public sealed class CampusEquipment
@@ -55,8 +57,14 @@ public sealed class CampusEquipment
 public sealed class ActivityBooking
 {
     public int Id { get; set; }
-    public int SessionId { get; set; }
-    public ActivitySession Session { get; set; } = null!;
+    public int? SessionId { get; set; }
+    public ActivitySession? Session { get; set; }
+    public int? ApplicationId { get; set; }
+    public int? ApplicationRevision { get; set; }
+    public string? ApplicationTitle { get; set; }
+    public string? ApplicationClubName { get; set; }
+    public int? ActivityId { get; set; }
+    public ClubActivity? Activity { get; set; }
     public string CampusCode { get; set; } = "";
     public int? RequestedVenueId { get; set; }
     public int? ConfirmedVenueId { get; set; }

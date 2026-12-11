@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using ActivityService.Data;
+using ActivityService.Endpoints;
 using ActivityService.Models;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
@@ -51,6 +52,7 @@ public sealed class ActivityLifecycleSynchronizer(ActivityDbContext db)
                 || s.Status == "CLOSED" && s.EndTimeUtc <= now && s.ClosesAt <= now))
             {
                 activity.Status = ActivityStatuses.Completed;
+                await ActivityBookingEndpoints.CancelActivityBookings(db, id, 0, now, ct, pendingOnly: true);
                 // Publication is an independent visibility decision; retain LEGACY/DRAFT
                 // for adapters and only transition the discovery publication lifecycle.
                 if (activity.PublicationStatus is "PUBLISHED" or "CLOSED") activity.PublicationStatus = "COMPLETED";

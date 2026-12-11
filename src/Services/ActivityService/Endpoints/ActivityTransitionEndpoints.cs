@@ -36,6 +36,7 @@ internal static class ActivityTransitionEndpoints
                 return ApiOperations.Error(409, "ACTIVITY_NOT_FINISHED", "Close all sessions and wait until the activity ends before completing it.");
             row.Status = cancel ? ActivityStatuses.Cancelled : ActivityStatuses.Completed;
             row.PublicationStatus = cancel ? "CANCELLED" : "COMPLETED"; row.Version = Guid.NewGuid(); row.UpdatedAtUtc = ActivitySessionEndpoints.Now(http);
+            await ActivityBookingEndpoints.CancelActivityBookings(db, id, http.User.GetUserId(), row.UpdatedAtUtc, ct, pendingOnly: !cancel);
             if (cancel)
             {
                 foreach (var session in sessions.Where(x => x.Status != "CANCELLED"))

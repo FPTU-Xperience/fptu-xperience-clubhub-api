@@ -86,10 +86,10 @@ internal static class VerifiedExperienceService
     internal static async Task AppendEffectAsync(AdminDbContext db, VerifiedContribution row, ContributionRevision revision,
         ContributionAttributes? before, ContributionAttributes after, ApprovedExperiencePolicySnapshot policy,
         string effectType, Guid verificationId, int? verifiedBy, string method, string reason, Guid? eventId,
-        CancellationToken cancellationToken, bool revoke = false)
+        CancellationToken cancellationToken, bool revoke = false, decimal? fixedRawPoints = null)
     {
         var oldPoints = row.RawPoints;
-        var newPoints = revoke ? 0m : ExperienceScoringCalculator.CalculateRawPoints(after.Tier, after.Role, after.Scale, after.Result);
+        var newPoints = revoke ? 0m : fixedRawPoints ?? ExperienceScoringCalculator.CalculateRawPoints(after.Tier, after.Role, after.Scale, after.Result);
         var oldAllocations = before is null ? new Dictionary<string, decimal>() : VerifiedExperienceRules.Allocate(oldPoints, before.PillarWeights, policy.Policy.Precision);
         var newAllocations = revoke ? after.PillarWeights.ToDictionary(x => x.Pillar, _ => 0m)
             : VerifiedExperienceRules.Allocate(newPoints, after.PillarWeights, policy.Policy.Precision);
@@ -111,7 +111,7 @@ internal static class VerifiedExperienceService
             Reason = reason,
             EventId = eventId,
             CalculationSnapshotJson = Json(new LedgerCalculationSnapshot(
-                StudentCalculationService.Build(after, policy, newPoints, verificationId, "IMMUTABLE_EFFECT_SNAPSHOT")
+                StudentCalculationService.Build(after, policy, newPoints, verificationId, "IMMUTABLE_EFFECT_SNAPSHOT", fixedRawPoints)
                     ?? throw new InvalidOperationException("Unsupported contribution formula."),
                 oldPoints, newPoints - oldPoints, oldAllocations, after))
         };

@@ -37,6 +37,37 @@ public sealed class RawFundingWorkflowTests
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task FixedActionSettlementUsesApprovedPointsAndReplaysWithoutDuplicateCredit()
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Client(202);
+        var reserved = await f.Reserve(staff, 50);
+        var reservationId = reserved.GetProperty("id").GetGuid();
+        f.Source = f.Source with { Status = "APPROVED", ActivityId = 20, FundingReservationId = reservationId,
+            ClosingApproved = true, Candidates = [new(100, "closing-action:20:7")] };
+        var attributes = new ContributionAttributes("T5", "Participant", "International", "None", [new("Academic", 1)]);
+        var source = new ExperienceSourceSnapshot(20, 1, 0, "FA2026", "Host", DateTimeOffset.UtcNow.AddDays(-2),
+            DateTimeOffset.UtcNow.AddDays(-1), Guid.NewGuid(), Guid.Empty, "CLOSED", false, attributes, f.Policy())
+        { FundingReservationId = reservationId, ActionRuleId = 7, FixedRawPoints = 12.5m };
+        var message = new ClosingDutyXpEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, 100, "ACTION", source);
+        await f.Process(message.EventId, ExperienceRoutingKeys.ClosingDutyXp, message);
+        await f.Process(message.EventId, ExperienceRoutingKeys.ClosingDutyXp, message);
+        var path = $"/api/v1/raw-funding/reservations/{reservationId}";
+        var detail = await staff.GetFromJsonAsync<JsonElement>(path);
+        var candidate = detail.GetProperty("candidates")[0];
+        Assert.Equal(12.5m, candidate.GetProperty("awardOptions")[0].GetProperty("rawPoints").GetDecimal());
+        var request = new { expectedVersion = detail.GetProperty("version").GetGuid(), reason = "Fixed action verified",
+            decisions = new[] { new { id = candidate.GetProperty("id").GetGuid(), expectedVersion = candidate.GetProperty("version").GetGuid(), decision = "APPROVE" } } };
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, path + "/settle", request, "settle-fixed")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, path + "/settle", request, "settle-fixed")).StatusCode);
+        await f.Db(async db =>
+        {
+            Assert.Equal(12.5m, (await db.ExperienceLedgerEffects.SingleAsync()).Amount);
+            Assert.Equal(12.5m, (await db.Set<RawFundingAccount>().SingleAsync()).Spent);
+        });
+    }
+
+    [Fact]
     public async Task InactiveClubRetainsFinancialHistoryAndRefundedOpeningCannotReplayItsFormerReceipt()
     {
         await using var f = await Fixture.Create(); using var staff = f.Client(202);

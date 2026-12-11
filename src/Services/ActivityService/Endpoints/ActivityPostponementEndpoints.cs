@@ -96,8 +96,7 @@ internal static class ActivityPostponementEndpoints
             activity.CampusPublishAtUtc = null; activity.UpdatedAtUtc = now;
             // Venue/equipment capacity is released on postponement. Resumption requires
             // fresh bookings; an old confirmation never silently reserves a new time.
-            foreach (var booking in await db.Set<ActivityBooking>().Where(x => x.Session.ActivityId == activityId && (x.Status == "PENDING" || x.Status == "CONFIRMED")).ToListAsync(ct))
-            { booking.Status = "CANCELLED"; booking.Version = Guid.NewGuid(); booking.ProcessedAtUtc = now; booking.ProcessedByUserId = scope.Account.Id; }
+            await ActivityBookingEndpoints.CancelActivityBookings(db, activityId, scope.Account.Id, now, ct);
             db.SessionAudits.Add(new ActivitySessionAudit
             {
                 ActivityId = activityId, Action = resume ? "RESUME" : "POSTPONE", Reason = reason, ActorId = scope.Account.Id,

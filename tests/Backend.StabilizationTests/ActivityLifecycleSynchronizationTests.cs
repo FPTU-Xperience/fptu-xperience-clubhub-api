@@ -109,7 +109,12 @@ public sealed class ActivityLifecycleSynchronizationTests
         var published = Activity("PUBLISHED");
         db.AddRange(legacy, published);
         await db.SaveChangesAsync();
-        db.Sessions.Add(Session(published.Id, Now.AddDays(-1)));
+        var session = Session(published.Id, Now.AddDays(-1));
+        db.Sessions.Add(session);
+        db.Add(new ActivityBooking
+        {
+            Session = session, CampusCode = "HAN", StartsAtUtc = session.StartTimeUtc, EndsAtUtc = session.EndTimeUtc
+        });
         await db.SaveChangesAsync();
         var service = new ActivityLifecycleSynchronizer(db);
         Assert.Equal(3, await service.SynchronizeAsync(Now));
@@ -118,6 +123,7 @@ public sealed class ActivityLifecycleSynchronizationTests
         Assert.Equal("LEGACY", completed.Single(a => a.Id == legacy.Id).PublicationStatus);
         Assert.Equal("COMPLETED", completed.Single(a => a.Id == published.Id).PublicationStatus);
         Assert.Equal("CLOSED", (await db.Sessions.SingleAsync()).Status);
+        Assert.Equal("CANCELLED", (await db.Set<ActivityBooking>().SingleAsync()).Status);
         Assert.All(await db.SessionAudits.ToListAsync(), a => Assert.Equal(0, a.ActorId));
         Assert.Equal(3, await db.SessionAudits.CountAsync());
         Assert.Equal(3, await db.OutboxMessages.CountAsync(e => e.EventType == ActivityLifecycleChangedEvent.RoutingKey));

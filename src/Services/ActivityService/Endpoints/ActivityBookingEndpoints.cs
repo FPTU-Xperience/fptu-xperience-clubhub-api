@@ -28,6 +28,7 @@ public static class ActivityBookingEndpoints
     private sealed record LayoutInput(string? Building, string? Floor, string? ImageUrl, int? PlanX, int? PlanY,
         string? UploadedImageUrl = null, MappedRoomInput[]? Rooms = null, bool ReplaceGeometry = false);
     private sealed record CancelInput(Guid Version);
+    private sealed record AttendanceLocationInput(string? Building, double? Latitude, double? Longitude, bool CreateOnly = false);
 
     public static void MapActivityBookingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -47,6 +48,7 @@ public static class ActivityBookingEndpoints
         group.MapPut("/campuses/{campus}/equipment", SaveEquipment);
         group.MapPut("/campuses/{campus}/cutoff", SaveCutoff);
         group.MapPut("/campuses/{campus}/layout", SaveLayout);
+        group.MapPut("/campuses/{campus}/attendance-location", SaveAttendanceLocation);
         group.MapGet("/campuses/{campus}/queue", Queue);
         group.MapGet("/{id:int}/availability", Availability);
         group.MapPut("/{id:int}/decision", Decide);
@@ -76,17 +78,24 @@ public static class ActivityBookingEndpoints
             403, "CAMPUS_SCOPE_DENIED", "Access to this campus is required.");
     }
 
-    private static bool SameWindow(ActivityBooking row) => row.Session.Mode == "ONSITE"
-        && row.StartsAtUtc == row.Session.StartTimeUtc && row.EndsAtUtc == row.Session.EndTimeUtc;
+    private static bool SameWindow(ActivityBooking row) => row.Session is { Mode: "ONSITE" } session
+        && row.StartsAtUtc == session.StartTimeUtc && row.EndsAtUtc == session.EndTimeUtc;
 
     private static string EffectiveStatus(ActivityBooking row, DateTimeOffset now)
     {
-        if (row.Status == "CANCELLED" || row.Session.Status == "CANCELLED"
-            || row.Session.Activity.Status == ActivityStatuses.Cancelled) return "CANCELLED";
+        var activity = row.Session?.Activity ?? row.Activity;
+        if (row.Status == "CANCELLED" || row.Session?.Status == "CANCELLED"
+            || activity?.Status == ActivityStatuses.Cancelled) return "CANCELLED";
         if (row.Status == "SESSION_CHANGED") return row.Status;
+        if (row.Session is null)
+        {
+            if (activity is not null && (row.StartsAtUtc != activity.StartTimeUtc || row.EndsAtUtc != activity.EndTimeUtc))
+                return "SESSION_CHANGED";
+            return row.StartsAtUtc <= now || activity is { Status: not ActivityStatuses.Scheduled } ? "EXPIRED" : row.Status;
+        }
         if (!SameWindow(row)) return "SESSION_CHANGED";
         if (row.Status == "PENDING" && (row.StartsAtUtc <= now || row.Session.Status != "SCHEDULED"
-            || row.Session.Activity.Status != ActivityStatuses.Scheduled)) return "EXPIRED";
+            || activity?.Status != ActivityStatuses.Scheduled)) return "EXPIRED";
         if (row.Status == "CONFIRMED" && row.StartsAtUtc > now && row.Session.Status != "SCHEDULED") return "CANCELLED";
         return row.Status;
     }
@@ -101,9 +110,10 @@ public static class ActivityBookingEndpoints
             requestedVenueIds = VenueIds(booking.RequestedVenueId, booking.AdditionalVenues.Where(x => !x.IsConfirmed).Select(x => x.VenueId)),
             confirmedVenueIds = VenueIds(booking.ConfirmedVenueId, booking.AdditionalVenues.Where(x => x.IsConfirmed).Select(x => x.VenueId)),
             booking.RequestedAtUtc, booking.ProcessedAtUtc, booking.CutoffAtUtc,
-            activityId = booking.Session.ActivityId,
-            activityTitle = booking.Session.Activity.Title,
-            clubName = booking.Session.Activity.ClubName,
+            booking.ApplicationId,
+            activityId = booking.Session?.ActivityId ?? booking.ActivityId,
+            activityTitle = booking.Session?.Activity.Title ?? booking.ApplicationTitle,
+            clubName = booking.Session?.Activity.ClubName ?? booking.ApplicationClubName,
             isLate = booking.RequestedAtUtc > booking.CutoffAtUtc,
             canManage = booking.StartsAtUtc > now && (status is "PENDING" or "CONFIRMED"),
             venueStatus = status is "CANCELLED" or "EXPIRED" or "SESSION_CHANGED" ? status
@@ -150,6 +160,91 @@ public static class ActivityBookingEndpoints
         return location.Length <= 200 ? location : $"{names[0]} + {names.Length - 1} phòng";
     }
 
+    internal static async Task QueueApplicationBooking(ActivityDbContext db, ActivityApplication application,
+        ActivityApplicationInput content, string clubName, HttpContext http, CancellationToken ct)
+    {
+        var ids = content.VenueIds ?? [];
+        if (application.Revision > 1)
+        {
+            var previous = await db.Set<ActivityBooking>().Include(x => x.AdditionalVenues)
+                .SingleOrDefaultAsync(x => x.ApplicationId == application.Id
+                    && x.ApplicationRevision == application.Revision - 1
+                    && (x.Status == "PENDING" || x.Status == "CONFIRMED"), ct);
+            if (previous is not null)
+            {
+                var requested = VenueIds(previous.RequestedVenueId, previous.AdditionalVenues
+                    .Where(x => !x.IsConfirmed).Select(x => x.VenueId));
+                if (previous.StartsAtUtc == content.StartTimeUtc && previous.EndsAtUtc == content.EndTimeUtc
+                    && ids.ToHashSet().SetEquals(requested))
+                {
+                    previous.ApplicationRevision = application.Revision;
+                    previous.ApplicationTitle = content.Title;
+                    previous.ApplicationClubName = clubName;
+                    previous.Version = Guid.NewGuid();
+                    return;
+                }
+                Cancel(previous);
+                Stamp(previous, http.User.GetUserId(), application.UpdatedAt);
+            }
+        }
+        if (ids.Length == 0) return;
+        var booking = await CreateApplicationBooking(db, application, content, ids, application.UpdatedAt, ct);
+        booking.ApplicationClubName = clubName;
+    }
+
+    internal static async Task CompleteApplicationBookingReview(ActivityDbContext db, ActivityApplication application,
+        ClubActivity? activity, HttpContext http, CancellationToken ct)
+    {
+        var booking = await db.Set<ActivityBooking>().SingleOrDefaultAsync(x =>
+            x.ApplicationId == application.Id && x.ApplicationRevision == application.Revision, ct);
+        if (booking is null) return;
+        if (activity is not null)
+        {
+            booking.Activity = activity;
+        }
+        else if (booking.Status is "PENDING" or "CONFIRMED")
+        {
+            Cancel(booking);
+            Stamp(booking, http.User.GetUserId(), Now(http));
+        }
+    }
+
+    internal static async Task CancelActivityBookings(ActivityDbContext db, int activityId, int actorId,
+        DateTimeOffset now, CancellationToken ct, bool pendingOnly = false)
+    {
+        var bookings = await db.Set<ActivityBooking>().Include(x => x.Session)
+            .Where(x => (x.ActivityId == activityId || x.Session != null && x.Session.ActivityId == activityId)
+                && (x.Status == "PENDING" || !pendingOnly && x.Status == "CONFIRMED"))
+            .ToListAsync(ct);
+        foreach (var booking in bookings)
+        {
+            Cancel(booking);
+            Stamp(booking, actorId, now, updateSession: false);
+        }
+    }
+
+    private static async Task<ActivityBooking> CreateApplicationBooking(ActivityDbContext db, ActivityApplication application,
+        ActivityApplicationInput content, int[] ids, DateTimeOffset requestedAt, CancellationToken ct)
+    {
+        var start = content.StartTimeUtc!.Value;
+        var booking = new ActivityBooking
+        {
+            ApplicationId = application.Id,
+            ApplicationRevision = application.Revision,
+            ApplicationTitle = content.Title,
+            CampusCode = application.CampusCode,
+            RequestedVenueId = ids[0],
+            AdditionalVenues = ids.Skip(1).Select(id => new ActivityBookingVenue { VenueId = id }).ToList(),
+            StartsAtUtc = start,
+            EndsAtUtc = content.EndTimeUtc!.Value,
+            CutoffAtUtc = await Cutoff(db, application.CampusCode, start, ct),
+            RequestedByUserId = application.CreatedBy,
+            RequestedAtUtc = requestedAt
+        };
+        db.Add(booking);
+        return booking;
+    }
+
     internal static async Task AddApplicationBooking(ActivityDbContext db, ClubActivity activity,
         IReadOnlyList<ActivitySession> sessions, HttpContext http, CancellationToken ct)
     {
@@ -167,20 +262,28 @@ public static class ActivityBookingEndpoints
         if (content?.VenueIds is not { Length: > 0 } ids
             || content.StartTimeUtc != session.StartTimeUtc || content.EndTimeUtc != session.EndTimeUtc) return;
 
-        var submittedAt = await db.Set<ActivityApplicationHistory>().Where(x => x.ApplicationId == application.Id && x.Status == "SUBMITTED")
-            .OrderByDescending(x => x.Version).Select(x => (DateTimeOffset?)x.CreatedAt).FirstOrDefaultAsync(ct);
-        db.Add(new ActivityBooking
+        var booking = await db.Set<ActivityBooking>().Include(x => x.AdditionalVenues).SingleOrDefaultAsync(x =>
+            x.ApplicationId == application.Id && x.ApplicationRevision == application.Revision, ct);
+        if (booking is null)
         {
-            Session = session,
-            CampusCode = application.CampusCode,
-            RequestedVenueId = ids[0],
-            AdditionalVenues = ids.Skip(1).Select(id => new ActivityBookingVenue { VenueId = id }).ToList(),
-            StartsAtUtc = session.StartTimeUtc,
-            EndsAtUtc = session.EndTimeUtc,
-            CutoffAtUtc = await Cutoff(db, application.CampusCode, session.StartTimeUtc, ct),
-            RequestedByUserId = application.CreatedBy,
-            RequestedAtUtc = submittedAt ?? application.UpdatedAt
-        });
+            // Applications approved before booking on submission can still request their rooms.
+            var submittedAt = await db.Set<ActivityApplicationHistory>().Where(x => x.ApplicationId == application.Id && x.Status == "SUBMITTED")
+                .OrderByDescending(x => x.Version).Select(x => (DateTimeOffset?)x.CreatedAt).FirstOrDefaultAsync(ct);
+            booking = await CreateApplicationBooking(db, application, content, ids, submittedAt ?? application.UpdatedAt, ct);
+            booking.Activity = activity;
+            booking.ApplicationClubName = activity.ClubName;
+        }
+        if (booking.SessionId.HasValue) return;
+
+        booking.Session = session;
+        booking.Version = Guid.NewGuid();
+        if (booking.Status == "CONFIRMED" && booking.ConfirmedVenueId is int primary)
+        {
+            var roomIds = VenueIds(primary, booking.AdditionalVenues.Where(x => x.IsConfirmed).Select(x => x.VenueId));
+            var names = await db.Set<CampusVenue>().Where(x => roomIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+            booking.OriginalLocation = session.Location;
+            session.Location = RoomLocation(roomIds.Select(id => names[id]).ToArray());
+        }
     }
 
     private static async Task<IResult> ForSession(int sessionId, ActivityDbContext db, HttpContext http, CancellationToken ct)
@@ -190,7 +293,7 @@ public static class ActivityBookingEndpoints
         Manager(scope);
         var campus = scope.Club.CampusCode;
         var rows = await db.Set<ActivityBooking>().AsNoTracking().Include(x => x.Equipment).Include(x => x.AdditionalVenues)
-            .Include(x => x.Session).ThenInclude(x => x.Activity)
+            .Include(x => x.Session).ThenInclude(x => x!.Activity)
             .Where(x => x.SessionId == sessionId).OrderByDescending(x => x.Id).ToListAsync(ct);
         var now = Now(http);
         var cutoff = await Cutoff(db, campus, session.StartTimeUtc, ct);
@@ -260,7 +363,35 @@ public static class ActivityBookingEndpoints
         var policy = await db.Set<CampusBookingPolicy>().FindAsync([campus], ct);
         var layouts = await db.Set<CampusBookingLayout>().AsNoTracking().Where(x => x.CampusCode == campus)
             .OrderBy(x => x.Building).ThenBy(x => x.Floor).ToListAsync(ct);
-        return Results.Ok(new { venues, equipment, policy, layouts });
+        var attendanceLocations = await CampusRoomLocations.ReadAsync(db, campus, ct);
+        return Results.Ok(new { venues, equipment, policy, layouts, attendanceLocations });
+    }
+
+    private static async Task<IResult> SaveAttendanceLocation(string campus, ActivityDbContext db, HttpContext http, CancellationToken ct)
+    {
+        await CampusAccess(campus, http, true, ct);
+        var input = await Body<AttendanceLocationInput>(http, ct);
+        var building = input.Building?.Trim() ?? "";
+        Require(building.Length <= 80 && (!input.CreateOnly || building.Length > 0)
+            && input.Latitude is >= -90 and <= 90 && input.Longitude is >= -180 and <= 180,
+            400, "INVALID_ATTENDANCE_LOCATION", "Nhập vĩ độ và kinh độ hợp lệ cho cơ sở hoặc tòa nhà.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var row = await db.Set<CampusBookingLayout>().FindAsync([campus, building, ""], ct);
+        if (input.CreateOnly)
+        {
+            var locations = await CampusRoomLocations.ReadAsync(db, campus, ct);
+            Require(!locations.ContainsKey(building), 409, "ATTENDANCE_LOCATION_EXISTS", "Tên cơ sở đã có tọa độ. Mở cơ sở đó để chỉnh sửa.");
+        }
+        if (row is null)
+        {
+            row = new CampusBookingLayout { CampusCode = campus, Building = building };
+            db.Add(row);
+        }
+        row.AttendanceLatitude = input.Latitude;
+        row.AttendanceLongitude = input.Longitude;
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(row);
     }
 
     private static async Task<IResult> SaveLayout(string campus, ActivityDbContext db, HttpContext http, CancellationToken ct)
@@ -491,7 +622,7 @@ public static class ActivityBookingEndpoints
         var start = new DateTimeOffset(weekOf.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
         var end = start.AddDays(7);
         var rows = await db.Set<ActivityBooking>().AsNoTracking().Include(x => x.Equipment).Include(x => x.AdditionalVenues)
-            .Include(x => x.Session).ThenInclude(x => x.Activity)
+            .Include(x => x.Session).ThenInclude(x => x!.Activity).Include(x => x.Activity)
             .Where(x => x.CampusCode == campus && x.StartsAtUtc >= start && x.StartsAtUtc < end)
             .OrderBy(x => x.StartsAtUtc).ThenBy(x => x.Id).ToListAsync(ct);
         var now = Now(http);
@@ -505,7 +636,7 @@ public static class ActivityBookingEndpoints
         (from line in db.Set<ActivityBookingEquipment>()
          join booking in db.Set<ActivityBooking>() on line.BookingId equals booking.Id
          where line.EquipmentId == equipmentId && line.ConfirmedQuantity > 0 && booking.Id != exceptId
-             && booking.Status == "CONFIRMED" && booking.Session.Status != "CANCELLED"
+             && booking.Status == "CONFIRMED" && booking.Session != null && booking.Session.Status != "CANCELLED"
              && (booking.Session.Status == "SCHEDULED" || booking.StartsAtUtc <= now)
              && booking.Session.Activity.Status == ActivityStatuses.Scheduled
              && booking.StartsAtUtc < end && booking.EndsAtUtc > start
@@ -550,9 +681,12 @@ public static class ActivityBookingEndpoints
 
     private static IQueryable<ActivityBooking> VenueConflicts(ActivityDbContext db, ActivityBooking row, DateTimeOffset now) =>
         db.Set<ActivityBooking>().Where(x => x.Id != row.Id && x.CampusCode == row.CampusCode
-            && x.Status == "CONFIRMED" && x.Session.Status != "CANCELLED"
-            && (x.Session.Status == "SCHEDULED" || x.StartsAtUtc <= now)
-            && x.Session.Activity.Status == ActivityStatuses.Scheduled && x.ConfirmedVenueId != null
+            && x.Status == "CONFIRMED" && x.ConfirmedVenueId != null
+            && (x.Session == null
+                ? x.StartsAtUtc > now && (x.Activity == null || x.Activity.Status == ActivityStatuses.Scheduled
+                    && x.StartsAtUtc == x.Activity.StartTimeUtc && x.EndsAtUtc == x.Activity.EndTimeUtc)
+                : x.Session.Status != "CANCELLED" && (x.Session.Status == "SCHEDULED" || x.StartsAtUtc <= now)
+                    && x.Session.Activity.Status == ActivityStatuses.Scheduled)
             && x.StartsAtUtc < row.EndsAtUtc && x.EndsAtUtc > row.StartsAtUtc);
 
     private static IQueryable<int> ReservedRooms(ActivityDbContext db, ActivityBooking row, DateTimeOffset now)
@@ -570,11 +704,11 @@ public static class ActivityBookingEndpoints
         var input = await Body<BookingDecision>(http, ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var row = await db.Set<ActivityBooking>().Include(x => x.Equipment).Include(x => x.AdditionalVenues).Include(x => x.Session)
-            .ThenInclude(x => x.Activity).SingleAsync(x => x.Id == id, ct);
+            .ThenInclude(x => x!.Activity).Include(x => x.Activity).SingleAsync(x => x.Id == id, ct);
         var now = Now(http);
         Require(row.Version == input.Version && EffectiveStatus(row, now) is "PENDING" or "CONFIRMED",
             409, "STALE_VERSION", "Reload the booking.");
-        Require(Bookable(row.Session, http) && SameWindow(row),
+        Require(row.StartsAtUtc > now && (row.Session is null || Bookable(row.Session, http) && SameWindow(row)),
             409, "SESSION_CHANGED", "This session no longer accepts booking changes.");
         if (!input.Cancel)
         {
@@ -589,8 +723,11 @@ public static class ActivityBookingEndpoints
                 Require(venues.Count == venueIds.Length, 400, "INVALID_VENUE", "Select bookable rooms in this campus.");
                 Require(!await ReservedRooms(db, row, now).AnyAsync(room => venueIds.Contains(room), ct),
                     409, "VENUE_UNAVAILABLE", "At least one room already has a booking in this time window.");
-                row.OriginalLocation ??= row.Session.Location;
-                row.Session.Location = RoomLocation(venueIds.Select(venueId => venues[venueId].Name).ToArray());
+                if (row.Session is { } session)
+                {
+                    row.OriginalLocation ??= session.Location;
+                    session.Location = RoomLocation(venueIds.Select(venueId => venues[venueId].Name).ToArray());
+                }
             }
             Require(!row.ConfirmedVenueId.HasValue || venueIds.Length > 0, 400, "VENUE_REQUIRED", "Cancel to release the confirmed venue.");
             var quantities = input.Equipment ?? [];
@@ -619,7 +756,7 @@ public static class ActivityBookingEndpoints
         }
         if (input.Cancel) Cancel(row);
         else row.Status = "CONFIRMED";
-        Stamp(row, http, now);
+        Stamp(row, http.User.GetUserId(), now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(View(row, now));
@@ -640,7 +777,7 @@ public static class ActivityBookingEndpoints
         Require(row!.Version == input.Version && Bookable(session, http) && SameWindow(row)
             && row.Status is "PENDING" or "CONFIRMED", 409, "STALE_VERSION", "Reload the current booking.");
         Cancel(row);
-        Stamp(row, http, now);
+        Stamp(row, http.User.GetUserId(), now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(View(row, now));
@@ -648,15 +785,18 @@ public static class ActivityBookingEndpoints
 
     private static void Cancel(ActivityBooking row)
     {
-        if (row.OriginalLocation is not null) row.Session.Location = row.OriginalLocation;
+        if (row.OriginalLocation is not null && row.Session is { } session) session.Location = row.OriginalLocation;
         row.Status = "CANCELLED";
     }
 
-    private static void Stamp(ActivityBooking row, HttpContext http, DateTimeOffset now)
+    private static void Stamp(ActivityBooking row, int actorId, DateTimeOffset now, bool updateSession = true)
     {
-        row.Session.Version = Guid.NewGuid();
-        row.Session.UpdatedAtUtc = now;
-        row.ProcessedByUserId = http.User.GetUserId();
+        if (updateSession && row.Session is { } session)
+        {
+            session.Version = Guid.NewGuid();
+            session.UpdatedAtUtc = now;
+        }
+        row.ProcessedByUserId = actorId;
         row.ProcessedAtUtc = now;
         row.Version = Guid.NewGuid();
     }

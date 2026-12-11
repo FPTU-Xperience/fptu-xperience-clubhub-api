@@ -82,10 +82,12 @@ public static class ActivitySessionEndpoints
             .Select(x => x.SessionId!.Value).Distinct().ToArrayAsync(cancellationToken);
         var now = Now(http);
         var block = CreationBlock(activity);
+        var activityGeofence = canManage ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null;
         return Results.Ok(new
         {
             activityId,
             activityVersion = activity.Version,
+            activityGeofence,
             capabilities = new { canManage, canCreate = canManage && block is null },
             creationBlockReason = block,
             items = rows.Select(row => Response(row) with
@@ -152,6 +154,7 @@ public static class ActivitySessionEndpoints
             if (occurrences.Count == 0 || occurrences.Count > configuration.GetValue("Activities:MaxSessionsPerRequest", 100))
                 return ApiOperations.Error(400, "SESSION_LIMIT", "The request must produce a permitted number of sessions.");
             var series = Guid.NewGuid();
+            var activityGeofence = await ApplicationGeofenceAsync(activityId, db, cancellationToken);
             var blueprint = JsonSerializer.Deserialize<ExperienceSourceSnapshot>(activity.ScoringSnapshotJson!, JsonOptions)!;
             var rows = new List<ActivitySession>();
             var firstStart = occurrences[0].Start;
@@ -160,6 +163,8 @@ public static class ActivitySessionEndpoints
                 var shift = occurrence.Start - firstStart;
                 var policy = request.AttendancePolicy with
                 { OpensAt = request.AttendancePolicy.OpensAt + shift, ClosesAt = request.AttendancePolicy.ClosesAt + shift };
+                if (policy.Mode == "ONSITE" && activityGeofence is not null)
+                    policy = policy with { Geofence = activityGeofence };
                 var error = ValidatePolicy(policy, occurrence.Start, occurrence.End, configuration);
                 if (error is not null || occurrence.Start < activity.StartTimeUtc || occurrence.End > activity.EndTimeUtc)
                     return ApiOperations.Error(400, "INVALID_SESSION", error ?? "Sessions must fit the activity time range.");
@@ -172,7 +177,8 @@ public static class ActivitySessionEndpoints
                     SemesterId = blueprint.SemesterId,
                     StartTimeUtc = occurrence.Start,
                     EndTimeUtc = occurrence.End,
-                    Location = request.Location?.Trim() ?? activity.Location,
+                    Location = policy.Mode == "ONSITE" && activityGeofence is not null
+                        ? activity.Location : request.Location?.Trim() ?? activity.Location,
                     CreatedAtUtc = Now(http),
                     UpdatedAtUtc = Now(http),
                     CreatedByUserId = http.User.GetUserId(),
@@ -209,11 +215,15 @@ public static class ActivitySessionEndpoints
             var end = request.EndAt ?? session.EndTimeUtc;
             var policy = request.AttendancePolicy ?? new AttendancePolicyRequest(session.Mode, session.OpensAt, session.ClosesAt,
                 session.Latitude.HasValue ? new AttendanceGeofence(session.Latitude.Value, session.Longitude!.Value, session.RadiusMeters!.Value) : null, session.ManualConfirmationEnabled);
+            var activityGeofence = policy.Mode == "ONSITE" ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null;
+            if (activityGeofence is not null)
+                policy = policy with { Geofence = activityGeofence };
+            var location = activityGeofence is not null ? session.Activity.Location : request.Location?.Trim() ?? session.Location;
             var error = ValidatePolicy(policy, start, end, configuration);
             if (error is not null || start < session.Activity.StartTimeUtc || end > session.Activity.EndTimeUtc || request.Location?.Length > 200)
                 return ApiOperations.Error(400, "INVALID_SESSION", error ?? "The session must fit the activity range.");
             var windowChanged = start != session.StartTimeUtc || end != session.EndTimeUtc || policy.Mode != session.Mode;
-            if (windowChanged || request.Location is not null && request.Location.Trim() != session.Location)
+            if (windowChanged || location != session.Location)
             {
                 var bookings = await db.Set<ActivityBooking>().Where(x => x.SessionId == sessionId
                     && (x.Status == "PENDING" || x.Status == "CONFIRMED")).ToListAsync(cancellationToken);
@@ -227,7 +237,7 @@ public static class ActivitySessionEndpoints
                     }
             }
             session.StartTimeUtc = start; session.EndTimeUtc = end;
-            session.Location = request.Location?.Trim() ?? session.Location;
+            session.Location = location;
             ApplyPolicy(session, policy);
             session.Version = Guid.NewGuid(); session.UpdatedAtUtc = Now(http);
             Audit(db, session, http, "UPDATE", null);
@@ -287,6 +297,20 @@ public static class ActivitySessionEndpoints
             CreatedAtUtc = Now(http),
             SnapshotJson = JsonSerializer.Serialize(Response(session), JsonOptions)
         });
+
+    private static async Task<AttendanceGeofence?> ApplicationGeofenceAsync(int activityId, ActivityDbContext db, CancellationToken ct)
+    {
+        var applicationLocation = await (from execution in db.Set<ActivityExecution>()
+            join application in db.Set<ActivityApplication>() on execution.ApplicationId equals application.Id
+            where execution.ActivityId == activityId && application.Status == "APPROVED"
+            select new { application.ContentJson, application.CampusCode }).SingleOrDefaultAsync(ct);
+        if (applicationLocation is null) return null;
+        var content = JsonSerializer.Deserialize<ActivityApplicationInput>(applicationLocation.ContentJson, JsonOptions);
+        var point = content?.MapPoint ?? content?.VenueLocation?.MapPoint;
+        if (point is null && content?.VenueLocation is null && content?.VenueIds is { Length: > 0 } roomIds)
+            point = await CampusRoomLocations.ForRoomsAsync(db, applicationLocation.CampusCode, roomIds, ct);
+        return point is null ? null : new AttendanceGeofence(point.Latitude, point.Longitude, CampusRoomLocations.RadiusMeters);
+    }
 
     internal static string? ValidatePolicy(AttendancePolicyRequest policy, DateTimeOffset start, DateTimeOffset end, IConfiguration configuration)
     {

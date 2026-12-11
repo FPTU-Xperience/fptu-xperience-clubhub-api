@@ -18,6 +18,9 @@ public sealed record ExperienceSourceSnapshot(int ActivityId, int ClubId, int Se
     string Status, bool ManualConfirmationEnabled, ContributionAttributes Attributes, ExperiencePolicyReference Policy)
 {
     public Guid? FundingReservationId { get; init; }
+    public bool UsesFixedActionXp { get; init; }
+    public decimal? FixedRawPoints { get; init; }
+    public int? ActionRuleId { get; init; }
 }
 
 public static class VerifiedExperienceRules
@@ -58,6 +61,14 @@ public static class VerifiedExperienceRules
 
 public sealed class ExperienceAuthorityClient(HttpClient client, IConfiguration configuration)
 {
+    public async Task<Guid?> CurrentPolicyVersionAsync(string semesterId, HttpContext http, CancellationToken cancellationToken)
+    {
+        var result = await GetAsync<CurrentPolicies>($"api/v1/semesters/{Uri.EscapeDataString(semesterId)}/approved-experience-policies", http, cancellationToken);
+        return result?.Items.FirstOrDefault()?.PolicyVersion;
+    }
+
+    private sealed record CurrentPolicies(IReadOnlyList<CurrentPolicy> Items);
+    private sealed record CurrentPolicy(Guid PolicyVersion);
     public async Task<ExperiencePolicyReference?> ResolvePolicyAsync(string semesterId, Guid policyVersion,
         HttpContext http, CancellationToken cancellationToken) =>
         await GetAsync<ExperiencePolicyReference>($"api/internal/experience/policies/{policyVersion}?semesterId={Uri.EscapeDataString(semesterId)}", http, cancellationToken);
