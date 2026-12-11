@@ -82,6 +82,53 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.Equal(1, await actual.OutboxMessages.CountAsync(x => x.EventType == ExperienceRoutingKeys.SourceCancelled));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Student_SelfAttendanceRequiresOwnerWindowAndMobileLocation(bool scan, bool onsite)
+    {
+        await using var app = await CreateManagerSessionAppAsync();
+        using var member = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        using var other = CreateAdminContractClient(app, 100, AuthRoles.ClubManager);
+        const string sessions = "/api/activities/1/sessions/1";
+        const string direct = sessions + "/self-check-in";
+        const string preview = "/api/activities/1/preview-shared-attendance-code";
+        const string redeem = "/api/activities/1/redeem-shared-attendance-code";
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+        var session = await db.Sessions.SingleAsync();
+        if (!onsite) { session.Mode = "ONLINE"; await db.SaveChangesAsync(); }
+        var issued = await member.PostAsync(sessions + "/self-attendance-code", null);
+        issued.EnsureSuccessStatusCode();
+        var code = (await issued.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("challenge").GetString();
+        Assert.Equal(HttpStatusCode.OK, (await member.PostAsJsonAsync(preview, new { code })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(preview, new { code })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(redeem, new { code })).StatusCode);
+        var path = scan ? redeem : direct;
+        async Task<HttpStatusCode> Submit(AttendanceLocation? location)
+        {
+            member.DefaultRequestHeaders.Remove("Idempotency-Key");
+            member.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
+            object body = scan ? new { code, location } : new { location };
+            return (await member.PostAsJsonAsync(path, body)).StatusCode;
+        }
+        if (onsite)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, await Submit(null));
+            Assert.Equal(HttpStatusCode.Forbidden, await Submit(new(0, 0, 10)));
+        }
+        Assert.Equal(HttpStatusCode.OK, await Submit(onsite ? new(10, 106, 10) : null));
+        Assert.Equal(HttpStatusCode.Conflict, await Submit(onsite ? new(10, 106, 10) : null));
+        var attendance = await db.ActivityAttendances.SingleAsync();
+        Assert.Equal(scan ? "SELF_QR" : "SELF_CHECK_IN", attendance.VerificationMethod);
+        Assert.Equal(104, attendance.UserId);
+        var clock = (ManagerClock)app.Services.GetRequiredService<TimeProvider>();
+        clock.Current = session.EndTimeUtc;
+        Assert.Equal(HttpStatusCode.Conflict, await Submit(null));
+    }
+
     [Fact]
     public async Task ClubManager_SharedSessionQrLetsEachEligibleStudentPreviewAndSelfCheckIn()
     {

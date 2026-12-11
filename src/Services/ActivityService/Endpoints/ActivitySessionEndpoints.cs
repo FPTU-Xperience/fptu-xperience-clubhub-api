@@ -27,6 +27,8 @@ public static class ActivitySessionEndpoints
         sessions.MapPost("/{sessionId:int}/close", CloseAsync);
         sessions.MapPost("/{sessionId:int}/cancel", CancelAsync);
         sessions.MapPost("/{sessionId:int}/personal-attendance-code", SessionAttendanceEndpoints.IssueCodeAsync);
+        sessions.MapPost("/{sessionId:int}/self-attendance-code", SessionAttendanceEndpoints.IssueSelfCodeAsync);
+        sessions.MapPost("/{sessionId:int}/self-check-in", SessionAttendanceEndpoints.SelfCheckInAsync);
         sessions.MapPost("/{sessionId:int}/shared-attendance-code", SessionAttendanceEndpoints.IssueSharedCodeAsync);
         app.MapPost("/api/activities/{activityId:int}/resolve-attendance-code", SessionAttendanceEndpoints.ResolveCodeAsync)
             .RequireAuthorization(AuthPolicies.BusinessAccess).WithTags("Activity sessions");

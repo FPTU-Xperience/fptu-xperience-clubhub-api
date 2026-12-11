@@ -52,10 +52,13 @@ public static class StudentSessionSourceEndpoints
             && ids.Contains(x.SessionId.Value) && x.VerificationStatus == "VERIFIED").Select(x => x.SessionId!.Value).ToListAsync(ct);
         var now = http.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
         var qrEnabled = AttendanceChallenge.Configured(configuration);
-        var attendanceOpen = qrEnabled && activity.Status == ActivityStatuses.Scheduled && activity.PublicationStatus is "PUBLISHED" or "CLOSED"
-            && await query.AnyAsync(x => x.Status == "SCHEDULED" && now >= x.StartTimeUtc && now < x.EndTimeUtc
+        var availableSessions = await query.Where(x => x.Activity.Status == ActivityStatuses.Scheduled &&
+                (x.Activity.PublicationStatus == "PUBLISHED" || x.Activity.PublicationStatus == "CLOSED") && x.Status == "SCHEDULED" && now >= x.StartTimeUtc && now < x.EndTimeUtc
                 && now >= x.OpensAt && now < x.ClosesAt && x.ScoringSnapshotJson != ""
-                && (x.Mode == "ONLINE" || x.Mode == "ONSITE" && x.Latitude != null && x.Longitude != null && x.RadiusMeters > 0), ct);
+                && (x.Mode == "ONLINE" || x.Mode == "ONSITE" && x.Latitude != null && x.Longitude != null && x.RadiusMeters > 0)
+                && !db.ActivityAttendances.Any(a => a.SessionId == x.Id && a.UserId == actor && (a.VerificationStatus == "VERIFIED" || a.VerificationStatus == "REVOKED")))
+            .OrderBy(x => x.Id).Select(x => new { x.Id, x.Mode, closesAt = x.ClosesAt < x.EndTimeUtc ? x.ClosesAt : x.EndTimeUtc }).ToListAsync(ct);
+        var attendanceOpen = qrEnabled && availableSessions.Count != 0;
         var items = new List<object>();
         foreach (var session in sessions)
         {
@@ -88,8 +91,7 @@ public static class StudentSessionSourceEndpoints
                 attendanceWindow = new { session.Mode, session.OpensAt, session.ClosesAt, requiresLocation = session.Mode == "ONSITE" },
                 sourceActions = new
                 {
-                    canCheckIn = qrEnabled && !alreadyVerified && SessionAttendanceEndpoints.IsOpen(session, now)
-                        && SessionAttendanceEndpoints.IsConfigured(session),
+                    canCheckIn = qrEnabled && availableSessions.Any(x => x.Id == session.Id),
                     contribution = occurred ? "REQUIRES_SUBMISSION_VALIDATION" : "UNAVAILABLE",
                     manualAttendance = occurred && session.ManualConfirmationEnabled && !alreadyVerified ? "REQUIRES_SUBMISSION_VALIDATION" : "UNAVAILABLE"
                 }
@@ -101,6 +103,7 @@ public static class StudentSessionSourceEndpoints
             activityId,
             items,
             attendanceOpen,
+            availableSessions,
             page = current,
             pageSize = size,
             totalItems = total,
