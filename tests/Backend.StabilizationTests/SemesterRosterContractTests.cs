@@ -310,6 +310,19 @@ public sealed class SemesterRosterContractTests
     };
 
     [Fact]
+    public async Task Roster_AuthLookupCanReadWhileAnotherScopeHasAnActiveReader()
+    {
+        await using var f = await Fixture.Create();
+        await f.AuthDb(async first =>
+        {
+            await using var reader = first.Users.OrderBy(u => u.Id).Select(u => u.Id)
+                .AsAsyncEnumerable().GetAsyncEnumerator();
+            Assert.True(await reader.MoveNextAsync());
+            await f.AuthDb(async second => Assert.True(await second.Users.AnyAsync(u => u.Id == reader.Current)));
+        });
+    }
+
+    [Fact]
     public async Task Roster_SqlServerMigrationAndConcurrentReplacementCommitExactlyOneRevision()
     {
         await using var f = await Fixture.Create(sqlAdmin: true); using var admin = f.Admin();
@@ -361,8 +374,11 @@ public sealed class SemesterRosterContractTests
         internal Clock Clock => clock;
         internal static async Task<Fixture> Create(bool sqlAdmin = false)
         {
-            var a = new SqliteConnection("Data Source=:memory:"); var b = sqlAdmin ? null : new SqliteConnection("Data Source=:memory:"); var c = new SqliteConnection("Data Source=:memory:");
-            await a.OpenAsync(); if (b is not null) await b.OpenAsync(); await c.OpenAsync(); var clock = new Clock();
+            // Keep the seeded auth database alive without sharing a connection between requests.
+            var authConnectionString = $"Data Source=RosterAuth_{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False";
+            var authKeeper = new SqliteConnection(authConnectionString);
+            var b = sqlAdmin ? null : new SqliteConnection("Data Source=:memory:"); var c = new SqliteConnection("Data Source=:memory:");
+            await authKeeper.OpenAsync(); if (b is not null) await b.OpenAsync(); await c.OpenAsync(); var clock = new Clock();
             var sqlConnection = sqlAdmin ? new SqlConnectionStringBuilder(
                 Environment.GetEnvironmentVariable("ADMIN_SERVICE_TEST_CONNECTION_STRING")
                 ?? "Server=(localdb)\\ClubManagerApiTests;Integrated Security=True;TrustServerCertificate=True")
@@ -370,7 +386,7 @@ public sealed class SemesterRosterContractTests
                 InitialCatalog = "ClubHub_RosterTests_" + Guid.NewGuid().ToString("N"),
             }.ConnectionString : null;
             WebApplication admin = null!;
-            var ab = Builder(clock); ab.Services.AddDbContext<AuthDbContext>(x => x.UseSqlite(a));
+            var ab = Builder(clock); ab.Services.AddDbContext<AuthDbContext>(x => x.UseSqlite(authConnectionString));
             ab.Services.AddSingleton(new CanonicalAcademicClient(new HttpClient(new AcademicForwarder(() => admin.GetTestClient())) { BaseAddress = new Uri("http://academic/") }, ab.Configuration));
             var auth = ab.Build(); Pipeline(auth); AuthRosterEndpoints.MapSchoolAccountEndpoints(auth); AuthProfiles.MapCanonicalProfileEndpoints(auth);
             await Db<AuthDbContext>(auth, async db =>
@@ -426,7 +442,7 @@ public sealed class SemesterRosterContractTests
                     IsRecruiting = true
                 };
                 row.ManagerAssignments.Add(new ClubManagerAssignment { ManagerUserId = 200, ManagerName = "Manager", IsActive = true }); db.Add(row); await db.SaveChangesAsync();
-            }); await club.StartAsync(); return new(a, b, c, auth, admin, club, clock, sqlConnection);
+            }); await club.StartAsync(); return new(authKeeper, b, c, auth, admin, club, clock, sqlConnection);
         }
         private static WebApplicationBuilder Builder(Clock clock)
         {
