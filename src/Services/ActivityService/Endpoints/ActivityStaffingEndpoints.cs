@@ -19,6 +19,7 @@ public static class ActivityStaffingEndpoints
         group.MapGet("/activities/{activityId:int}/staffing", Get);
         group.MapPatch("/activities/{activityId:int}/publication", Publish);
         group.MapPost("/activities/{activityId:int}/assignments", Assign);
+        group.MapPost("/activities/{activityId:int}/assignments/{assignmentId:guid}/replace", Replace);
         group.MapPost("/activities/{activityId:int}/assignments/{assignmentId:guid}/cancel", Cancel);
         group.MapPost("/activities/{activityId:int}/assignments/{assignmentId:guid}/completions", Complete);
         group.MapPost("/activities/{activityId:int}/assignments/{assignmentId:guid}/attendance-claims", Complete)
@@ -186,6 +187,7 @@ public static class ActivityStaffingEndpoints
             {
                 var rule = Definition(rules.Single(r => r.Id == x.ActionRuleId));
                 var mayVerify = rule.VerificationMethod == "ATTENDANCE" ? verify.Attendance : verify.Work;
+                var editable = source.Scope.Can("event.staff.assign") && x.Status != "REMOVED" && Operational(source, http);
                 return new
                 {
                     x.Id,
@@ -195,7 +197,8 @@ public static class ActivityStaffingEndpoints
                     actionName = rule.Name,
                     x.AssignmentKind,
                     x.Status,
-                    canRemove = source.Scope.Can("event.staff.assign") && x.Status != "REMOVED" && Operational(source, http),
+                    canRemove = editable && (x.AssignmentKind != "HOST" || assignments.Any(other => other.Id != x.Id && other.AssignmentKind == "HOST" && other.Status != "REMOVED")),
+                    canReplace = editable && !completions.Any(completion => completion.AssignmentId == x.Id),
                     canSubmit = x.UserId == source.Scope.Account.Id && source.Execution.IsPublished && x.Status != "REMOVED"
                         && source.Activity.Status != ActivityStatuses.Cancelled && source.Activity.StartTimeUtc <= Now(http),
                     verifiedOccurrences = completions.Count(c => c.AssignmentId == x.Id && c.Status == "VERIFIED"),
@@ -246,7 +249,13 @@ public static class ActivityStaffingEndpoints
             }
         });
     }
-    private static async Task<IResult> Assign(int activityId, HttpContext http, ActivityDbContext db, CancellationToken ct)
+    private static Task<IResult> Assign(int activityId, HttpContext http, ActivityDbContext db, CancellationToken ct) =>
+        SaveAssignment(activityId, null, http, db, ct);
+
+    private static Task<IResult> Replace(int activityId, Guid assignmentId, HttpContext http, ActivityDbContext db, CancellationToken ct) =>
+        SaveAssignment(activityId, assignmentId, http, db, ct);
+
+    private static async Task<IResult> SaveAssignment(int activityId, Guid? assignmentId, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
         var source = await Load(activityId, http, db, ct); Manager(source.Scope, "event.staff.assign");
         var input = await Body<StaffAssignmentInput>(http, ct);
@@ -263,18 +272,38 @@ public static class ActivityStaffingEndpoints
             Expected(input.ExpectedVersion, source.Execution.Version);
             Require(Operational(source, http), 409, "ACTIVITY_LOCKED", "Assignments are closed.");
             var rule = await Rule(activityId, input.ActionRuleId, db, ct);
-            await AssignmentAvailable(source, rule, input.UserId, db, ct);
+            ActivityStaffAssignment? previous = null;
+            if (assignmentId is Guid previousId)
+            {
+                previous = await db.Set<ActivityStaffAssignment>().SingleOrDefaultAsync(x => x.Id == previousId && x.ActivityId == activityId, ct);
+                Require(previous is not null && previous.Status != "REMOVED", 404, "ASSIGNMENT_NOT_FOUND", "Active assignment not found.");
+                Require(previous!.ActionRuleId == rule.Id && previous.AssignmentKind == input.AssignmentKind && previous.UserId != input.UserId,
+                    400, "INVALID_REPLACEMENT", "Choose a different person for the same action and role.");
+                Require(!await db.Set<ActivityActionCompletion>().AnyAsync(x => x.AssignmentId == previousId, ct),
+                    409, "ASSIGNMENT_HAS_COMPLETIONS", "Assignments with submitted work cannot be transferred.");
+            }
+            await AssignmentAvailable(source, rule, input.UserId, db, ct, assignmentId);
+            if (previous is not null)
+            {
+                previous.Status = "REMOVED";
+                previous.CancelledBy = source.Scope.Account.Id;
+                previous.CancelledAt = Now(http);
+            }
             var row = new ActivityStaffAssignment
             {
                 ActivityId = activityId,
                 ActionRuleId = rule.Id,
+                PositionId = previous?.PositionId,
                 UserId = input.UserId,
                 DisplayName = account!.DisplayName,
                 AssignmentKind = input.AssignmentKind,
                 CreatedBy = source.Scope.Account.Id,
                 CreatedAt = Now(http)
             };
-            db.Add(row); source.Execution.Version++; Audit(db, source.Execution, http, "ASSIGN", new { row.Id, input });
+            db.Add(row);
+            source.Execution.Version++;
+            if (previous is null) Audit(db, source.Execution, http, "ASSIGN", new { row.Id, input });
+            else Audit(db, source.Execution, http, "REPLACE_ASSIGNMENT", new { row.Id, previousAssignmentId = previous.Id, input });
             return Results.Ok(new { row.Id, version = source.Execution.Version, row.Status });
         }, ct);
     }
@@ -289,6 +318,10 @@ public static class ActivityStaffingEndpoints
             var row = await db.Set<ActivityStaffAssignment>().SingleOrDefaultAsync(x => x.Id == assignmentId && x.ActivityId == activityId, ct);
             Require(row is not null, 404, "ASSIGNMENT_NOT_FOUND", "Assignment not found.");
             Require(row!.Status != "REMOVED", 409, "ASSIGNMENT_REMOVED", "The assignment was already removed.");
+            if (row.AssignmentKind == "HOST")
+                Require(await db.Set<ActivityStaffAssignment>().AnyAsync(x => x.ActivityId == activityId && x.Id != assignmentId
+                    && x.AssignmentKind == "HOST" && x.Status != "REMOVED", ct),
+                    409, "HOST_REQUIRED", "Keep at least one Host assigned to the activity.");
             row.Status = "REMOVED"; row.CancelledBy = source.Scope.Account.Id; row.CancelledAt = Now(http);
             source.Execution.Version++; Audit(db, source.Execution, http, "REMOVE_ASSIGNMENT", new { assignmentId });
             return Results.Ok(new { row.Id, version = source.Execution.Version, row.Status });
@@ -456,11 +489,12 @@ public static class ActivityStaffingEndpoints
     private static async Task<ActivityActionRule> Rule(int id, int ruleId, ActivityDbContext db, CancellationToken ct) =>
         await db.Set<ActivityActionRule>().SingleOrDefaultAsync(x => x.ActivityId == id && x.Id == ruleId, ct)
         ?? throw new WorkflowException(404, "ACTION_NOT_FOUND", "Approved action not found.");
-    private static async Task AssignmentAvailable(Source source, ActivityActionRule rule, int userId, ActivityDbContext db, CancellationToken ct)
+    private static async Task AssignmentAvailable(Source source, ActivityActionRule rule, int userId, ActivityDbContext db, CancellationToken ct,
+        Guid? replacingId = null)
     {
         Require(!await db.Set<ActivityStaffAssignment>().AnyAsync(x => x.ActivityId == source.Activity.Id && x.ActionRuleId == rule.Id && x.UserId == userId && x.Status != "REMOVED", ct),
             409, "ALREADY_ASSIGNED", "There is already an active assignment for this action.");
-        Require(await db.Set<ActivityStaffAssignment>().CountAsync(x => x.ActionRuleId == rule.Id && x.Status != "REMOVED", ct) < Definition(rule).ExpectedPeople,
+        Require(await db.Set<ActivityStaffAssignment>().CountAsync(x => x.ActionRuleId == rule.Id && x.Id != replacingId && x.Status != "REMOVED", ct) < Definition(rule).ExpectedPeople,
             409, "ACTION_FULL", "The planned number of people has been reached.");
     }
     private static async Task<IResult> Complete(int activityId, Guid assignmentId, HttpContext http, ActivityDbContext db, CancellationToken ct)

@@ -91,38 +91,65 @@ internal static class ClosingReportXpGate
         }
     }
 
-    private static async Task QueueFixedActionsAsync(ClubActivity activity, ExperienceSourceSnapshot blueprint,
-        DateTimeOffset lockedAt, ActivityDbContext db, CancellationToken ct)
+    internal static async Task<decimal?> PreviewFixedActionPointsAsync(ClubActivity activity, DateTimeOffset cutoff,
+        ActivityDbContext db, CancellationToken ct)
     {
-        var rules = await db.Set<ActivityActionRule>().AsNoTracking().Where(x => x.ActivityId == activity.Id).ToArrayAsync(ct);
+        if (!activity.FundingReservationId.HasValue || string.IsNullOrWhiteSpace(activity.ScoringSnapshotJson)
+            || JsonSerializer.Deserialize<ExperienceSourceSnapshot>(activity.ScoringSnapshotJson, Json)?.UsesFixedActionXp != true)
+            return null;
+
+        var awards = await FixedActionAwardsAsync(activity.Id, cutoff, db, ct);
+        return awards.Sum(award => award.Points);
+    }
+
+    private sealed record FixedActionAward(int RuleId, string? Name, decimal Points, int UserId, int SessionId);
+
+    private static async Task<List<FixedActionAward>> FixedActionAwardsAsync(int activityId, DateTimeOffset cutoff,
+        ActivityDbContext db, CancellationToken ct)
+    {
+        var rules = await db.Set<ActivityActionRule>().AsNoTracking().Where(x => x.ActivityId == activityId).ToArrayAsync(ct);
         var attendance = await db.ActivityAttendances.AsNoTracking()
-            .Where(x => x.ActivityId == activity.Id && x.VerificationStatus == "VERIFIED"
+            .Where(x => x.ActivityId == activityId && x.VerificationStatus == "VERIFIED"
                 && (x.Status == AttendanceStatuses.Present || x.Status == AttendanceStatuses.Late)
                 && !db.Set<ActivitySession>().Any(session => session.Id == x.SessionId && session.Status == "CANCELLED"))
             .OrderBy(x => x.Id).Select(x => new { x.UserId, SessionId = x.SessionId ?? 0, x.CheckedInAtUtc }).ToArrayAsync(ct);
         var completions = await (from work in db.Set<ActivityActionCompletion>().AsNoTracking()
             join assignment in db.Set<ActivityStaffAssignment>() on work.AssignmentId equals assignment.Id
-            where work.ActivityId == activity.Id && work.Status == "VERIFIED"
+            where work.ActivityId == activityId && work.Status == "VERIFIED"
                 && assignment.Status != "REMOVED" && assignment.UserId == work.UserId
             select new { work.ActionRuleId, work.UserId, work.VerifiedAt }).ToArrayAsync(ct);
+        var awards = new List<FixedActionAward>();
         foreach (var rule in rules)
         {
             var definition = JsonSerializer.Deserialize<ActivityActionInput>(rule.DefinitionJson, Json)!;
             var candidates = definition.VerificationMethod == "ATTENDANCE"
-                ? attendance.Where(x => x.CheckedInAtUtc <= lockedAt).Select(x => (x.UserId, x.SessionId))
-                : completions.Where(x => x.ActionRuleId == rule.Id && x.VerifiedAt <= lockedAt).OrderBy(x => x.VerifiedAt).ThenBy(x => x.UserId)
+                ? attendance.Where(x => x.CheckedInAtUtc <= cutoff).Select(x => (x.UserId, x.SessionId))
+                : completions.Where(x => x.ActionRuleId == rule.Id && x.VerifiedAt <= cutoff).OrderBy(x => x.VerifiedAt).ThenBy(x => x.UserId)
                     .Select(x => (x.UserId, SessionId: 0));
-            foreach (var candidate in candidates.DistinctBy(x => x.UserId).Take(definition.ExpectedPeople))
+            var uniqueCandidates = candidates.DistinctBy(x => x.UserId);
+            if (definition.HasPeopleLimit == true)
+                uniqueCandidates = uniqueCandidates.Take(definition.ExpectedPeople);
+
+            awards.AddRange(uniqueCandidates.Select(candidate => new FixedActionAward(
+                rule.Id, definition.Name, definition.BasePoints, candidate.UserId, candidate.SessionId)));
+        }
+        return awards;
+    }
+
+    private static async Task QueueFixedActionsAsync(ClubActivity activity, ExperienceSourceSnapshot blueprint,
+        DateTimeOffset lockedAt, ActivityDbContext db, CancellationToken ct)
+    {
+        var awards = await FixedActionAwardsAsync(activity.Id, lockedAt, db, ct);
+        foreach (var award in awards)
+        {
+            var source = blueprint with
             {
-                var source = blueprint with
-                {
-                    ActivityId = activity.Id, ActivityVersion = activity.Version, SessionId = candidate.SessionId,
-                    Title = definition.Name!, Status = "CLOSED", FixedRawPoints = definition.BasePoints, ActionRuleId = rule.Id
-                };
-                db.Add(new ActivityFundingCandidate { ActivityId = activity.Id, UserId = candidate.UserId, SourceKey = $"closing-action:{activity.Id}:{rule.Id}" });
-                db.AddOutboxMessage(new ClosingDutyXpEvent(Guid.NewGuid(), lockedAt, candidate.UserId, "ACTION", source),
-                    ExperienceRoutingKeys.ClosingDutyXp);
-            }
+                ActivityId = activity.Id, ActivityVersion = activity.Version, SessionId = award.SessionId,
+                Title = award.Name!, Status = "CLOSED", FixedRawPoints = award.Points, ActionRuleId = award.RuleId
+            };
+            db.Add(new ActivityFundingCandidate { ActivityId = activity.Id, UserId = award.UserId, SourceKey = $"closing-action:{activity.Id}:{award.RuleId}" });
+            db.AddOutboxMessage(new ClosingDutyXpEvent(Guid.NewGuid(), lockedAt, award.UserId, "ACTION", source),
+                ExperienceRoutingKeys.ClosingDutyXp);
         }
     }
 

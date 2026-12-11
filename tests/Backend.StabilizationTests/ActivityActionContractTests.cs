@@ -55,6 +55,7 @@ public sealed partial class ActivityActionContractTests
             activity.Status = ActivityStatuses.Completed;
             activity.UpdatedAtUtc = Instant;
             activity.FundingReservationId = Guid.NewGuid();
+            activity.RawBudget = 67;
             var policy = new ExperiencePolicyReference(CampusPolicyVersion, "P_B_R_Q_K_V1", "FA2026", null, null, "APPROVED", "PROJECT", 4, "REVERSE");
             activity.ScoringSnapshotJson = JsonSerializer.Serialize(new ExperienceSourceSnapshot(activityId, 1, 0, "FA2026", "Workshop",
                 Instant.AddDays(-2), Instant, activity.Version, Guid.Empty, "CLOSED", false,
@@ -69,15 +70,15 @@ public sealed partial class ActivityActionContractTests
                 new ActivityStaffAssignment { ActivityId = activityId, ActionRuleId = workRule.Id, UserId = 902, AssignmentKind = "STAFF" }
             };
             db.AddRange(assignments);
-            var checkIn = plan.Actions![0] with { ClientId = "check-in", Name = "Check-in", BasePoints = 17, VerificationMethod = "ATTENDANCE" };
+            var checkIn = plan.Actions![0] with { ClientId = "check-in", Name = "Check-in", BasePoints = 17, VerificationMethod = "ATTENDANCE", ExpectedPeople = 1 };
             db.Add(new ActivityActionRule { ActivityId = activityId, ClientId = checkIn.ClientId,
                 DefinitionJson = JsonSerializer.Serialize(checkIn, ActivityActionHelpers.Json) });
             await db.SaveChangesAsync();
-            db.ActivityAttendances.AddRange(new[] { 100, 101 }.Select(userId => new ActivityAttendance
+            db.ActivityAttendances.AddRange(new[] { 100, 101, 102 }.Select(userId => new ActivityAttendance
             {
                 ActivityId = activityId, SessionId = session.Id, UserId = userId, AttendanceDate = DateOnly.FromDateTime(Instant.UtcDateTime),
                 Status = AttendanceStatuses.Present, CheckedInAtUtc = Instant.AddHours(-1),
-                VerificationStatus = userId == 100 ? "VERIFIED" : "UNVERIFIED"
+                VerificationStatus = userId == 101 ? "UNVERIFIED" : "VERIFIED"
             }));
             db.AddRange(assignments.Select(row => new ActivityActionCompletion
             {
@@ -90,6 +91,10 @@ public sealed partial class ActivityActionContractTests
         var submitted = await Send(manager, HttpMethod.Post, path, new { summary = "Reviewed result", achievedObjectiveIndexes = new[] { 0 } }, "checklist");
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
         var version = (await Json(submitted)).GetProperty("version").GetGuid();
+        var preview = (await Json(await reviewer.GetAsync(path))).GetProperty("xpProposal");
+        Assert.Equal(67m, preview.GetProperty("budget").GetDecimal());
+        Assert.Equal(84m, preview.GetProperty("proposed").GetDecimal());
+        Assert.Equal(17m, preview.GetProperty("shortfall").GetDecimal());
         var approved = await Send(reviewer, HttpMethod.Post, $"{path}/approve", new { expectedVersion = version }, "fixed-approve-report");
         Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
         var report = (await Json(await reviewer.GetAsync(path))).GetProperty("report").GetProperty("objectives");
@@ -99,8 +104,8 @@ public sealed partial class ActivityActionContractTests
         {
             var awards = (await db.OutboxMessages.Where(x => x.EventType == ExperienceRoutingKeys.ClosingDutyXp).ToArrayAsync())
                 .Select(x => JsonSerializer.Deserialize<ClosingDutyXpEvent>(x.Payload, ActivityActionHelpers.Json)!).OrderBy(x => x.UserId).ToArray();
-            Assert.Equal(new[] { 100, 901 }, awards.Select(x => x.UserId));
-            Assert.Equal(new decimal?[] { 17, 50 }, awards.Select(x => x.Source.FixedRawPoints));
+            Assert.Equal(new[] { 100, 102, 901 }, awards.Select(x => x.UserId));
+            Assert.Equal(new decimal?[] { 17, 17, 50 }, awards.Select(x => x.Source.FixedRawPoints));
         });
     }
 
@@ -196,6 +201,45 @@ public sealed partial class ActivityActionContractTests
             new { expectedVersion = pending.GetProperty("handover").GetProperty("version").GetGuid(), decision }, "decide-campus-offer");
         Assert.Equal(HttpStatusCode.OK, decided.StatusCode);
         Assert.Equal(ownerClub, (await Json(decided)).GetProperty("clubId").GetInt32());
+    }
+
+    [Fact]
+    public async Task CampusDutyEditingKeepsOneHostAndAllowsZeroStaff()
+    {
+        await using var f = await Fixture.Create();
+        using var reviewer = f.Client(202);
+        var draft = await CreateCampusDraft(reviewer);
+        var path = $"/api/activities/campus/{draft.GetProperty("id").GetInt32()}/duties";
+        var staff = new { userId = 100, role = "STAFF", responsibility = "Support" };
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Post, path, staff, "staff-before-host")).StatusCode);
+
+        var original = await Json(await Send(reviewer, HttpMethod.Post, path,
+            new { userId = 100, role = "HOST", responsibility = "Lead" }, "first-host"));
+        var hostPath = $"{path}/{original.GetProperty("id").GetGuid()}";
+        var originalVersion = original.GetProperty("version").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Post, $"{hostPath}/remove",
+            new { expectedVersion = originalVersion }, "remove-last-host")).StatusCode);
+        var changed = await Send(reviewer, HttpMethod.Patch, hostPath,
+            new { userId = 101, role = "HOST", responsibility = "Lead", expectedVersion = originalVersion }, "change-host");
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Patch, hostPath,
+            new { userId = 100, role = "HOST", responsibility = "Lead", expectedVersion = originalVersion }, "stale-host")).StatusCode);
+
+        var noStaff = await Json(await Send(reviewer, HttpMethod.Put, $"{path}/staff-capacity",
+            new { staffCapacity = 0, expectedVersion = draft.GetProperty("version").GetGuid() }, "zero-staff"));
+        Assert.Equal(0, noStaff.GetProperty("staffCapacity").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Post, path, staff, "capacity-full")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, $"{path}/staff-capacity",
+            new { staffCapacity = 2, expectedVersion = noStaff.GetProperty("version").GetGuid() }, "more-staff-slots")).StatusCode);
+        var added = await Json(await Send(reviewer, HttpMethod.Post, path, staff, "add-staff"));
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{path}/{added.GetProperty("id").GetGuid()}/remove",
+            new { expectedVersion = added.GetProperty("version").GetGuid() }, "remove-staff")).StatusCode);
+        await f.WithDb(async db =>
+        {
+            var host = await db.Set<CampusActivityDuty>().SingleAsync();
+            Assert.Equal(101, host.UserId);
+            Assert.Equal("HOST", host.Role);
+        });
     }
 
     [Fact]
@@ -1565,7 +1609,10 @@ public sealed partial class ActivityActionContractTests
         f.ApplicantEligible = true;
         Assert.Equal(HttpStatusCode.OK, (await Send(host, HttpMethod.Post, review, decision, "host-review")).StatusCode);
         var hostId = (await Json(assigned)).GetProperty("id").GetGuid();
-        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"/api/activities/{activity}/assignments/{hostId}/cancel", new { expectedVersion = 7 }, "remove-host")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(manager, HttpMethod.Post, $"/api/activities/{activity}/assignments/{hostId}/cancel", new { expectedVersion = 7 }, "remove-host")).StatusCode);
+        f.IncludeManagerInStaffingRoster = true;
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"/api/activities/{activity}/assignments/{hostId}/replace",
+            new { expectedVersion = 7, userId = 200, actionRuleId = rule, assignmentKind = "HOST" }, "replace-host")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send(host, HttpMethod.Post, review, decision, "host-review")).StatusCode);
     }
 
@@ -1577,6 +1624,7 @@ public sealed partial class ActivityActionContractTests
         internal bool SemesterActive { get; set; } = true;
         internal bool AttendanceVerification { get; set; } = true;
         internal bool ApplicantEligible { get; set; } = true;
+        internal bool IncludeManagerInStaffingRoster { get; set; }
         internal bool ClubActive { get; set; } = true;
         internal ClubPauseProof? PauseProof { get; set; }
         internal TestClock Clock { get; } = new();
@@ -1650,7 +1698,12 @@ public sealed partial class ActivityActionContractTests
                     }
                     };
                 else if (path.EndsWith("/member-roster/resolve", StringComparison.Ordinal))
-                    result = new[] { new ClubMemberRosterItem(1, 100, "User 100", "100@example.test", "", "Member", "Approved", Instant.AddDays(-10)) };
+                {
+                    var roster = new List<ClubMemberRosterItem> { new(1, 100, "User 100", "100@example.test", "", "Member", "Approved", Instant.AddDays(-10)) };
+                    if (f.IncludeManagerInStaffingRoster)
+                        roster.Add(new(2, 200, "User 200", "200@example.test", "", "Member", "Approved", Instant.AddDays(-10)));
+                    result = roster;
+                }
                 else if (path.EndsWith("/member-roster", StringComparison.Ordinal))
                     result = new ClubMemberRosterPage([new ClubMemberRosterItem(1, 100, "User 100", "100@example.test", "", "Member", "Approved", Instant.AddDays(-10))], 1, 100, 1, 1);
                 return result is null ? new(HttpStatusCode.NotFound) : new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };

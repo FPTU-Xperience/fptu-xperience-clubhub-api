@@ -1828,6 +1828,9 @@ namespace ActivityService.Migrations
                     b.Property<DateTimeOffset?>("CampusPublishAtUtc")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<int?>("CampusStaffCapacity")
+                        .HasColumnType("int");
+
                     b.Property<int?>("Capacity")
                         .HasColumnType("int");
 

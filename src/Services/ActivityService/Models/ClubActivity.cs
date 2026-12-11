@@ -17,6 +17,7 @@ public sealed class ClubActivity
     public decimal? RawBudget { get; set; }
     public string? ScoringSnapshotJson { get; set; }
     public int? Capacity { get; set; }
+    public int? CampusStaffCapacity { get; set; }
     public int RegisteredCount { get; set; }
     public DateTimeOffset? RegistrationOpensAt { get; set; }
     public DateTimeOffset? RegistrationClosesAt { get; set; }

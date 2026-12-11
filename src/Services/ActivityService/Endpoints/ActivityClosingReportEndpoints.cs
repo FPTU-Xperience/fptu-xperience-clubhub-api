@@ -70,10 +70,17 @@ internal static class ActivityClosingReportEndpoints
         var objectives = await ApprovedObjectives(activityId, db, ct);
         var submission = history.FirstOrDefault(x => x.Action is "CLOSING_REPORT_SUBMIT" or "CLOSING_REPORT_RESUBMIT");
         var results = ReadObjectiveResults(submission?.SnapshotJson);
+        var now = Now(http);
+        var proposed = report?.Status != "APPROVED"
+            ? await ClosingReportXpGate.PreviewFixedActionPointsAsync(activity, now < deadline ? now : deadline, db, ct)
+            : null;
         return Results.Ok(new
         {
             available = true, completedAtUtc = completedAt, deadlineUtc = deadline,
             activity.FundingReservationId,
+            xpProposal = proposed.HasValue && activity.RawBudget is decimal budget
+                ? new { budget, proposed = proposed.Value, shortfall = Math.Max(0, proposed.Value - budget) }
+                : null,
             isOverdue = (report?.SubmittedAtUtc ?? Now(http)) >= deadline,
             canSubmit = scope.Manager && (report is null || report.Status == "RETURNED"),
             canReturn = scope.Reviewer && report is { Status: "SUBMITTED" } && report.SubmittedBy != scope.Account.Id,

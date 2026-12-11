@@ -67,6 +67,77 @@ public sealed class RawFundingWorkflowTests
         });
     }
 
+    [Theory]
+    [InlineData("PRORATE", false, 33, 33, 33, 51)]
+    [InlineData("PRORATE", true, 50, 33, 16, 51)]
+    [InlineData("TOP_UP", false, 50, 50, 50, 0)]
+    public async Task SettlementResolvesTheShortfallBeforePostingAnyXp(string resolution, bool weighted,
+        int firstAward, int secondAward, int thirdAward, int available)
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Client(202);
+        var reservation = await f.Reserve(staff, 100);
+        var id = reservation.GetProperty("id").GetGuid();
+        var path = $"/api/v1/raw-funding/reservations/{id}";
+        const string fund = "/api/v1/raw-funding/1";
+        var initialBalance = await staff.GetFromJsonAsync<JsonElement>(fund + "?semesterId=FA2026");
+        var initialVersion = initialBalance.GetProperty("version").GetGuid();
+        f.Source = f.Source with
+        {
+            Status = "APPROVED", ActivityId = 20, FundingReservationId = id, ClosingApproved = true,
+            Candidates = Enumerable.Range(100, 3).Select(userId => new RawFundingCandidate(userId,
+                $"closing-action:20:{(weighted ? userId - 93 : 7)}")).ToArray()
+        };
+        foreach (var candidate in f.Source.Candidates)
+        {
+            var snapshot = new ExperienceSourceSnapshot(20, 1, 0, "FA2026", "Check-in",
+                DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(-1), Guid.NewGuid(), Guid.Empty,
+                "CLOSED", false, new ContributionAttributes("T1", "Participant", "Club", "None", [new("Academic", 1)]), f.Policy())
+            {
+                FundingReservationId = id,
+                ActionRuleId = weighted ? candidate.UserId - 93 : 7,
+                FixedRawPoints = weighted ? 75 - (candidate.UserId - 100) * 25 : 50
+            };
+            var message = new ClosingDutyXpEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, candidate.UserId, "ACTION", snapshot);
+            await f.Process(message.EventId, ExperienceRoutingKeys.ClosingDutyXp, message);
+        }
+        var detail = await staff.GetFromJsonAsync<JsonElement>(path);
+        var expectedVersion = detail.GetProperty("version").GetGuid();
+        var decisions = detail.GetProperty("candidates").EnumerateArray().Select(candidate => new
+        {
+            id = candidate.GetProperty("id").GetGuid(),
+            expectedVersion = candidate.GetProperty("version").GetGuid(),
+            decision = "APPROVE"
+        }).ToArray();
+        const string reason = "Xử lý phần XP chênh lệch";
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, path + "/settle",
+            new { expectedVersion, reason, decisions }, "settle-needs-choice")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, path + "/settle",
+            new { expectedVersion, reason, decisions, shortfallResolution = "TOP_UP", expectedAccountVersion = initialVersion }, "settle-no-funds")).StatusCode);
+        await f.Db(async db => Assert.Empty(await db.ExperienceLedgerEffects.ToListAsync()));
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, fund + "/grants",
+            new { semesterId = "FA2026", expectedVersion = initialVersion, amount = 50, reason = "Cấp thêm điểm vào quỹ học kỳ" }, "grant-extra")).StatusCode);
+        var balance = await staff.GetFromJsonAsync<JsonElement>(fund + "?semesterId=FA2026");
+        var body = new
+        {
+            expectedVersion, reason, decisions,
+            shortfallResolution = resolution, expectedAccountVersion = balance.GetProperty("version").GetGuid()
+        };
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, path + "/settle", body, "settle-resolution")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, path + "/settle", body, "settle-resolution")).StatusCode);
+        await f.Db(async db =>
+        {
+            var awards = await db.ExperienceLedgerEffects.OrderBy(award => award.UserId).Select(award => award.Amount).ToArrayAsync();
+            Assert.Equal(new decimal[] { firstAward, secondAward, thirdAward }, awards);
+            var account = await db.Set<RawFundingAccount>().SingleAsync();
+            Assert.Equal((decimal)available, account.Available);
+            Assert.Equal(0m, account.Reserved);
+            Assert.Equal((decimal)(firstAward + secondAward + thirdAward), account.Spent);
+            Assert.Equal(resolution == "TOP_UP" ? 1 : 0, await db.Set<RawFundingEntry>().CountAsync(x => x.Kind == "BUDGET_INCREASE"));
+        });
+    }
+
     [Fact]
     public async Task InactiveClubRetainsFinancialHistoryAndRefundedOpeningCannotReplayItsFormerReceipt()
     {
