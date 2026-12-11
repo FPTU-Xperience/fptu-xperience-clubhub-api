@@ -183,12 +183,13 @@ public static class RawFundingEndpoints
             {
                 var source = VerifiedExperienceService.Read<ExperienceSourceSnapshot>(x.SourceSnapshotJson);
                 return new { x.Id, x.UserId, x.SourceKey, x.SourceType, x.Status, x.Version, x.RawPoints,
+                actionName = x.SourceType == "CLOSING_ACTION" ? source.Title : null,
                 studentName = profiles.GetValueOrDefault(x.UserId)?.DisplayName, studentEmail = profiles.GetValueOrDefault(x.UserId)?.Email,
                 evidenceRefs = VerifiedExperienceService.Read<List<Guid>>(x.EvidenceRefsJson),
                 proposedAttributes = VerifiedExperienceService.Read<ContributionAttributes>(x.ProposedAttributesJson),
                 sourceAttributes = source.Attributes,
                 awardOptions = (x.SourceType == "CLOSING_DUTY" ? ContributionRoles.All : new[] { ContributionRoles.Participant })
-                    .Select(role => new { role, rawPoints = ExperienceScoringCalculator.CalculateRawPoints(source.Attributes.Tier, role, source.Attributes.Scale, BonusResults.None) }).ToArray(),
+                    .Select(role => new { role, rawPoints = source.FixedRawPoints ?? ExperienceScoringCalculator.CalculateRawPoints(source.Attributes.Tier, role, source.Attributes.Scale, BonusResults.None) }).ToArray(),
                 eligible = proof?.Candidates.Any(expected => expected.UserId == x.UserId && expected.SourceKey == x.SourceKey) == true };
             }).ToArray()
         });
@@ -207,7 +208,7 @@ public static class RawFundingEndpoints
             "COMPLETE_SETTLEMENT_REQUIRED", "Decide every pending candidate exactly once in the same settlement.", 400);
         var policy = await VerifiedExperienceService.PolicyAsync(db, reservation.PolicyVersion, reservation.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
         Require(policy is not null, "RAW_POLICY_REQUIRED", "The immutable source policy must remain available.");
-        var plan = new List<(VerifiedContribution Row, CandidateDecision Decision, ContributionAttributes Attributes, AdminService.Contracts.ApprovedExperiencePolicySnapshot Policy)>();
+        var plan = new List<(VerifiedContribution Row, CandidateDecision Decision, ContributionAttributes Attributes, AdminService.Contracts.ApprovedExperiencePolicySnapshot Policy, decimal? FixedRawPoints)>();
         decimal total = 0;
         foreach (var row in pending)
         {
@@ -227,8 +228,11 @@ public static class RawFundingEndpoints
             var eligible = proof.Candidates.Any(x => x.UserId == row.UserId && x.SourceKey == row.SourceKey);
             Require(decision.Decision != "APPROVE" || eligible && row.Status == "SUBMITTED" && VerifiedExperienceRules.Validate(attributes) is null,
                 "UNVERIFIED_CANDIDATE", "Only a confirmed submitted closing candidate with valid attributes can receive XP.");
-            if (decision.Decision == "APPROVE") total += ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, attributes.Role, attributes.Scale, attributes.Result);
-            plan.Add((row, decision, attributes, policy!));
+            var fixedPoints = row.SourceType == "CLOSING_ACTION" ? source.FixedRawPoints : null;
+            Require(row.SourceType != "CLOSING_ACTION" || fixedPoints is > 0 and <= 100000,
+                "RAW_SOURCE_MISMATCH", "The approved action XP is missing or invalid.");
+            if (decision.Decision == "APPROVE") total += fixedPoints ?? ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, attributes.Role, attributes.Scale, attributes.Result);
+            plan.Add((row, decision, attributes, policy!, fixedPoints));
         }
         Require(reservation.Spent + total <= reservation.Budget, "RAW_BUDGET_EXCEEDED", "The complete closing settlement exceeds the reserved budget; no XP was posted.");
         foreach (var item in plan)
@@ -240,7 +244,7 @@ public static class RawFundingEndpoints
                 ReviewerUserId = actor, Decision = item.Decision.Decision, Reason = input.Reason.Trim(), CreatedAtUtc = DateTimeOffset.UtcNow };
             db.ContributionDecisions.Add(decision);
             if (approve) await VerifiedExperienceService.AppendEffectAsync(db, item.Row, revision, null, item.Attributes, item.Policy, "AWARD", decision.Id, actor,
-                "FUNDED_CLOSING_SETTLEMENT", input.Reason.Trim(), null, ct);
+                "FUNDED_CLOSING_SETTLEMENT", input.Reason.Trim(), null, ct, fixedRawPoints: item.FixedRawPoints);
             VerifiedExperienceService.Notify(db, item.Row, "REVIEW_RESULT", "Kết quả nghiệm thu điểm trải nghiệm hoạt động");
         }
     }

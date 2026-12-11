@@ -117,23 +117,30 @@ public sealed class AdminExperienceEventHandler(AdminDbContext db, IConfiguratio
     private async Task ClosingDutyAsync(ClosingDutyXpEvent message, CancellationToken ct)
     {
         var source = message.Source;
-        if (message.UserId <= 0 || source.ActivityId <= 0 || source.SessionId != 0 || source.Status != "CLOSED"
-            || message.Role is not ("STAFF" or "HOST") || VerifiedExperienceRules.Validate(source.Attributes) is not null)
+        var fixedAction = message.Role == "ACTION" && source.ActionRuleId is > 0 && source.FixedRawPoints is > 0 and <= 100000
+            && source.FundingReservationId.HasValue;
+        var legacyDuty = source.SessionId == 0 && message.Role is "STAFF" or "HOST";
+        if (message.UserId <= 0 || source.ActivityId <= 0 || source.Status != "CLOSED"
+            || !(fixedAction || legacyDuty) || VerifiedExperienceRules.Validate(source.Attributes) is not null)
             throw new InvalidOperationException("Invalid closing duty XP evidence.");
-        var key = $"closing-duty:{source.ActivityId}";
-        if (await db.Contributions.AnyAsync(x => x.UserId == message.UserId && x.SourceKey == key, ct)
-            || await db.InvalidatedExperienceSources.AnyAsync(x => x.ActivityId == source.ActivityId && x.SessionId == null, ct))
-            return;
+        var key = fixedAction ? $"closing-action:{source.ActivityId}:{source.ActionRuleId}" : $"closing-duty:{source.ActivityId}";
+        if (await db.Contributions.AnyAsync(x => x.UserId == message.UserId && x.SourceKey == key, ct)) return;
+        var invalidated = await db.InvalidatedExperienceSources.AnyAsync(x => x.ActivityId == source.ActivityId
+            && (x.SessionId == null || x.SessionId == source.SessionId), ct);
+        if (invalidated && !fixedAction) return;
         var row = new VerifiedContribution
         {
             UserId = message.UserId, ClubId = source.ClubId > 0 ? source.ClubId : null,
-            ActivityId = source.ActivityId, SourceType = "CLOSING_DUTY", SourceKey = key, SourceId = message.Role,
+            ActivityId = source.ActivityId, SessionId = source.SessionId > 0 ? source.SessionId : null,
+            SourceType = fixedAction ? "CLOSING_ACTION" : "CLOSING_DUTY", SourceKey = key, SourceId = message.Role,
             SemesterId = source.SemesterId, Title = source.Title, Message = $"Closing report confirmed {message.Role}.",
             ProposedAttributesJson = Json(source.Attributes), SourceSnapshotJson = Json(source),
             OccurredAt = source.StartTimeUtc, CreatedAtUtc = DateTimeOffset.UtcNow
         };
         db.Contributions.Add(row);
-        Revision(db, row, "SUBMITTED", source.Attributes, null, "Closing report requires student affairs XP review.");
+        Revision(db, row, invalidated ? "INVALIDATED" : "SUBMITTED", source.Attributes, null,
+            invalidated ? "The source was cancelled before processing." : "Closing report requires student affairs XP review.");
+        if (invalidated) row.Status = "INVALIDATED";
     }
 
     private void Receipt(AttendanceVerifiedEvent source, Guid? contribution, string status, string? failure, Guid? manual) =>

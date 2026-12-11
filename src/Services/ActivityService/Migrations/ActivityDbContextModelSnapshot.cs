@@ -311,6 +311,23 @@ namespace ActivityService.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ApplicationClubName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int?>("ApplicationId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("ApplicationRevision")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ApplicationTitle")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("CampusCode")
                         .IsRequired()
                         .HasMaxLength(8)
@@ -348,7 +365,7 @@ namespace ActivityService.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
-                    b.Property<int>("SessionId")
+                    b.Property<int?>("SessionId")
                         .HasColumnType("int");
 
                     b.Property<DateTimeOffset>("StartsAtUtc")
@@ -365,9 +382,15 @@ namespace ActivityService.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ActivityId");
+
                     b.HasIndex("RequestedVenueId");
 
                     b.HasIndex("SessionId");
+
+                    b.HasIndex("ApplicationId", "ApplicationRevision")
+                        .IsUnique()
+                        .HasFilter("[ApplicationId] IS NOT NULL AND [ApplicationRevision] IS NOT NULL");
 
                     b.HasIndex("CampusCode", "StartsAtUtc");
 
@@ -375,6 +398,8 @@ namespace ActivityService.Migrations
 
                     b.ToTable("ActivityBooking", t =>
                         {
+                            t.HasCheckConstraint("CK_ActivityBooking_Source", "(SessionId IS NOT NULL OR ApplicationId IS NOT NULL) AND ((ApplicationId IS NULL AND ApplicationRevision IS NULL) OR (ApplicationId IS NOT NULL AND ApplicationRevision IS NOT NULL))");
+
                             t.HasCheckConstraint("CK_ActivityBooking_Window", "EndsAtUtc > StartsAtUtc");
                         });
                 });
@@ -1629,6 +1654,12 @@ namespace ActivityService.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<double?>("AttendanceLatitude")
+                        .HasColumnType("float");
+
+                    b.Property<double?>("AttendanceLongitude")
+                        .HasColumnType("float");
+
                     b.Property<string>("ImageUrl")
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
@@ -2177,6 +2208,16 @@ namespace ActivityService.Migrations
 
             modelBuilder.Entity("ActivityService.Models.ActivityBooking", b =>
                 {
+                    b.HasOne("ActivityService.Models.ClubActivity", "Activity")
+                        .WithMany()
+                        .HasForeignKey("ActivityId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ActivityService.Models.ActivityApplication", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("ActivityService.Models.CampusVenue", null)
                         .WithMany()
                         .HasForeignKey("ConfirmedVenueId")
@@ -2190,8 +2231,9 @@ namespace ActivityService.Migrations
                     b.HasOne("ActivityService.Models.ActivitySession", "Session")
                         .WithMany()
                         .HasForeignKey("SessionId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Activity");
 
                     b.Navigation("Session");
                 });

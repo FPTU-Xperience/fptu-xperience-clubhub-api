@@ -7,8 +7,12 @@ namespace AdminService.Services;
 internal static class StudentCalculationService
 {
     internal static CalculationBreakdown? Build(ContributionAttributes attributes, ApprovedExperiencePolicySnapshot policy,
-        decimal points, Guid? verificationId, string provenance)
+        decimal points, Guid? verificationId, string provenance, decimal? fixedRawPoints = null)
     {
+        if (fixedRawPoints.HasValue)
+            return new(fixedRawPoints.Value, 1m, 1m, 1m, 1m, points,
+                attributes.PillarWeights, VerifiedExperienceRules.Allocate(points, attributes.PillarWeights, policy.Policy.Precision),
+                policy.Policy.PolicyVersion, policy.Policy.FormulaVersion, verificationId, "APPROVED_ACTION_XP");
         if (policy.Policy.FormulaVersion != "P_B_R_Q_K_V1") return null;
         var tier = ExperienceScoringCalculator.GetTierBasePoints(attributes.Tier);
         var role = ExperienceScoringCalculator.GetRoleMultiplier(attributes.Role);
@@ -24,7 +28,8 @@ internal static class StudentCalculationService
         if (row.EffectiveAttributesJson is null || row.PolicySnapshotJson is null) return null;
         return Build(VerifiedExperienceService.Read<ContributionAttributes>(row.EffectiveAttributesJson),
             VerifiedExperienceService.Read<ApprovedExperiencePolicySnapshot>(row.PolicySnapshotJson),
-            row.RawPoints, null, "RECONSTRUCTED_FROM_FROZEN_VERIFIED_STATE");
+            row.RawPoints, null, "RECONSTRUCTED_FROM_FROZEN_VERIFIED_STATE",
+            row.SourceType == "CLOSING_ACTION" ? VerifiedExperienceService.Read<ExperienceSourceSnapshot>(row.SourceSnapshotJson).FixedRawPoints : null);
     }
 
     internal static object Effect(ExperienceLedgerEffect effect, ContributionRevision? revision,

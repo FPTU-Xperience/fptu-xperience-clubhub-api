@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Models;
 using ClubReportHub.Shared.Data;
@@ -30,6 +31,22 @@ internal static class ClosingReportXpGate
     internal static async Task ReleaseAsync(ClubActivity activity, DateTimeOffset lockedAt,
         ActivityDbContext db, ClubExperienceAuthorityClient clubs, CancellationToken ct)
     {
+        var fixedPlan = string.IsNullOrWhiteSpace(activity.ScoringSnapshotJson) ? null
+            : JsonSerializer.Deserialize<ExperienceSourceSnapshot>(activity.ScoringSnapshotJson, Json);
+        if (fixedPlan?.UsesFixedActionXp == true && activity.FundingReservationId.HasValue)
+        {
+            await QueueFixedActionsAsync(activity, fixedPlan, lockedAt, db, ct);
+            var heldEvents = await (from link in db.Set<ActivityHeldXp>()
+                join row in db.OutboxMessages on link.EventId equals row.Id
+                where link.ActivityId == activity.Id && row.Status == Held
+                select row).ToListAsync(ct);
+            foreach (var row in heldEvents)
+            {
+                row.Status = Ineligible;
+                row.ConcurrencyToken = Guid.NewGuid();
+            }
+            return;
+        }
         var roles = await db.Set<ActivityFinalRole>().AsNoTracking().Where(x => x.ActivityId == activity.Id)
             .ToDictionaryAsync(x => x.UserId, ct);
         var duties = QueueDuties(activity, lockedAt, roles.Values, db);
@@ -71,6 +88,41 @@ internal static class ClosingReportXpGate
                     db.Add(new ActivityFundingCandidate { ActivityId = activity.Id, UserId = message.UserId, SourceKey = sourceKey });
             }
             row.ConcurrencyToken = Guid.NewGuid();
+        }
+    }
+
+    private static async Task QueueFixedActionsAsync(ClubActivity activity, ExperienceSourceSnapshot blueprint,
+        DateTimeOffset lockedAt, ActivityDbContext db, CancellationToken ct)
+    {
+        var rules = await db.Set<ActivityActionRule>().AsNoTracking().Where(x => x.ActivityId == activity.Id).ToArrayAsync(ct);
+        var attendance = await db.ActivityAttendances.AsNoTracking()
+            .Where(x => x.ActivityId == activity.Id && x.VerificationStatus == "VERIFIED"
+                && (x.Status == AttendanceStatuses.Present || x.Status == AttendanceStatuses.Late)
+                && !db.Set<ActivitySession>().Any(session => session.Id == x.SessionId && session.Status == "CANCELLED"))
+            .OrderBy(x => x.Id).Select(x => new { x.UserId, SessionId = x.SessionId ?? 0, x.CheckedInAtUtc }).ToArrayAsync(ct);
+        var completions = await (from work in db.Set<ActivityActionCompletion>().AsNoTracking()
+            join assignment in db.Set<ActivityStaffAssignment>() on work.AssignmentId equals assignment.Id
+            where work.ActivityId == activity.Id && work.Status == "VERIFIED"
+                && assignment.Status != "REMOVED" && assignment.UserId == work.UserId
+            select new { work.ActionRuleId, work.UserId, work.VerifiedAt }).ToArrayAsync(ct);
+        foreach (var rule in rules)
+        {
+            var definition = JsonSerializer.Deserialize<ActivityActionInput>(rule.DefinitionJson, Json)!;
+            var candidates = definition.VerificationMethod == "ATTENDANCE"
+                ? attendance.Where(x => x.CheckedInAtUtc <= lockedAt).Select(x => (x.UserId, x.SessionId))
+                : completions.Where(x => x.ActionRuleId == rule.Id && x.VerifiedAt <= lockedAt).OrderBy(x => x.VerifiedAt).ThenBy(x => x.UserId)
+                    .Select(x => (x.UserId, SessionId: 0));
+            foreach (var candidate in candidates.DistinctBy(x => x.UserId).Take(definition.ExpectedPeople))
+            {
+                var source = blueprint with
+                {
+                    ActivityId = activity.Id, ActivityVersion = activity.Version, SessionId = candidate.SessionId,
+                    Title = definition.Name!, Status = "CLOSED", FixedRawPoints = definition.BasePoints, ActionRuleId = rule.Id
+                };
+                db.Add(new ActivityFundingCandidate { ActivityId = activity.Id, UserId = candidate.UserId, SourceKey = $"closing-action:{activity.Id}:{rule.Id}" });
+                db.AddOutboxMessage(new ClosingDutyXpEvent(Guid.NewGuid(), lockedAt, candidate.UserId, "ACTION", source),
+                    ExperienceRoutingKeys.ClosingDutyXp);
+            }
         }
     }
 

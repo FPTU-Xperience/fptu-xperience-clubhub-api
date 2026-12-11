@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Endpoints;
@@ -37,6 +38,71 @@ public sealed partial class ActivityActionContractTests
     private const string TransparentPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
     private static readonly Guid CampusPolicyVersion = Guid.Parse("04040404-0404-0404-0404-040404040404");
     private static readonly DateTimeOffset Instant = new(2026, 10, 22, 8, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task FixedClosingReportFreezesObjectiveResultsAndQueuesOnlyVerifiedActionXp()
+    {
+        await using var f = await Fixture.Create();
+        var (_, activityId) = await f.Approved();
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        await f.WithDb(async db =>
+        {
+            var activity = await db.Activities.SingleAsync();
+            var form = await db.Set<ActivityApplication>().SingleAsync();
+            var plan = JsonSerializer.Deserialize<ActivityApplicationInput>(form.ContentJson, ActivityActionHelpers.Json)!;
+            form.ContentJson = JsonSerializer.Serialize(plan with { Objectives = ["Prototype", "Presentation"] }, ActivityActionHelpers.Json);
+            activity.Status = ActivityStatuses.Completed;
+            activity.UpdatedAtUtc = Instant;
+            activity.FundingReservationId = Guid.NewGuid();
+            var policy = new ExperiencePolicyReference(CampusPolicyVersion, "P_B_R_Q_K_V1", "FA2026", null, null, "APPROVED", "PROJECT", 4, "REVERSE");
+            activity.ScoringSnapshotJson = JsonSerializer.Serialize(new ExperienceSourceSnapshot(activityId, 1, 0, "FA2026", "Workshop",
+                Instant.AddDays(-2), Instant, activity.Version, Guid.Empty, "CLOSED", false,
+                new ContributionAttributes("T1", "Participant", "Club", "None", [new("Academic", 1)]), policy)
+            { FundingReservationId = activity.FundingReservationId, UsesFixedActionXp = true }, ActivityActionHelpers.Json);
+            var session = new ActivitySession { ActivityId = activityId, SemesterId = "FA2026", SeriesId = Guid.NewGuid(), Status = "CLOSED" };
+            db.Sessions.Add(session);
+            var workRule = await db.Set<ActivityActionRule>().SingleAsync();
+            var assignments = new[]
+            {
+                new ActivityStaffAssignment { ActivityId = activityId, ActionRuleId = workRule.Id, UserId = 901, AssignmentKind = "HOST" },
+                new ActivityStaffAssignment { ActivityId = activityId, ActionRuleId = workRule.Id, UserId = 902, AssignmentKind = "STAFF" }
+            };
+            db.AddRange(assignments);
+            var checkIn = plan.Actions![0] with { ClientId = "check-in", Name = "Check-in", BasePoints = 17, VerificationMethod = "ATTENDANCE" };
+            db.Add(new ActivityActionRule { ActivityId = activityId, ClientId = checkIn.ClientId,
+                DefinitionJson = JsonSerializer.Serialize(checkIn, ActivityActionHelpers.Json) });
+            await db.SaveChangesAsync();
+            db.ActivityAttendances.AddRange(new[] { 100, 101 }.Select(userId => new ActivityAttendance
+            {
+                ActivityId = activityId, SessionId = session.Id, UserId = userId, AttendanceDate = DateOnly.FromDateTime(Instant.UtcDateTime),
+                Status = AttendanceStatuses.Present, CheckedInAtUtc = Instant.AddHours(-1),
+                VerificationStatus = userId == 100 ? "VERIFIED" : "UNVERIFIED"
+            }));
+            db.AddRange(assignments.Select(row => new ActivityActionCompletion
+            {
+                ActivityId = activityId, AssignmentId = row.Id, ActionRuleId = row.ActionRuleId, UserId = row.UserId,
+                Status = row.AssignmentKind == "HOST" ? "VERIFIED" : "PENDING", VerifiedAt = Instant.AddHours(-1), OccurrenceKey = "work"
+            }));
+            await db.SaveChangesAsync();
+        });
+        var path = $"/api/activities/{activityId}/closing-report";
+        var submitted = await Send(manager, HttpMethod.Post, path, new { summary = "Reviewed result", achievedObjectiveIndexes = new[] { 0 } }, "checklist");
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var version = (await Json(submitted)).GetProperty("version").GetGuid();
+        var approved = await Send(reviewer, HttpMethod.Post, $"{path}/approve", new { expectedVersion = version }, "fixed-approve-report");
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        var report = (await Json(await reviewer.GetAsync(path))).GetProperty("report").GetProperty("objectives");
+        Assert.True(report[0].GetProperty("achieved").GetBoolean());
+        Assert.False(report[1].GetProperty("achieved").GetBoolean());
+        await f.WithDb(async db =>
+        {
+            var awards = (await db.OutboxMessages.Where(x => x.EventType == ExperienceRoutingKeys.ClosingDutyXp).ToArrayAsync())
+                .Select(x => JsonSerializer.Deserialize<ClosingDutyXpEvent>(x.Payload, ActivityActionHelpers.Json)!).OrderBy(x => x.UserId).ToArray();
+            Assert.Equal(new[] { 100, 901 }, awards.Select(x => x.UserId));
+            Assert.Equal(new decimal?[] { 17, 50 }, awards.Select(x => x.Source.FixedRawPoints));
+        });
+    }
 
     [Fact]
     public async Task ClosingReportReleasesAttendanceXpOnlyForConfirmedOutsideParticipants()
@@ -451,7 +517,7 @@ public sealed partial class ActivityActionContractTests
     [Fact]
     public async Task ApplicationRoomsFollowTheApprovedPlanIntoTheMatchingOnsiteSession()
     {
-        await using var f = await Fixture.Create(clubCampus: CampusCodes.Hanoi);
+        await using var f = await Fixture.Create(clubCampus: CampusCodes.Hanoi, bookingDates: true);
         using var manager = f.Client(200);
         using var reviewer = f.Client(202);
         var rooms = new[]
@@ -474,6 +540,27 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(ids, reopened.GetProperty("venueIds").EnumerateArray().Select(x => x.GetInt32()));
         var submitted = await Send(manager, HttpMethod.Post, $"{path}/submit", new { expectedVersion = 1 }, "rooms-submit");
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var savedPoint = (await Json(submitted)).GetProperty("venueLocation").GetProperty("mapPoint");
+        const string queuePath = "/api/activity-bookings/campuses/HAN/queue?weekOf=2026-10-19";
+        var request = Assert.Single((await Json(await reviewer.GetAsync(queuePath))).EnumerateArray());
+        var requestId = request.GetProperty("id").GetInt32();
+        Assert.Equal("PENDING", request.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, request.GetProperty("sessionId").ValueKind);
+        Assert.Equal(ids, request.GetProperty("requestedVenueIds").EnumerateArray().Select(x => x.GetInt32()));
+        var decision = await Send(reviewer, HttpMethod.Put, $"/api/activity-bookings/{requestId}/decision",
+            new { version = request.GetProperty("version").GetGuid(), venueIds = ids }, "confirm-before-approval");
+        Assert.Equal(HttpStatusCode.OK, decision.StatusCode);
+        Assert.Equal(21.0124167, savedPoint.GetProperty("latitude").GetDouble());
+        Assert.Equal(105.5252892, savedPoint.GetProperty("longitude").GetDouble());
+        await f.WithDb(async db =>
+        {
+            db.Add(new CampusBookingLayout
+            {
+                CampusCode = CampusCodes.Hanoi, Building = "", Floor = "",
+                AttendanceLatitude = 21.1, AttendanceLongitude = 105.6
+            });
+            await db.SaveChangesAsync();
+        });
         var approved = await Send(reviewer, HttpMethod.Post, $"{path}/review",
             new { expectedVersion = 2, decision = "APPROVED" }, "rooms-approve");
         Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
@@ -485,7 +572,9 @@ public sealed partial class ActivityActionContractTests
         Guid version = default;
         await f.WithDb(async db =>
         {
-            Assert.Empty(await db.Set<ActivityBooking>().ToListAsync());
+            var pendingSession = await db.Set<ActivityBooking>().SingleAsync();
+            Assert.Null(pendingSession.SessionId);
+            Assert.Equal(activityId, pendingSession.ActivityId);
             var activity = await db.Activities.SingleAsync();
             version = activity.Version;
             activity.PublicationStatus = "PUBLISHED";
@@ -503,17 +592,256 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(HttpStatusCode.OK, different.StatusCode);
         version = (await Json(different)).GetProperty("activityVersion").GetGuid();
         var exactWindow = new CreateActivitySessionsRequest(version, onsite, start, end);
+        var matching = await Send(manager, HttpMethod.Post, schedule, exactWindow, "matching-window");
+        Assert.Equal(HttpStatusCode.OK, matching.StatusCode);
+        var activityVersion = (await Json(matching)).GetProperty("activityVersion").GetGuid();
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, schedule, exactWindow, "matching-window")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, schedule, exactWindow, "matching-window")).StatusCode);
+        var queue = await Json(await reviewer.GetAsync(queuePath));
+        var queued = Assert.Single(queue.EnumerateArray());
+        Assert.Equal(requestId, queued.GetProperty("id").GetInt32());
+        Assert.Equal("CONFIRMED", queued.GetProperty("status").GetString());
+        Assert.Equal(activityId, queued.GetProperty("activityId").GetInt32());
+        Assert.Equal(ids, queued.GetProperty("requestedVenueIds").EnumerateArray().Select(x => x.GetInt32()));
         await f.WithDb(async db =>
         {
             var booking = await db.Set<ActivityBooking>().Include(x => x.AdditionalVenues).SingleAsync();
-            Assert.Equal("PENDING", booking.Status);
+            Assert.Equal("CONFIRMED", booking.Status);
             Assert.Equal(ids[0], booking.RequestedVenueId);
-            Assert.Equal(ids[1], Assert.Single(booking.AdditionalVenues).VenueId);
+            Assert.Equal(ids[1], Assert.Single(booking.AdditionalVenues, x => !x.IsConfirmed).VenueId);
             Assert.Equal(Instant, booking.RequestedAtUtc);
             Assert.Equal(end, booking.EndsAtUtc);
+            var session = await db.Sessions.FindAsync(booking.SessionId);
+            Assert.Equal(21.0124167, session!.Latitude);
+            Assert.Equal(105.5252892, session.Longitude);
+            Assert.Equal(500d, session.RadiusMeters);
         });
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Delete, $"/api/activities/{activityId}",
+            new { expectedVersion = activityVersion, reason = "CLB hủy hoạt động" }, "club-cancel-booked-activity")).StatusCode);
+        await f.WithDb(async db => Assert.Equal("CANCELLED", (await db.Set<ActivityBooking>().SingleAsync()).Status));
+    }
+
+    public sealed class BookingSqliteModelCustomizer(ModelCustomizerDependencies dependencies) : ModelCustomizer(dependencies)
+    {
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+            // SQLite has no ordered DateTimeOffset type. Compare UTC ticks in booking tests.
+            modelBuilder.Entity<ActivityBooking>().Property(x => x.StartsAtUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ActivityBooking>().Property(x => x.EndsAtUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ClubActivity>().Property(x => x.StartTimeUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ClubActivity>().Property(x => x.EndTimeUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+        }
+    }
+
+    [Fact]
+    public async Task RejectingApplicationCancelsItsBookingAndReleasesConfirmedRoom()
+    {
+        await using var f = await Fixture.Create(clubCampus: CampusCodes.Hanoi, bookingDates: true);
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        var room = new CampusVenue { CampusCode = CampusCodes.Hanoi, Code = "A", Name = "Hội trường A" };
+        await f.WithDb(async db => { db.Add(room); await db.SaveChangesAsync(); });
+        const string applications = "/api/activity-applications";
+        const string queue = "/api/activity-bookings/campuses/HAN/queue?weekOf=2026-10-19";
+        var created = await Json(await Send(manager, HttpMethod.Post, applications, Payload(venueIds: [room.Id]), "reject-booking-draft"));
+        var path = $"{applications}/{created.GetProperty("id").GetInt32()}";
+        Assert.Empty((await Json(await reviewer.GetAsync(queue))).EnumerateArray());
+        var submit = new { expectedVersion = 1 };
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{path}/submit", submit, "reject-booking-submit")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{path}/submit", submit, "reject-booking-submit")).StatusCode);
+
+        var booking = Assert.Single((await Json(await reviewer.GetAsync(queue))).EnumerateArray());
+        var bookingId = booking.GetProperty("id").GetInt32();
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, $"/api/activity-bookings/{bookingId}/decision",
+            new { version = booking.GetProperty("version").GetGuid(), venueIds = new[] { room.Id } }, "room-before-reject")).StatusCode);
+
+        var second = await Json(await Send(manager, HttpMethod.Post, applications, Payload(venueIds: [room.Id]), "competing-draft"));
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{applications}/{second.GetProperty("id").GetInt32()}/submit", submit, "competing-submit")).StatusCode);
+        var other = (await Json(await reviewer.GetAsync(queue))).EnumerateArray().Single(x => x.GetProperty("id").GetInt32() != bookingId);
+        var otherId = other.GetProperty("id").GetInt32();
+        var otherVersion = other.GetProperty("version").GetGuid();
+        var roomDecision = new { version = otherVersion, venueIds = new[] { room.Id } };
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{path}/review",
+            new { expectedVersion = 2, decision = "REVISION_REQUESTED", reason = "Bổ sung mô tả" }, "revise-booking")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Put, $"/api/activity-bookings/{otherId}/decision", roomDecision, "room-still-reserved")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{path}/submit", new { expectedVersion = 3 }, "booking-resubmit")).StatusCode);
+        var resubmitted = (await Json(await reviewer.GetAsync(queue))).EnumerateArray().Where(x => x.GetProperty("id").GetInt32() != otherId).ToArray();
+        var retained = Assert.Single(resubmitted);
+        Assert.Equal(bookingId, retained.GetProperty("id").GetInt32());
+        Assert.Equal("CONFIRMED", retained.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{path}/review",
+            new { expectedVersion = 4, decision = "REJECTED", reason = "Không duyệt" }, "reject-booking")).StatusCode);
+        var cancelled = (await Json(await reviewer.GetAsync(queue))).EnumerateArray().Single(x => x.GetProperty("id").GetInt32() == bookingId);
+        Assert.Equal("CANCELLED", cancelled.GetProperty("status").GetString());
+        Assert.False(cancelled.GetProperty("canManage").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, $"/api/activity-bookings/{otherId}/decision", roomDecision, "room-released")).StatusCode);
+    }
+
+    [Fact]
+    public async Task HcmRoomsUseTheirOwnSiteAndAdminCanConfigureANewSite()
+    {
+        await using var f = await Fixture.Create(clubCampus: CampusCodes.HoChiMinh);
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        const string endpoint = "/api/activity-bookings/campuses/HCM/attendance-location";
+        var input = new { building = "Cơ sở mới", latitude = 10.85, longitude = 106.81, createOnly = true };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(manager, HttpMethod.Put, endpoint, input, "site-forbidden")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, endpoint, input, "new-site")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Put, endpoint, input, "duplicate-site")).StatusCode);
+        var catalog = await Json(await manager.GetAsync("/api/activity-applications/venue-catalog?clubId=1"));
+        var locations = catalog.GetProperty("attendanceLocations");
+        Assert.Equal(10.8411276, locations.GetProperty("Tòa Hồ Sen").GetProperty("latitude").GetDouble());
+        Assert.Equal(10.87534, locations.GetProperty("Nhà Văn hóa").GetProperty("latitude").GetDouble());
+        Assert.Equal(10.85, locations.GetProperty("Cơ sở mới").GetProperty("latitude").GetDouble());
+        await f.WithDb(async db =>
+        {
+            var hoSen = new CampusVenue { CampusCode = "HCM", Code = "HS-001", Building = "Tòa Hồ Sen" };
+            var nvh = new CampusVenue { CampusCode = "HCM", Code = "NVH-301", Building = "Nhà Văn hóa" };
+            var newSite = new CampusVenue { CampusCode = "HCM", Code = "SITE-01", Building = "Cơ sở mới" };
+            db.AddRange(hoSen, nvh, newSite);
+            await db.SaveChangesAsync();
+            Assert.Equal(new ApplicationMapPoint(10.8411276, 106.809883), await CampusRoomLocations.ForRoomsAsync(db, "HCM", [hoSen.Id], default));
+            Assert.Equal(new ApplicationMapPoint(10.87534, 106.80003), await CampusRoomLocations.ForRoomsAsync(db, "HCM", [nvh.Id], default));
+            Assert.Equal(new ApplicationMapPoint(10.85, 106.81), await CampusRoomLocations.ForRoomsAsync(db, "HCM", [newSite.Id], default));
+            Assert.Null(await CampusRoomLocations.ForRoomsAsync(db, "HCM", [hoSen.Id, nvh.Id], default));
+        });
+    }
+
+    [Fact]
+    public async Task PinnedApplicationAppliesItsDefaultOnsiteGeofence()
+    {
+        await using var f = await Fixture.Create();
+        var (_, activityId) = await f.Approved();
+        using var manager = f.Client(200);
+        var start = Instant.AddDays(1);
+        Guid version = default;
+        await f.WithDb(async db =>
+        {
+            var application = await db.Set<ActivityApplication>().SingleAsync();
+            var plan = JsonSerializer.Deserialize<ActivityApplicationInput>(application.ContentJson, ActivityActionHelpers.Json)!;
+            application.ContentJson = JsonSerializer.Serialize(plan with { MapPoint = new(21, 105) }, ActivityActionHelpers.Json);
+            var activity = await db.Activities.SingleAsync();
+            version = activity.Version;
+            activity.PublicationStatus = "PUBLISHED";
+            var source = new ExperienceSourceSnapshot(activityId, 1, 0, "FA2026", activity.Title,
+                start, start.AddDays(1), version, Guid.Empty, "PUBLISHED", false,
+                new ContributionAttributes("T1", "Participant", "Club", "None", [new("Academic", 1m)]),
+                new ExperiencePolicyReference(CampusPolicyVersion, "V1", "FA2026", null, null, "APPROVED", "PROJECT", 2, "REVERSE"));
+            activity.ScoringSnapshotJson = JsonSerializer.Serialize(source, ActivityActionHelpers.Json);
+            await db.SaveChangesAsync();
+        });
+        var policy = new AttendancePolicyRequest("ONSITE", start, start.AddMinutes(30), new(10, 106, 3000), true);
+        var response = await Send(manager, HttpMethod.Post, $"/api/activities/{activityId}/sessions",
+            new CreateActivitySessionsRequest(version, policy, start, start.AddHours(1)), "pinned-session");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await f.WithDb(async db =>
+        {
+            var session = await db.Sessions.SingleAsync();
+            Assert.Equal(21d, session.Latitude);
+            Assert.Equal(105d, session.Longitude);
+            Assert.Equal(500d, session.RadiusMeters);
+            var settings = new ConfigurationBuilder().Build();
+            Assert.True(ActivityService.Services.AttendanceChallenge.InsideGeofence(session, new(21.0044, 105, 10), settings));
+            Assert.False(ActivityService.Services.AttendanceChallenge.InsideGeofence(session, new(21.0046, 105, 10), settings));
+        });
+    }
+
+    [Fact]
+    public async Task FixedApplicationWithOnlyHostPinsPolicyAndDerivesFundingAndCapsAtSubmission()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        var payload = JsonSerializer.SerializeToNode(Payload())!;
+        payload["fixedActionXp"] = true;
+        payload["mapPoint"] = new JsonObject { ["latitude"] = 21.0, ["longitude"] = 105.0 };
+        payload["location"] = "  FPTU Campus Hà Nội  ";
+        payload["includeStaff"] = false;
+        payload["objectives"] = new JsonArray("Prototyping · Build a prototype", "Present the result");
+        payload["objectiveDetails"] = new JsonArray(
+            new JsonObject { ["title"] = "Prototyping", ["description"] = "Build a prototype" },
+            new JsonObject { ["title"] = "", ["description"] = "Present the result" });
+        payload["objective"] = "";
+        var checkIn = payload["actions"]![0]!;
+        checkIn["contributionRole"] = "Participant";
+        checkIn["verificationMethod"] = "ATTENDANCE";
+        var host = checkIn.DeepClone();
+        host["clientId"] = "lead";
+        host["verificationMethod"] = "WORK_REVIEW";
+        host["contributionRole"] = "Leader";
+        host["expectedPeople"] = 1;
+        host["basePoints"] = 75;
+        payload["actions"]!.AsArray().Add(host);
+        var custom = host.DeepClone();
+        custom["clientId"] = "limited";
+        custom["contributionRole"] = "Contributor";
+        custom["hasPeopleLimit"] = true;
+        payload["actions"]!.AsArray().Add(custom);
+        var staffing = payload["staffing"]!.AsArray();
+        staffing.RemoveAt(1);
+        staffing[0]!["actionClientId"] = "lead";
+        var unfinished = payload.DeepClone();
+        unfinished["title"] = "";
+        unfinished["activityType"] = "";
+        unfinished["actions"]![0]!["basePoints"] = 0;
+        var unfinishedResponse = await Send(manager, HttpMethod.Post, "/api/activity-applications", unfinished, "fixed-unspecified-draft");
+        Assert.Equal(HttpStatusCode.Created, unfinishedResponse.StatusCode);
+        var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", payload, "fixed-create");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var draft = await Json(created);
+        Assert.Equal(JsonValueKind.Null, draft.GetProperty("policyVersion").ValueKind);
+        var reopened = await Json(await manager.GetAsync($"/api/activity-applications/{draft.GetProperty("id").GetInt32()}"));
+        var objective = reopened.GetProperty("objectiveDetails")[0];
+        Assert.Equal("Prototyping", objective.GetProperty("title").GetString());
+        Assert.Equal("Build a prototype", objective.GetProperty("description").GetString());
+        Assert.Equal("FPTU Campus Hà Nội", reopened.GetProperty("location").GetString());
+        Assert.True(reopened.GetProperty("actions")[2].GetProperty("hasPeopleLimit").GetBoolean());
+        var submitted = await Send(manager, HttpMethod.Post, $"/api/activity-applications/{draft.GetProperty("id").GetInt32()}/submit",
+            new { expectedVersion = 1 }, "fixed-submit");
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var result = await Json(submitted);
+        Assert.Equal(CampusPolicyVersion, result.GetProperty("policyVersion").GetGuid());
+        Assert.Equal(250m, result.GetProperty("rawBudget").GetDecimal());
+        Assert.Equal(1, result.GetProperty("actions")[1].GetProperty("maxAwardCount").GetInt32());
+        Assert.Equal(1, result.GetProperty("actions")[2].GetProperty("maxAwardCount").GetInt32());
+        Assert.Equal(2, result.GetProperty("objectives").GetArrayLength());
+        Assert.Equal("Prototyping · Build a prototype", result.GetProperty("objectives")[0].GetString());
+        Assert.Equal(21.0, result.GetProperty("mapPoint").GetProperty("latitude").GetDouble());
+    }
+
+    [Fact]
+    public async Task Application_AwardLimitsBelowPlanCanBeSubmittedButRequireRevisionBeforeApproval()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        var payload = JsonSerializer.SerializeToNode(Payload())!;
+        payload["actions"]![0]!["expectedOccurrencesPerPerson"] = 2;
+        var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", payload, "create");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await Json(created)).GetProperty("id").GetInt32();
+        var path = $"/api/activity-applications/{id}";
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{path}/submit",
+            new { expectedVersion = 1 }, "submit")).StatusCode);
+        var blocked = await Send(reviewer, HttpMethod.Post, $"{path}/review",
+            new { expectedVersion = 2, decision = "APPROVED" }, "approve-low-cap");
+        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
+        Assert.Equal("ACTION_AWARD_LIMIT_BELOW_PLAN", (await Json(blocked)).GetProperty("code").GetString());
+        await f.WithDb(async db => Assert.Empty(await db.Activities.ToListAsync()));
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{path}/review",
+            new { expectedVersion = 2, decision = "REVISION_REQUESTED", reason = "Adjust award limits" }, "return")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Patch, path,
+            Payload(version: 3), "revise")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"{path}/submit",
+            new { expectedVersion = 4 }, "resubmit")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{path}/review",
+            new { expectedVersion = 5, decision = "APPROVED" }, "approve-revised")).StatusCode);
     }
 
     [Fact]
@@ -1251,7 +1579,7 @@ public sealed partial class ActivityActionContractTests
         internal bool ClubActive { get; set; } = true;
         internal ClubPauseProof? PauseProof { get; set; }
         internal TestClock Clock { get; } = new();
-        internal static async Task<Fixture> Create(bool sql = false, bool upgrade = false, string clubCampus = "HN")
+        internal static async Task<Fixture> Create(bool sql = false, bool upgrade = false, string clubCampus = "HN", bool bookingDates = false)
         {
             var connection = sql ? null : new SqliteConnection("Data Source=:memory:");
             if (connection is not null) await connection.OpenAsync();
@@ -1300,6 +1628,8 @@ public sealed partial class ActivityActionContractTests
                     result = actor == 200 && f.ManagerEnabled ? new[] { new ClubAccessSnapshot(1, "Club One", true, false, true, [200], [100, 200]) } : Array.Empty<ClubAccessSnapshot>();
                 else if (path.StartsWith("/api/internal/experience/semesters/FA2026", StringComparison.Ordinal))
                     result = new SemesterReference(Guid.Parse("11111111-1111-1111-1111-111111111111"), "FA2026", Instant.AddDays(-30), Instant.AddDays(60), f.SemesterActive);
+                else if (path == "/api/v1/semesters/FA2026/approved-experience-policies")
+                    result = new { items = new[] { new { policyVersion = CampusPolicyVersion } } };
                 else if (path == $"/api/internal/experience/policies/{CampusPolicyVersion}")
                     result = new ExperiencePolicyReference(CampusPolicyVersion, "V1", "FA2026", Instant.AddDays(-30),
                         Instant.AddDays(60), "APPROVED", "PROJECT", 2, "REVERSE_SOURCE_INVALIDATION");
@@ -1325,7 +1655,17 @@ public sealed partial class ActivityActionContractTests
                 return result is null ? new(HttpStatusCode.NotFound) : new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };
             });
             HttpClient Http() => new(handler, false) { BaseAddress = new Uri("http://authority/") };
-            builder.Services.AddDbContext<ActivityDbContext>(x => { if (sqlConnection is null) x.UseSqlite(connection!); else x.UseSqlServer(sqlConnection); });
+            builder.Services.AddDbContext<ActivityDbContext>(options =>
+            {
+                if (sqlConnection is not null)
+                {
+                    options.UseSqlServer(sqlConnection);
+                    return;
+                }
+                options.UseSqlite(connection!);
+                if (bookingDates)
+                    options.ReplaceService<IModelCustomizer, BookingSqliteModelCustomizer>();
+            });
             builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
             builder.Services.AddSingleton(new ClubAccessClient(Http(), new MemoryCache(new MemoryCacheOptions { SizeLimit = 100 }), NullLogger<ClubAccessClient>.Instance));
             builder.Services.AddSingleton(new CurrentUserProfileClient(Http(), builder.Configuration));
@@ -1337,6 +1677,7 @@ public sealed partial class ActivityActionContractTests
             builder.Services.AddSingleton<TimeProvider>(_ => f.Clock);
             var app = builder.Build(); f = new(connection, app, sqlConnection);
             app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints(); app.MapActivityApplicationEndpoints(); app.MapActivityStaffingEndpoints(); app.MapActivityContestEndpoints();
+            app.MapActivityBookingEndpoints();
             try
             {
                 await f.WithDb(async db =>

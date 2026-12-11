@@ -13,12 +13,27 @@ public sealed record ActivityApplicationInput(int ClubId, string? Period, string
     public decimal? RawBudget { get; init; }
     public Guid? PolicyVersion { get; init; }
     public ContributionAttributes? FundingAttributes { get; init; }
+    public bool FixedActionXp { get; init; }
+    public bool IncludeStaff { get; init; }
+    public IReadOnlyList<string>? Objectives { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ApplicationObjectiveInput>? ObjectiveDetails { get; init; }
+    public ApplicationMapPoint? MapPoint { get; init; }
     public IReadOnlyList<ApplicationStaffingInput>? Staffing { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int[]? VenueIds { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ApplicationVenueLocation? VenueLocation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActivityType { get; init; }
 }
+
+public sealed record ApplicationMapPoint(double Latitude, double Longitude);
+
+public sealed record ApplicationVenueLocation(ApplicationMapPoint? MapPoint);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ApplicationObjectiveInput(string Title, string Description);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ApplicationStaffingInput(int UserId, string ActionClientId, string AssignmentKind)
@@ -30,7 +45,11 @@ public sealed record ApplicationStaffingInput(int UserId, string ActionClientId,
 public sealed record ActivityActionInput(string ClientId, string? Name, decimal BasePoints,
     string ContributionRole, string ScaleSource, string? Scale, int ExpectedPeople,
     int ExpectedOccurrencesPerPerson, int MaxAwardsPerPerson, int MaxAwardCount,
-    string VerificationMethod, string CompletionMode, string StackingRule);
+    string VerificationMethod, string CompletionMode, string StackingRule)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasPeopleLimit { get; init; }
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ApplicationRecruitmentInput(string Visibility, string Eligibility,

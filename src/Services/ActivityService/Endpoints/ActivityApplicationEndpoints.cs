@@ -34,8 +34,8 @@ public static class ActivityApplicationEndpoints
         var scope = await Authorize(input.ClubId, http, ct); Manager(scope, "event.registrations.manage");
         Require(input.ExpectedVersion is null, 400, "INVALID_VERSION", "A new draft has no expectedVersion.");
         var content = Normalize(input); Validate(content, false, http);
-        content = ApplyActivityType(content);
-        var semester = await Semester(content, http, ct);
+        if (!content.FixedActionXp || !string.IsNullOrWhiteSpace(content.ActivityType)) content = ApplyActivityType(content);
+        var semester = await Semester(content, http, ct, checkSchedule: !content.FixedActionXp);
         content = content with { Period = semester.SemesterCode };
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
@@ -139,26 +139,32 @@ public static class ActivityApplicationEndpoints
             .OrderBy(x => x.Code).ToArrayAsync(ct);
         var layouts = await db.Set<CampusBookingLayout>().AsNoTracking().Where(x => x.CampusCode == campus)
             .OrderBy(x => x.Building).ThenBy(x => x.Floor).ToArrayAsync(ct);
-        return Results.Ok(new { venues, layouts });
+        var attendanceLocations = await CampusRoomLocations.ReadAsync(db, campus, ct);
+        return Results.Ok(new { venues, layouts, attendanceLocations, attendanceRadiusMeters = CampusRoomLocations.RadiusMeters });
     }
 
     private static async Task<ActivityApplicationInput> ResolveVenues(ActivityApplicationInput content, string campus,
         ActivityDbContext db, CancellationToken ct)
     {
-        if (content.VenueIds is not { Length: > 0 } ids) return content;
+        if (content.VenueIds is not { Length: > 0 } ids) return content with { VenueLocation = null };
         Require(ids.Length <= 200 && ids.All(id => id > 0) && ids.Distinct().Count() == ids.Length
             && CampusCodes.FiveCampuses.Contains(campus),
             400, "INVALID_VENUE", "Select distinct bookable rooms in the club's campus.");
         var names = await db.Set<CampusVenue>().AsNoTracking().Where(x => ids.Contains(x.Id) && x.CampusCode == campus && x.IsBookable)
             .ToDictionaryAsync(x => x.Id, x => x.Name, ct);
         Require(names.Count == ids.Length, 400, "INVALID_VENUE", "Select rooms still available for booking in the club's campus.");
-        return content with { Location = ActivityBookingEndpoints.RoomLocation(ids.Select(id => names[id]).ToArray()) };
+        var point = await CampusRoomLocations.ForRoomsAsync(db, campus, ids, ct);
+        return content with
+        {
+            Location = ActivityBookingEndpoints.RoomLocation(ids.Select(id => names[id]).ToArray()),
+            VenueLocation = new(point)
+        };
     }
 
     private static ActivityApplicationInput ApplyActivityType(ActivityApplicationInput content)
     {
         Require(RadarPillars.CoreSix.Contains(content.ActivityType), 400, "ACTIVITY_TYPE_REQUIRED",
-            "Choose one of the six activity types.");
+            "Chọn loại hoạt động trước khi gửi duyệt.");
         Require(DiscoveryTags.TryNormalize(new(Custom: content.TagSelection?.Custom), true, out var tags),
             400, "INVALID_TAGS", DiscoveryTags.InvalidMessage);
         return content with { TagSelection = new(Custom: tags.Custom) { ActivityType = content.ActivityType } };
@@ -171,11 +177,17 @@ public static class ActivityApplicationEndpoints
     private static async Task<ApplicationStaffingInput[]> ResolveStaffing(ActivityApplicationInput content, HttpContext http, CancellationToken ct)
     {
         var staffing = content.Staffing ?? [];
-        Require(staffing.Any(row => row.AssignmentKind == "HOST") && staffing.Any(row => row.AssignmentKind == "STAFF"),
-            400, "STAFFING_REQUIRED", "Assign at least one Event group member as Host and one regular member as Staff.");
+        Require(staffing.Any(row => row.AssignmentKind == "HOST")
+            && (content.FixedActionXp && !content.IncludeStaff || staffing.Any(row => row.AssignmentKind == "STAFF")),
+            400, "STAFFING_REQUIRED", "Phân công ít nhất một Host và thêm Staff nếu đã chọn có Staff hỗ trợ.");
         Require(staffing.Select(row => row.UserId).Distinct().Count() == staffing.Count, 400, "INVALID_STAFFING", "Assign each club member only once.");
         var actions = content.Actions!.ToDictionary(row => row.ClientId, StringComparer.Ordinal);
         var capacity = content.Recruitment?.Positions?.ToDictionary(row => row.ActionClientId, row => row.Capacity, StringComparer.Ordinal);
+        if (content.FixedActionXp)
+            Require(staffing.All(row => actions.TryGetValue(row.ActionClientId, out var action)
+                && action.ContributionRole == (row.AssignmentKind == "HOST" ? "Leader" : "Organizer")
+                && (row.AssignmentKind == "HOST" || content.IncludeStaff)),
+                400, "INVALID_STAFFING", "Phân công thành viên vào phần việc Host hoặc Staff tương ứng.");
         foreach (var group in staffing.GroupBy(row => row.ActionClientId, StringComparer.Ordinal))
         {
             Require(!string.IsNullOrWhiteSpace(group.Key) && actions.ContainsKey(group.Key), 400, "INVALID_STAFFING", "Each assignment must reference an action in the plan.");
@@ -198,14 +210,16 @@ public static class ActivityApplicationEndpoints
         var input = await Body<ActivityApplicationInput>(http, ct);
         Require(input.ClubId == row.ClubId, 400, "IMMUTABLE_CLUB", "The application club cannot change.");
         var content = Normalize(input); Validate(content, false, http);
-        var semester = await Semester(content, http, ct); content = content with { Period = semester.SemesterCode };
+        var semester = await Semester(content, http, ct, checkSchedule: !content.FixedActionXp); content = content with { Period = semester.SemesterCode };
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             Expected(input.ExpectedVersion ?? 0, row.Version);
             Require(row.Status is "DRAFT" or "REVISION_REQUESTED", 409, "APPLICATION_LOCKED", "Only an editable draft can change.");
             content = await ResolveVenues(content, row.CampusCode, db, ct);
             var selection = input.TagSelection ?? JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)?.TagSelection;
-            row.ContentJson = JsonSerializer.Serialize(ApplyActivityType(content with { TagSelection = selection }), Json);
+            var updated = content with { TagSelection = selection };
+            row.ContentJson = JsonSerializer.Serialize(content.FixedActionXp && string.IsNullOrWhiteSpace(content.ActivityType)
+                ? updated : ApplyActivityType(updated), Json);
             row.SemesterId = semester.SemesterCode;
             row.Version++; row.UpdatedAt = Now(http); History(db, row, http);
             return Results.Ok(await ApplicationResponse(db, row, scope, ct));
@@ -220,13 +234,34 @@ public static class ActivityApplicationEndpoints
             Expected(input.ExpectedVersion, row.Version);
             Require(row.Status is "DRAFT" or "REVISION_REQUESTED", 409, "APPLICATION_LOCKED", "Only an editable draft can be submitted.");
             var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)!;
+            Require(!content.FixedActionXp || content.MapPoint is not null || content.VenueIds is { Length: > 0 },
+                400, "APPLICATION_LOCATION_REQUIRED", "Ghim địa điểm trên Google Maps hoặc chọn phòng campus trước khi gửi duyệt.");
             content = ApplyActivityType(content);
             content = await ResolveVenues(content, row.CampusCode, db, ct);
             Validate(content, true, http); await Semester(content, http, ct);
+            if (content.FixedActionXp)
+            {
+                Require(content.ActivityType is not null, 400, "ACTIVITY_TYPE_REQUIRED", "Chọn loại hoạt động trước khi gửi duyệt.");
+                var policyVersion = await http.RequestServices.GetRequiredService<ExperienceAuthorityClient>()
+                    .CurrentPolicyVersionAsync(row.SemesterId, http, ct);
+                Require(policyVersion.HasValue, 400, "RAW_POLICY_REQUIRED", "Học kỳ hiện tại chưa có chính sách XP có hiệu lực. Bạn vẫn có thể lưu bản nháp.");
+                var actions = content.Actions!.Select(action => action with
+                {
+                    ExpectedOccurrencesPerPerson = 1, MaxAwardsPerPerson = 1, MaxAwardCount = action.ExpectedPeople
+                }).ToArray();
+                var budget = actions.Sum(action => action.BasePoints * action.ExpectedPeople);
+                Require(budget is > 0 and <= 1_000_000_000, 400, "INVALID_RAW_FUNDING_PLAN", "Tổng XP dự kiến phải lớn hơn 0 và tối đa 1 tỷ XP.");
+                content = content with
+                {
+                    PolicyVersion = policyVersion, RawBudget = budget, Actions = actions,
+                    FundingAttributes = new ContributionAttributes("T1", "Participant", content.Scale!, "None", [new PillarWeight(content.ActivityType!, 1m)])
+                };
+            }
             var staffing = await ResolveStaffing(content, http, ct);
             row.ContentJson = JsonSerializer.Serialize(content with { Staffing = staffing }, Json);
             if (row.Status == "REVISION_REQUESTED") row.Revision++;
             row.Status = "SUBMITTED"; row.Version++; row.UpdatedAt = Now(http); History(db, row, http);
+            await ActivityBookingEndpoints.QueueApplicationBooking(db, row, content, scope.Club.Name, http, ct);
             return Results.Ok(await ApplicationResponse(db, row, scope, ct));
         }, ct);
     }
@@ -248,6 +283,13 @@ public static class ActivityApplicationEndpoints
             {
                 var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)!;
                 Validate(content, true, http); await Semester(content, http, ct);
+                foreach (var action in content.Actions!)
+                {
+                    var plannedAwards = (long)action.ExpectedPeople * action.ExpectedOccurrencesPerPerson;
+                    Require(action.MaxAwardsPerPerson >= action.ExpectedOccurrencesPerPerson && action.MaxAwardCount >= plannedAwards,
+                        400, "ACTION_AWARD_LIMIT_BELOW_PLAN",
+                        $"{action.Name}: the plan needs at least {action.ExpectedOccurrencesPerPerson} awards per person and {plannedAwards} awards overall.");
+                }
                 RawFundingReceipt? funding = null;
                 ExperiencePolicyReference? fundingPolicy = null;
                 if (content.RawBudget.HasValue)
@@ -258,6 +300,12 @@ public static class ActivityApplicationEndpoints
                         502, "INVALID_RAW_RECEIPT", "The reservation must match the approved opening plan.");
                     fundingPolicy = await http.RequestServices.GetRequiredService<ExperienceAuthorityClient>().ResolvePolicyAsync(row.SemesterId, funding.PolicyVersion, http, ct);
                     Require(fundingPolicy is { ApprovalStatus: "APPROVED" }, 409, "SCORE_POLICY_UNAPPROVED", "The funded opening plan requires its approved scoring policy.");
+                }
+                if (content.VenueLocation is null && content.VenueIds is { Length: > 0 } roomIds)
+                {
+                    var point = await CampusRoomLocations.ForRoomsAsync(db, row.CampusCode, roomIds, ct);
+                    content = content with { VenueLocation = new(point) };
+                    row.ContentJson = JsonSerializer.Serialize(content, Json);
                 }
                 // Plans already in the review queue before internal staffing was introduced remain reviewable.
                 var staffing = content.Staffing is null ? [] : await ResolveStaffing(content, http, ct);
@@ -289,12 +337,13 @@ public static class ActivityApplicationEndpoints
                     UpdatedAtUtc = Now(http)
                 };
                 db.Add(activity); await db.SaveChangesAsync(ct);
+                await ActivityBookingEndpoints.CompleteApplicationBookingReview(db, row, activity, http, ct);
                 if (funding is not null)
                 {
                     activity.PillarWeightsJson = JsonSerializer.Serialize(content.FundingAttributes!.PillarWeights, Json);
                     activity.ScoringSnapshotJson = JsonSerializer.Serialize(new ExperienceSourceSnapshot(activity.Id, activity.ClubId, 0, row.SemesterId,
                         activity.Title, activity.StartTimeUtc, activity.EndTimeUtc, activity.Version, Guid.Empty, "SCHEDULED", false,
-                        content.FundingAttributes, fundingPolicy!) { FundingReservationId = funding.Id }, Json);
+                        content.FundingAttributes, fundingPolicy!) { FundingReservationId = funding.Id, UsesFixedActionXp = content.FixedActionXp }, Json);
                 }
                 var execution = new ActivityExecution { ActivityId = activity.Id, ApplicationId = id };
                 db.Add(execution); await db.SaveChangesAsync(ct);
@@ -325,10 +374,15 @@ public static class ActivityApplicationEndpoints
                     };
                     db.Add(recruitmentRow);
                     db.AddRange(recruitment.Positions!.Select(x => new ActivityRecruitmentPosition
-                    { RecruitmentId = recruitmentRow.Id, ActionRuleId = rules.Single(r => r.ClientId == x.ActionClientId).Id, Capacity = x.Capacity }));
+                    { RecruitmentId = recruitmentRow.Id, ActionRuleId = rulesByClientId[x.ActionClientId].Id, Capacity = x.Capacity,
+                        AssignmentKind = content.FixedActionXp && content.Actions!.Single(a => a.ClientId == x.ActionClientId).ContributionRole == "Leader" ? "HOST" : "STAFF" }));
                 }
                 Audit(db, execution, http, funding is null ? "APPROVED_WITHOUT_SCORING" : "GATE1_RAW_RESERVED", new { applicationId = id, row.Revision, fundingReservationId = funding?.Id, content.RawBudget, awardedXp = 0 });
                 await db.SaveChangesAsync(ct);
+            }
+            else if (input.Decision == "REJECTED")
+            {
+                await ActivityBookingEndpoints.CompleteApplicationBookingReview(db, row, null, http, ct);
             }
             row.Status = input.Decision; row.Version++; row.UpdatedAt = Now(http); History(db, row, http, input.Reason?.Trim());
             return Results.Ok(await ApplicationResponse(db, row, scope, ct));

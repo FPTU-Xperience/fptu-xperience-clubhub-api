@@ -67,6 +67,9 @@ internal static class ActivityClosingReportEndpoints
         var verifiedCompletions = await db.Set<ActivityActionCompletion>().CountAsync(x => x.ActivityId == activityId && x.Status == "VERIFIED", ct);
         var history = await db.SessionAudits.AsNoTracking().Where(x => x.ActivityId == activityId && x.Action.StartsWith("CLOSING_REPORT_"))
             .OrderByDescending(x => x.Id).Take(50).Select(x => new { x.Action, x.ActorId, x.Version, x.CreatedAtUtc, x.SnapshotJson }).ToListAsync(ct);
+        var objectives = await ApprovedObjectives(activityId, db, ct);
+        var submission = history.FirstOrDefault(x => x.Action is "CLOSING_REPORT_SUBMIT" or "CLOSING_REPORT_RESUBMIT");
+        var results = ReadObjectiveResults(submission?.SnapshotJson);
         return Results.Ok(new
         {
             available = true, completedAtUtc = completedAt, deadlineUtc = deadline,
@@ -76,7 +79,8 @@ internal static class ActivityClosingReportEndpoints
             canReturn = scope.Reviewer && report is { Status: "SUBMITTED" } && report.SubmittedBy != scope.Account.Id,
             canApprove = scope.Reviewer && report is { Status: "SUBMITTED" }
                 && report.SubmittedBy != scope.Account.Id && report.SubmittedAtUtc < deadline,
-            report = report is null ? null : Response(report),
+            objectives,
+            report = report is null ? null : Response(report, results),
             history,
             totals = new { registrations, verifiedParticipants, verifiedCompletions }
         });
@@ -100,6 +104,11 @@ internal static class ActivityClosingReportEndpoints
             Require(report is null ? input.ExpectedVersion is null : report.Status == "RETURNED" && report.Version == input.ExpectedVersion,
                 409, "CLOSING_REPORT_LOCKED", "Reload the report; only a returned version can be resubmitted.");
             var resubmission = report is not null;
+            var objectives = await ApprovedObjectives(activityId, db, ct);
+            var achieved = (input.AchievedObjectiveIndexes ?? []).ToHashSet();
+            Require(achieved.All(index => index >= 0 && index < objectives.Length), 400, "INVALID_OBJECTIVE_RESULTS",
+                "Chọn kết quả từ danh sách mục tiêu đã được duyệt.");
+            var results = objectives.Select((text, index) => new ClosingObjectiveResult(text, achieved.Contains(index))).ToArray();
             if (report is null)
             {
                 report = new ActivityClosingReport { ActivityId = activityId, SubmittedAtUtc = Now(http) };
@@ -110,8 +119,8 @@ internal static class ActivityClosingReportEndpoints
             report.Version = Guid.NewGuid(); report.Status = "SUBMITTED";
             report.Summary = summary!; report.Improvements = improvements; report.SubmittedBy = scope.Account.Id;
             report.ReviewedBy = null; report.ReviewedAtUtc = null; report.ReviewNote = null;
-            Audit(db, report, resubmission ? "CLOSING_REPORT_RESUBMIT" : "CLOSING_REPORT_SUBMIT", http);
-            return Results.Ok(Response(report));
+            Audit(db, report, resubmission ? "CLOSING_REPORT_RESUBMIT" : "CLOSING_REPORT_SUBMIT", http, results);
+            return Results.Ok(Response(report, results));
         }, ct);
     }
 
@@ -142,12 +151,13 @@ internal static class ActivityClosingReportEndpoints
             report.ReviewedBy = scope.Account.Id;
             report.ReviewedAtUtc = Now(http);
             report.ReviewNote = note;
-            Audit(db, report, "CLOSING_REPORT_APPROVE", http);
+            var results = await LatestObjectiveResults(activityId, db, ct);
+            Audit(db, report, "CLOSING_REPORT_APPROVE", http, results);
             await ClosingReportXpGate.ReleaseAsync(activity,
                 report.ReviewedAtUtc.Value < deadline ? report.ReviewedAtUtc.Value : deadline, db,
                 http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>(), ct);
             await ActivityCertificateEndpoints.IssueAsync(activity, report.ReviewedAtUtc.Value, db, ct);
-            return Results.Ok(Response(report));
+            return Results.Ok(Response(report, results));
         }, ct);
     }
 
@@ -171,17 +181,38 @@ internal static class ActivityClosingReportEndpoints
                 409, "CLOSING_REPORT_LOCKED", "Reload the submitted report version.");
             report.Status = "RETURNED"; report.Version = Guid.NewGuid();
             report.ReviewedBy = current.Account.Id; report.ReviewedAtUtc = Now(http); report.ReviewNote = note;
-            Audit(db, report, "CLOSING_REPORT_RETURN", http);
-            return Results.Ok(Response(report));
+            var results = await LatestObjectiveResults(activityId, db, ct);
+            Audit(db, report, "CLOSING_REPORT_RETURN", http, results);
+            return Results.Ok(Response(report, results));
         }, ct);
     }
 
-    private static void Audit(ActivityDbContext db, ActivityClosingReport report, string action, HttpContext http) =>
+    private static async Task<string[]> ApprovedObjectives(int activityId, ActivityDbContext db, CancellationToken ct)
+    {
+        var content = await (from execution in db.Set<ActivityExecution>()
+            join application in db.Set<ActivityApplication>() on execution.ApplicationId equals application.Id
+            where execution.ActivityId == activityId && application.Status == "APPROVED"
+            select application.ContentJson).SingleOrDefaultAsync(ct);
+        if (content is null) return [];
+        var plan = System.Text.Json.JsonSerializer.Deserialize<ActivityService.Contracts.ActivityApplicationInput>(content, Json)!;
+        return plan.Objectives?.ToArray() ?? (string.IsNullOrWhiteSpace(plan.Objective) ? [] : [plan.Objective]);
+    }
+
+    private static async Task<ClosingObjectiveResult[]> LatestObjectiveResults(int activityId, ActivityDbContext db, CancellationToken ct) =>
+        ReadObjectiveResults(await db.SessionAudits.AsNoTracking()
+            .Where(x => x.ActivityId == activityId && (x.Action == "CLOSING_REPORT_SUBMIT" || x.Action == "CLOSING_REPORT_RESUBMIT"))
+            .OrderByDescending(x => x.Id).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct));
+
+    private static ClosingObjectiveResult[] ReadObjectiveResults(string? snapshot) => snapshot is null ? []
+        : System.Text.Json.JsonSerializer.Deserialize<ClosingObjectiveSnapshot>(snapshot, Json)?.Objectives ?? [];
+
+    private static void Audit(ActivityDbContext db, ActivityClosingReport report, string action, HttpContext http,
+        IReadOnlyList<ClosingObjectiveResult>? objectives = null) =>
         db.SessionAudits.Add(new ActivitySessionAudit
         {
             ActivityId = report.ActivityId, Action = action, ActorId = http.User.GetUserId(),
             Version = report.Version, CreatedAtUtc = Now(http),
-            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(Response(report))
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(Response(report, objectives), Json)
         });
 
     internal static async Task<DateTimeOffset> CompletionTime(ActivityDbContext db, ClubActivity activity, CancellationToken ct)
@@ -214,10 +245,12 @@ internal static class ActivityClosingReportEndpoints
         return (activity!, scope);
     }
 
-    private static object Response(ActivityClosingReport report) =>
-        new { report.Version, report.Status, report.Summary, report.Improvements, report.SubmittedAtUtc, report.ReviewedAtUtc, report.ReviewNote };
+    private static object Response(ActivityClosingReport report, IReadOnlyList<ClosingObjectiveResult>? objectives = null) =>
+        new { report.Version, report.Status, report.Summary, report.Improvements, report.SubmittedAtUtc, report.ReviewedAtUtc, report.ReviewNote, objectives };
 
     private sealed record PolicyInput(int ReportDays, long ExpectedVersion);
-    private sealed record ReportInput(string? Summary, string? Improvements, Guid? ExpectedVersion = null);
+    private sealed record ReportInput(string? Summary, string? Improvements, Guid? ExpectedVersion = null, int[]? AchievedObjectiveIndexes = null);
+    private sealed record ClosingObjectiveResult(string Text, bool Achieved);
+    private sealed record ClosingObjectiveSnapshot(ClosingObjectiveResult[]? Objectives);
     private sealed record ApproveInput(Guid ExpectedVersion, string? Note);
 }
