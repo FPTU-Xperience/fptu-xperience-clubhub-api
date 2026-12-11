@@ -291,13 +291,18 @@ jobs:
               backup_root="${TARGET_ROOT}/database-backups"
               backup_dir="${backup_root}/${backup_timestamp}"
               container_backup_dir="/tmp/clubreporthub-backups/${backup_timestamp}"
+              # Check both filesystems after image loading and before creating either directory.
+              bash ops/check_backup_storage.sh "${backup_root}"
               umask 077
               install -d -m 700 "${backup_dir}"
 
-              mapfile -t database_names < <(docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
+              # Capture the pipeline status: process substitution would hide a failed sqlcmd.
+              database_list="$(docker exec clubreporthub-sqlserver /opt/mssql-tools18/bin/sqlcmd \
                 -S localhost -U sa -P "${SQL_PASSWORD}" -C -b -h -1 -W \
                 -Q "SET NOCOUNT ON; SELECT name FROM sys.databases WHERE name LIKE N'ClubReportHub[_]%' AND state = 0 ORDER BY name;" \
-                | tr -d '\r' | sed '/^[[:space:]]*$/d')
+                | tr -d '\r' | sed '/^[[:space:]]*$/d')" || { echo 'Cannot enumerate databases; refusing deployment.' >&2; exit 1; }
+              database_names=()
+              if [[ -n "$database_list" ]]; then mapfile -t database_names <<< "$database_list"; fi
 
               if [ "${#database_names[@]}" -eq 0 ]; then
                 echo "No online ClubReportHub databases exist; no pre-deployment backup is required."
