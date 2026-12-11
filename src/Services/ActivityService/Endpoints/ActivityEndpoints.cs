@@ -31,6 +31,7 @@ public static class ActivityEndpoints
         // Implemented endpoints
         MapGetActivities(activities);
         MapGetActivityById(activities);
+        activities.MapActivityReminderPreferences();
         MapCreateActivity(activities);
         MapCreateFromApprovedReport(activities);
         activities.MapActivityWriteEndpoints();

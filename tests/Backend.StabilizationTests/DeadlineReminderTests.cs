@@ -4,6 +4,7 @@ using System.Text.Json;
 using ActivityService.Data;
 using ActivityService.Models;
 using ActivityService.Services;
+using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
 using ClubReportHub.Shared.Experience;
 using Microsoft.EntityFrameworkCore;
@@ -19,7 +20,7 @@ namespace Backend.StabilizationTests;
 public sealed class DeadlineReminderTests
 {
     [Fact]
-    public async Task ActivityReminderUsesBothWindowsAndOnlyCurrentRecipients()
+    public async Task ActivityReminderUsesTheRecipientsWindowAndSendsOnce()
     {
         var start = new DateTimeOffset(2026, 12, 7, 12, 30, 0, TimeSpan.Zero);
         var options = new DbContextOptionsBuilder<ActivityDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -30,8 +31,10 @@ public sealed class DeadlineReminderTests
             new ClubActivity { Id = 3, StartTimeUtc = start, CreatedByUserId = 12, PublicationStatus = "DRAFT" });
         db.ActivityParticipants.AddRange(
             new ActivityParticipant { ActivityId = 1, UserId = 11 },
-            new ActivityParticipant { ActivityId = 1, UserId = 12, CancelledAtUtc = start.AddHours(-2) });
+            new ActivityParticipant { ActivityId = 1, UserId = 12, CancelledAtUtc = start.AddHours(-2) },
+            new ActivityParticipant { ActivityId = 1, UserId = 13 });
         db.Set<ActivityStaffAssignment>().Add(new ActivityStaffAssignment { ActivityId = 1, UserId = 13 });
+        db.ActivityReminderPreferences.Add(new ActivityReminderPreference { UserId = 11, LeadMinutes = 15 });
         await db.SaveChangesAsync();
         var reminders = db.OutboxMessages.Where(row => row.EventType == InboxDeadlineReminderEvent.RoutingKey);
 
@@ -39,38 +42,52 @@ public sealed class DeadlineReminderTests
         Assert.Empty(reminders);
         await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-30), default);
         await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-29), default);
-        Assert.Single(reminders);
+        Assert.Equal(new int?[] { 10, 13 }, ActivityReminderRecipients(reminders));
+
+        db.ActivityReminderPreferences.Add(new ActivityReminderPreference { UserId = 10, LeadMinutes = 15 });
+        await db.SaveChangesAsync();
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-16), default);
+        Assert.Equal(new int?[] { 10, 13 }, ActivityReminderRecipients(reminders));
         await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-15), default);
         await ActivityStartReminders.QueueAsync(db, start, default);
-        Assert.Equal(2, reminders.Count());
+        Assert.Equal(new int?[] { 10, 11, 13 }, ActivityReminderRecipients(reminders));
 
-        foreach (var row in reminders)
-        {
-            using var payload = JsonDocument.Parse(row.Payload);
-            var notices = RedisStreamNotificationConsumer.CreateNotifications(row.EventType, payload.RootElement);
-            Assert.Equal(new int?[] { 10, 11, 13 }, notices.Select(n => n.RecipientUserId).Order().ToArray());
-            Assert.Equal("/activities/1", RedisStreamNotificationConsumer.NotificationTargetPath(row.EventType, payload.RootElement));
-        }
+        var activity = await db.Activities.SingleAsync(row => row.Id == 1);
+        activity.StartTimeUtc = start.AddHours(2);
+        await db.SaveChangesAsync();
+        await ActivityStartReminders.QueueAsync(db, activity.StartTimeUtc.AddMinutes(-15), default);
+        Assert.Equal(new int?[] { 10, 11, 13 }, ActivityReminderRecipients(reminders));
     }
 
     [Fact]
-    public async Task ActivityReminderUsesConfiguredWindowsAndDeduplicatesEachWindow()
+    public async Task ActivityReminderPreservesPreviouslyQueuedRecipientsDuringUpgrade()
     {
         var start = new DateTimeOffset(2026, 12, 7, 12, 30, 0, TimeSpan.Zero);
         var options = new DbContextOptionsBuilder<ActivityDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new ActivityDbContext(options);
         db.Activities.Add(new ClubActivity { Id = 1, StartTimeUtc = start, CreatedByUserId = 10, Title = "Workshop" });
+        db.ActivityParticipants.Add(new ActivityParticipant { ActivityId = 1, UserId = 11 });
+        var legacyId = InboxDeadlineReminderEvent.IdFor(InboxDeadlineReminderEvent.ActivityStarting, 1, start, 30);
+        db.AddOutboxMessage(new InboxDeadlineReminderEvent(legacyId, start.AddMinutes(-30),
+            InboxDeadlineReminderEvent.ActivityStarting, 1, "Workshop reminder", "Workshop starts soon.", start, [10], CampusActivity: true),
+            InboxDeadlineReminderEvent.RoutingKey);
         await db.SaveChangesAsync();
         var reminders = db.OutboxMessages.Where(row => row.EventType == InboxDeadlineReminderEvent.RoutingKey);
-        int[] configured = [45, 5, 45];
 
-        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-46), default, configured);
-        Assert.Empty(reminders);
-        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-45), default, configured);
-        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-30), default, configured);
-        Assert.Single(reminders);
-        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-5), default, configured);
-        Assert.Equal(2, await reminders.CountAsync());
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-15), default);
+        await ActivityStartReminders.QueueAsync(db, start.AddMinutes(-14), default);
+        Assert.Equal(new int?[] { 10, 11 }, ActivityReminderRecipients(reminders));
+    }
+
+    private static int?[] ActivityReminderRecipients(IEnumerable<OutboxMessage> reminders)
+    {
+        return reminders.AsEnumerable().SelectMany(row =>
+        {
+            using var payload = JsonDocument.Parse(row.Payload);
+            Assert.Equal("/activities/1", RedisStreamNotificationConsumer.NotificationTargetPath(row.EventType, payload.RootElement));
+            return RedisStreamNotificationConsumer.CreateNotifications(row.EventType, payload.RootElement)
+                .Select(notification => notification.RecipientUserId).ToArray();
+        }).Order().ToArray();
     }
 
     [Fact]
