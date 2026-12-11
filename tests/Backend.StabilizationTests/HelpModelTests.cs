@@ -12,7 +12,7 @@ public class HelpModelTests
     private static readonly HelpTopic[] PublicTopics =
     [
         new("activity-register", "clubhub", "activities", "Đăng ký hoạt động", "Curated instructions",
-            "activities", "Mở Hoạt động", ["đăng ký hoạt động"]),
+            "activities", "Mở Hoạt động", ["đăng ký hoạt động"], Coverage: "Đối tượng, hạn đăng ký, sức chứa"),
     ];
 
     [Fact]
@@ -32,6 +32,8 @@ public class HelpModelTests
         Assert.Equal("activity-register", candidate.GetProperty("id").GetString());
         Assert.Equal("activities", candidate.GetProperty("screen").GetString());
         Assert.Equal("Curated instructions", candidate.GetProperty("purpose").GetString());
+        Assert.Equal("Đối tượng, hạn đăng ký, sức chứa", candidate.GetProperty("coverage").GetString());
+        Assert.Equal("đăng ký hoạt động", candidate.GetProperty("aliases")[0].GetString());
         Assert.False(input.RootElement.TryGetProperty("clubId", out _));
         Assert.False(input.RootElement.TryGetProperty("history", out _));
     }
@@ -53,6 +55,31 @@ public class HelpModelTests
         Assert.Equal("Đăng ký hoạt động", input.RootElement.GetProperty("previousTopic").GetString());
         Assert.False(input.RootElement.TryGetProperty("history", out _));
         Assert.False(input.RootElement.TryGetProperty("semesterId", out _));
+    }
+
+    [Fact]
+    public async Task RelatedGuidanceCanOnlyReferenceKnownTopicsFromTheSameAudienceWithoutClubPermission()
+    {
+        const string response = """
+            {"kind":"topic","topicId":"activity-register","relatedTopicIds":["activity-register","restricted","other-app","profile","invented","profile","history","extra"]}
+            """;
+        var proxy = new ProxyStub(HttpStatusCode.OK, JsonSerializer.Serialize(new
+        {
+            output = new[] { new { type = "message", content = new[] { new { type = "output_text", text = response } } } }
+        }));
+        var primary = PublicTopics[0];
+        var intent = await CreateModel(proxy).InterpretAsync("Tham gia rồi kết quả xuất hiện ở đâu?",
+        [
+            primary,
+            primary with { Id = "restricted", ClubPermission = "manage" },
+            primary with { Id = "other-app", Audience = "admin" },
+            primary with { Id = "profile" },
+            primary with { Id = "history" },
+            primary with { Id = "extra" }
+        ], default);
+
+        Assert.Equal("activity-register", intent?.TopicId);
+        Assert.Equal(new[] { "profile", "history" }, intent?.RelatedTopicIds);
     }
 
     [Theory]

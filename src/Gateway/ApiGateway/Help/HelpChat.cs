@@ -191,7 +191,8 @@ public static class HelpChat
             normalized.Split(' ').Length <= 5;
 
         IReadOnlyList<ClubAccessSnapshot> clubs = [];
-        var needsClubAccess = matches.Any(topic => topic.ClubPermission is not null) || workspaceReference;
+        var generalGuidance = intent?.Kind == "guidance" && matches is [{ ClubPermission: not null }];
+        var needsClubAccess = (!generalGuidance && matches.Any(topic => topic.ClubPermission is not null)) || workspaceReference;
 
         if (audience == "clubhub" && needsClubAccess && !isAdmin && !isAffairs)
         {
@@ -258,7 +259,10 @@ public static class HelpChat
                 context = context with { TopicId = topic.Id };
                 if (topic.Id == priorTopic?.Id && context.ClubId is null && question.Context is { ClubId: not null } sameThread)
                     context = context with { ClubId = sameThread.ClubId, SemesterId = sameThread.SemesterId };
-                if (topic.ClubPermission is not null && (followUp || (matches.Length == 0 && topic.Id == priorTopic?.Id)) &&
+                if (generalGuidance)
+                    result = new HelpReply("answer", topic.Text, topic.Id,
+                        [new("Mở CLB của tôi", "my-clubs")], context, topic.Steps);
+                else if (topic.ClubPermission is not null && (followUp || (matches.Length == 0 && topic.Id == priorTopic?.Id)) &&
                     question.ClubId is null && knownClub is null &&
                     question.Context?.ClubId is int previousClubId && question.WorkspaceClubId is int workspaceClubId &&
                     previousClubId != workspaceClubId)
@@ -306,39 +310,43 @@ public static class HelpChat
                     Context: clearedContext);
         }
 
-        if (externalAllowed && conversation && resolved is not null && result.Status != "clarify" &&
+        if (result.Status == "answer" && (resolved?.Id is "club-profile" or "club-roles") &&
+            visibleClubs.FirstOrDefault(club => club.ClubId == result.Context?.ClubId) is { } authorizedClub)
+            result = result with { Text = $"Ở {authorizedClub.ClubName}, bạn có quyền mở mục này. {result.Text}" };
+
+        var replySource = "catalog";
+        if (externalAllowed && (conversation || generalGuidance) && resolved is not null && result.Status != "clarify" &&
             (result.Evidence is not null || result.Status == "answer"))
         {
             using var explanationBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             explanationBudget.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(40 - watch.Elapsed.TotalSeconds, 0, 24)));
-            string? explanation = null;
+            HelpExplanation? explanation = null;
             try
             {
                 var restricted = result.Evidence is { CanPerformAction: false } or { CanView: false };
                 string[] guidance = restricted ? result.Steps ?? [] : [resolved.Text, .. (result.Steps ?? [])];
+                var relatedTopics = resolved.Id == intent?.TopicId && intent.RelatedTopicIds is { Length: > 0 } relatedIds
+                    ? topics.Where(topic => relatedIds.Contains(topic.Id, StringComparer.Ordinal)).ToArray()
+                    : null;
                 explanation = await model.ExplainAsync(message, safeScreen, safeTab, recent, resolved, result.Evidence,
-                    guidance, explanationBudget.Token);
+                    guidance, explanationBudget.Token, relatedTopics, generalGuidance);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 // Keep the server reply if the provider cannot finish within the remaining time.
             }
             if (explanation is not null)
-                result = result with
-                {
-                    Text = result.Status is "blocked" or "unsupported" ? $"{result.Text}\n\n{explanation}" : explanation,
-                    Steps = null
-                };
+            {
+                result = result with { Text = explanation.Text, Steps = explanation.Steps };
+                replySource = "model";
+            }
         }
-
-        if (result.Status == "answer" && (resolved?.Id is "club-profile" or "club-roles") &&
-            visibleClubs.FirstOrDefault(club => club.ClubId == result.Context?.ClubId) is { } authorizedClub)
-            result = result with { Text = $"Ở {authorizedClub.ClubName}, bạn có quyền mở mục này. {result.Text}" };
 
         result = result with { Context = result.Context ?? (priorTopic is null ? null : question.Context) };
         logger.LogInformation(
-            "Help chat completed for {App} with {Status}, topic {TopicId} in {ElapsedMs} ms (screen {Screen}, catalog match count {MatchCount})",
-            question.App, result.Status, result.TopicId, watch.ElapsedMilliseconds, safeScreen, matches.Length);
+            "Help chat completed for {App} with {Status}, topic {TopicId} in {ElapsedMs} ms (screen {Screen}, catalog match count {MatchCount}, model {ModelDecision}, reply source {ReplySource})",
+            question.App, result.Status, result.TopicId, watch.ElapsedMilliseconds, safeScreen, matches.Length,
+            externalAllowed ? intent?.Kind ?? "fallback" : "skipped", replySource);
         return Results.Ok(result);
     }
 }
@@ -346,7 +354,7 @@ public static class HelpChat
 public sealed record HelpTopic(
     string Id, string Audience, string Screen, string Label, string Text,
     string? TargetKey, string? ButtonLabel, string[] Aliases, string? ClubPermission = null, string[]? Steps = null,
-    string? View = null, bool DefaultForScreen = false);
+    string? View = null, bool DefaultForScreen = false, string? Coverage = null, bool ExplainWithoutClub = false);
 
 public sealed class HelpCatalog
 {
@@ -354,6 +362,9 @@ public sealed class HelpCatalog
     private static readonly Regex PrivateInput = new(
         @"@|https?://|(?:\d[\s.\-]?){7,}|(?i:\b[a-z]{2,4}\d{5,}\b)|\b[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\b|\b(?:sk-|eyJ|Bearer\s)|\b[a-zA-Z0-9_+/=-]{26,}\b",
         RegexOptions.CultureInvariant);
+    // Preserve the distinction between “mã sinh viên” and the conjunction in “mà sinh viên”.
+    private static readonly Regex StudentCodeMention = new(@"\bm[aã]\s+sinh\s+vi[eê]n\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly HelpTopic[] items;
 
     public HelpCatalog()
@@ -398,7 +409,8 @@ public sealed class HelpCatalog
 
     internal HelpTopic[] Match(HelpTopic[] topics, string message)
     {
-        if (HasAny(message, "bao cao ket thuc", "tong ket hoat dong", "nop recap"))
+        if (HasAny(message, "bao cao ket thuc", "tong ket hoat dong", "nop recap") ||
+            (HasAny(message, "bao cao tong ket") && !HasAny(message, "bao cao dinh ky", "tong ket hoc ky", "tong ket ky")))
         {
             var closing = topics.FirstOrDefault(topic => topic.Id == "activity-closing");
             if (closing is not null) return [closing];
@@ -474,9 +486,14 @@ public sealed class HelpCatalog
             : candidates.Length == 1 ? candidates[0] : null;
         if (selected is null)
         {
-            if (candidates.Length == 0 && topic.Id == "club-event-tasks")
-                return new HelpReply("answer", $"{topic.Text} Bạn cần quyền vào workspace của một CLB để mở mục này.",
-                    topic.Id, Context: context, Steps: topic.Steps);
+            var choices = candidates.OrderBy(club => club.ClubName).Select(club => new HelpButton(club.ClubName,
+                TopicId: topic.Id, ClubId: club.ClubId, AskReportType: diagnoseReport && isGeneralSubmit)).ToArray();
+            if (topic.ExplainWithoutClub && topic.ClubPermission == "view")
+                return new HelpReply(candidates.Length == 0 ? "answer" : "clarify",
+                    $"{topic.Text} " + (candidates.Length == 0
+                        ? "Để xem dữ liệu cụ thể, bạn cần có quyền vào workspace của CLB."
+                        : "Nếu muốn mở mục này, bạn có thể chọn một CLB bên dưới."),
+                    topic.Id, choices, context, topic.Steps);
             if (candidates.Length == 0)
                 return new HelpReply("unsupported", isReport
                     ? "Mình chưa tìm thấy CLB mà bạn có quyền truy cập báo cáo. Hãy kiểm tra bạn đã được duyệt vào CLB hay chưa."
@@ -484,10 +501,7 @@ public sealed class HelpCatalog
 
             return new HelpReply("clarify", context.ClubId.HasValue
                 ? "Mục này chưa khả dụng ở CLB đang chọn. Bạn có thể chọn một CLB khác bên dưới."
-                : topic.Id == "club-event-tasks" ? $"{topic.Text} Bạn muốn mở ở CLB nào?" : "Bạn muốn thực hiện việc này ở CLB nào?", topic.Id,
-                candidates.OrderBy(club => club.ClubName).Select(club => new HelpButton(club.ClubName, TopicId: topic.Id, ClubId: club.ClubId,
-                    AskReportType: diagnoseReport && isGeneralSubmit)).ToArray(),
-                context);
+                : "Bạn muốn thực hiện việc này ở CLB nào?", topic.Id, choices, context);
         }
 
         context = context with { ClubId = selected.ClubId };
@@ -579,7 +593,8 @@ public sealed class HelpCatalog
 
     internal static bool MayClassify(string raw, string normalized) =>
         normalized.Length > 1 && !IsOutsideScope(normalized) && !IsPrivilegedCredentialRequest(normalized) && !PrivateInput.IsMatch(raw) &&
-        !new[] { "token", "mat khau", "cccd", "so dien thoai", "ma sinh vien", "thong tin ca nhan cua", "dia chi nha" }
+        !StudentCodeMention.IsMatch(raw.Normalize(NormalizationForm.FormC)) &&
+        !new[] { "token", "mat khau", "cccd", "so dien thoai", "thong tin ca nhan cua", "dia chi nha" }
             .Any(phrase => ContainsPhrase(normalized, phrase));
 
     internal static bool IsSafeExplanation(string text) =>

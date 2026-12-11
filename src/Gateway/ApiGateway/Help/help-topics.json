@@ -13,7 +13,8 @@
     "targetKey": "activities",
     "buttonLabel": "Mở danh sách Hoạt động",
     "aliases": ["trang chi tiết hoạt động", "chi tiết sự kiện để làm gì", "đọc thông tin sự kiện"],
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Đối tượng, hạn đăng ký, phiên, lịch, địa điểm; kiểm tra nút đăng ký hoặc tab khả dụng."
   },
   {
     "id": "school-club-governance",
@@ -23,14 +24,14 @@
     "label": "Xử lý yêu cầu quản trị CLB",
     "text": "Mục Yêu cầu quản trị tiếp nhận đề nghị chuyển chủ nhiệm và giải thể từ CLB để CTSV xem xét theo phạm vi phụ trách.",
     "steps": [
-      "Vào Câu lạc bộ, mở tab Yêu cầu rồi chọn Yêu cầu quản trị.",
-      "Mở đúng hồ sơ, kiểm tra loại yêu cầu, lý do và thông tin người được đề nghị nếu là chuyển chủ nhiệm.",
-      "Đọc hệ quả của quyết định trong hộp xác nhận. Sau khi xử lý, kiểm tra kết quả trên hồ sơ và đối chiếu tab Lãnh đạo CLB khi cần."
+      "Kiểm tra yêu cầu đúng campus, người đề nghị và người được đề cử nếu có. Việc đồng ý nhận chuyển giao và quyết định CTSV là các bước riêng khi quy trình yêu cầu.",
+      "Nếu xử lý giải thể, đọc hệ quả đối với hoạt động tương lai và các nghĩa vụ liên quan trước khi xác nhận. Sau quyết định, kiểm tra trạng thái CLB và hồ sơ lịch sử."
     ],
     "targetKey": "affairs-governance",
     "buttonLabel": "Mở Yêu cầu quản trị CLB",
     "aliases": ["yêu cầu quản trị", "duyệt giải thể", "duyệt chuyển chủ nhiệm"],
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "CTSV xét yêu cầu giải thể, chuyển chủ nhiệm và kiểm tra hệ quả sau quyết định."
   },
   {
     "id": "club-event-tasks",
@@ -41,7 +42,8 @@
     "steps": [
       "Vào CLB của tôi, chọn CLB và học kỳ. Trong Nhiệm vụ & đóng góp, lọc Tất cả, Tuyển dụng hoặc Phân công.",
       "Mở một sự kiện. Tuyển dụng và duyệt đơn cho biết vị trí và hồ sơ ứng tuyển. Thao tác ứng tuyển hoặc duyệt chỉ xuất hiện khi đợt tuyển và quyền của bạn cho phép.",
-      "Trong Phân công và minh chứng, người được giao xem việc của mình, xác nhận hoặc gửi minh chứng khi có thao tác tương ứng. Người phụ trách xử lý theo quyền; việc gửi minh chứng chưa đồng nghĩa đã được ghi XP."
+      "Trong Phân công và minh chứng, người được giao xem việc của mình, xác nhận hoặc gửi minh chứng khi có thao tác tương ứng. Người phụ trách xử lý theo quyền. Việc gửi minh chứng chưa đồng nghĩa đã được ghi XP.",
+      "Quyền tổ chức một sự kiện với vai trò Host hoặc Staff được xác định cho hoạt động đó. Kiểm tra phân công ở đúng sự kiện; vai trò này không tự cấp quyền quản trị cả CLB."
     ],
     "targetKey": "club-contributions",
     "buttonLabel": "Mở Nhiệm vụ & đóng góp của CLB",
@@ -50,10 +52,15 @@
       "nhiệm vụ và đóng góp",
       "nhiệm vụ sự kiện clb",
       "tuyển staff",
-      "phân công và minh chứng"
+      "phân công và minh chứng",
+      "minh chứng công việc",
+      "nhận việc trong sự kiện",
+      "staff khác host"
     ],
     "clubPermission": "view",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "explainWithoutClub": true,
+    "coverage": "Ứng tuyển Staff, nhận phân công, gửi minh chứng, người có quyền kiểm tra, trạng thái đóng góp và nguồn XP."
   },
   {
     "id": "club-workspace-home",
@@ -119,8 +126,8 @@
     "label": "Quản lý vai trò và quyền trong CLB",
     "text": "Người có quyền quản lý vai trò dùng mục Thành viên để kiểm tra vai trò và quyền được giao trong từng CLB.",
     "steps": [
-      "Chọn đúng CLB và học kỳ rồi vào Thành viên. Mở phần quản lý vai trò nếu tài khoản có quyền.",
-      "Đối chiếu người nhận, vai trò và quyền được giao trước khi lưu. Khi hệ thống từ chối, kiểm tra quyền của chính bạn ở CLB này."
+      "Các quyền gắn với CLB, học kỳ và vai trò. Vai trò ở CLB khác không cho phép sửa tại CLB đang mở.",
+      "Trong Thành viên, chọn phần quản trị, nhóm hoặc lãnh đạo được mở theo quyền. Kiểm tra người, nhóm và quyền trước khi lưu, sau đó xem lại phân công hoặc lịch sử."
     ],
     "targetKey": "club-members",
     "buttonLabel": "Mở Quản lý vai trò và quyền trong CLB",
@@ -130,7 +137,8 @@
       "quản lý vai trò clb",
       "thu hồi quyền clb"
     ],
-    "clubPermission": "manage"
+    "clubPermission": "manage",
+    "coverage": "Phân ban/nhóm, bổ nhiệm, giao hoặc thu hồi quyền, lịch sử phân công; phân biệt quyền từng CLB."
   },
   {
     "id": "club-profile",
@@ -160,8 +168,9 @@
     "label": "Xử lý trải nghiệm tự khai gửi qua CLB",
     "text": "Đây là hàng đợi trải nghiệm sinh viên gửi qua CLB. Xử lý của CLB và quyết định điểm của CTSV là hai bước riêng.",
     "steps": [
-      "Mở Trải nghiệm tự khai trong workspace, chọn hồ sơ và đọc nội dung, minh chứng cùng phiên bản hiện hành.",
-      "Dùng thao tác phản hồi hoặc chuyển CTSV khi trang cho phép. Sinh viên tự khai hồ sơ mới từ Trải nghiệm tự khai cá nhân."
+      "Xem hồ sơ trong Trải nghiệm tự khai của workspace và kiểm tra phiên bản, nội dung, minh chứng được phép xem.",
+      "Dùng trạng thái và thao tác hiện có để trả sửa hoặc xác nhận chuyển tiếp. Khi sinh viên sửa nội dung ảnh hưởng đến chứng nhận, kiểm tra lại bản mới.",
+      "CLB chỉ xử lý bước giới thiệu. CTSV ra quyết định cuối cùng và hệ thống mới ghi nhận XP khi đủ điều kiện."
     ],
     "targetKey": "club-declarations",
     "buttonLabel": "Mở Xử lý trải nghiệm tự khai gửi qua CLB",
@@ -170,7 +179,8 @@
       "xét trải nghiệm qua clb",
       "clb chuyển trải nghiệm lên ctsv"
     ],
-    "clubPermission": "club-declaration"
+    "clubPermission": "club-declaration",
+    "coverage": "BOD hoặc người được giao xử lý hồ sơ sinh viên đã gửi qua CLB, kiểm tra minh chứng, trả sửa và chuyển đúng bản lên CTSV."
   },
   {
     "id": "club-finance",
@@ -189,7 +199,8 @@
       "tài chính vnd clb",
       "xem ngân sách vnd clb"
     ],
-    "clubPermission": "club.finance.read"
+    "clubPermission": "club.finance.read",
+    "coverage": "Tiền VND, dự toán, thu chi, quyết toán; phân biệt hồ sơ tài chính và ngân sách XP."
   },
   {
     "id": "invitations",
@@ -198,8 +209,8 @@
     "label": "Lời mời và đơn gia nhập của tôi",
     "text": "CLB của tôi là nơi xem các workspace đã có quyền và theo dõi đơn hoặc lời mời gia nhập.",
     "steps": [
-      "Mở CLB của tôi và xem Đơn của tôi hoặc lời mời nếu có.",
-      "Đọc tên CLB và tình trạng. Chấp nhận, từ chối hoặc rút đơn khi hệ thống còn cho phép."
+      "Mở CLB của tôi và xem phần lời mời hoặc đơn gia nhập. Chọn đúng CLB và kiểm tra trạng thái trước khi phản hồi hoặc rút nếu còn nút.",
+      "Sau khi chấp nhận lời mời hợp lệ hoặc được CLB duyệt, mở lại CLB của tôi để xác nhận quyền vào workspace. Lời mời hoặc đơn chờ duyệt chưa cấp quyền."
     ],
     "targetKey": "my-clubs",
     "buttonLabel": "Mở Lời mời và đơn gia nhập của tôi",
@@ -208,7 +219,8 @@
       "đơn gia nhập của tôi",
       "chấp nhận lời mời clb",
       "rút đơn gia nhập"
-    ]
+    ],
+    "coverage": "Theo dõi đơn CLB, rút đơn, chấp nhận/từ chối lời mời, kiểm tra CLB xuất hiện sau khi được duyệt."
   },
   {
     "id": "study-calendar",
@@ -244,7 +256,8 @@
       "hoạt động dành cho bạn",
       "clb dành cho bạn"
     ],
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Khám phá, sở thích và gợi ý CLB/hoạt động theo dữ liệu khả dụng; gợi ý không cấp quyền đăng ký."
   },
   {
     "id": "notifications",
@@ -279,7 +292,8 @@
       "đăng xuất",
       "đổi tài khoản",
       "thoát tài khoản"
-    ]
+    ],
+    "coverage": "Đăng nhập tài khoản đã được cấp, phiên hết hạn, đăng xuất và kiểm tra đã về màn hình đăng nhập."
   },
   {
     "id": "work-queue",
@@ -299,7 +313,8 @@
       "đang chờ phản hồi"
     ],
     "view": "actionable",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Tìm hồ sơ chờ xử lý theo khu vực, loại công việc và trạng thái, mở hồ sơ nguồn."
   },
   {
     "id": "school-periods",
@@ -320,7 +335,8 @@
       "danh mục học kỳ"
     ],
     "view": "periods",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Tạo hoặc cập nhật học kỳ, thời gian, campus, kỳ hiện tại; tách roster và chuyển kỳ."
   },
   {
     "id": "school-deadlines",
@@ -339,7 +355,8 @@
       "quản lý deadline"
     ],
     "view": "deadlines",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Hạn theo học kỳ, ngày mở/đóng và nhắc OC theo cấu hình; phân biệt hạn một hoạt động."
   },
   {
     "id": "school-rollover",
@@ -348,8 +365,9 @@
     "label": "Chuyển kỳ",
     "text": "Mục Chuyển kỳ giúp CTSV theo dõi các tác vụ và phạm vi chuyển kỳ. Chuyển kỳ CLB và kế nhiệm còn có dữ liệu trong chi tiết CLB.",
     "steps": [
-      "Chọn kỳ và campus đúng phạm vi. Kiểm tra roster và bản xem trước khi xác nhận thao tác nếu có.",
-      "Kiểm tra lại kết quả hoặc lỗi được hiển thị sau khi hệ thống xử lý."
+      "Chọn đúng campus, học kỳ nguồn và học kỳ đích. Kiểm tra roster đích đã có phiên bản đúng và xem những người đủ điều kiện.",
+      "Xem trước tác động tới thành viên và vị trí lãnh đạo trong chi tiết CLB. Xử lý thiếu ứng viên hoặc mục bị chặn trước khi xác nhận thao tác được cấp.",
+      "Nếu roster hoặc phiên bản đã đổi, tải lại và đối chiếu trước khi xác nhận. Kiểm tra kết quả, học kỳ mới và lịch sử học kỳ cũ."
     ],
     "targetKey": "affairs-rollover",
     "buttonLabel": "Mở Chuyển kỳ",
@@ -359,7 +377,8 @@
       "xem trước chuyển học kỳ"
     ],
     "view": "rollover",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Học kỳ đích, roster revision, kiểm tra người đủ điều kiện, xác nhận chuyển kỳ, lịch sử và lỗi phiên bản."
   },
   {
     "id": "school-club-registry",
@@ -388,7 +407,8 @@
     "label": "Lãnh đạo và kế nhiệm CLB",
     "text": "Mục Lãnh đạo theo dõi các việc liên quan vai trò lãnh đạo CLB. Một số thao tác kế nhiệm nằm trong chi tiết CLB.",
     "steps": [
-      "Chọn CLB và học kỳ rồi đối chiếu hồ sơ, người đề cử và trạng thái. Kiểm tra chi tiết Chuyển kỳ & kế nhiệm khi cần."
+      "Mở hồ sơ CLB thuộc campus phụ trách và chọn mục Lãnh đạo hoặc Duy trì CLB. Kiểm tra tình trạng học kỳ, người đang giữ vai trò và điều kiện ứng viên.",
+      "Với CLB không đủ nhân sự hoặc đang tạm dừng, dùng quy trình đề cử/phục hồi khi hồ sơ đáp ứng điều kiện. Đọc trạng thái yêu cầu và lịch sử sau khi quyết định."
     ],
     "targetKey": "affairs-leadership",
     "buttonLabel": "Mở Lãnh đạo và kế nhiệm CLB",
@@ -399,7 +419,8 @@
       "đề cử khôi phục"
     ],
     "view": "leadership",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Chủ nhiệm, phó chủ nhiệm, thiếu người, đề cử khẩn cấp, kế nhiệm, khôi phục CLB khi hệ thống mở thao tác."
   },
   {
     "id": "school-xp-budget",
@@ -418,7 +439,8 @@
       "cấp quỹ điểm"
     ],
     "view": "bonus",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Phân bổ, số dư raw, giữ quỹ theo hoạt động, quyết toán, hoàn phần dư và giao dịch."
   },
   {
     "id": "school-vnd",
@@ -437,7 +459,8 @@
       "tài chính ctsv"
     ],
     "view": "finance",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "CTSV xét hồ sơ tài chính VND trong campus, khác phân bổ và quyết toán XP."
   },
   {
     "id": "school-activity-manage",
@@ -446,8 +469,8 @@
     "label": "Hoạt động cấp trường",
     "text": "Tab Hoạt động cấp trường dùng để quản lý sự kiện do trường tổ chức và các trường hợp bàn giao CLB.",
     "steps": [
-      "Mở Hoạt động → Hoạt động cấp trường, chọn campus và xem chi tiết sự kiện.",
-      "Theo dõi cấu hình tổ chức, bàn giao và vận hành bằng thao tác hợp lệ theo trạng thái của hoạt động."
+      "Chọn campus và kỳ. Lập thông tin hoạt động cấp trường. Chọn trường tự tổ chức hoặc gửi bàn giao cho CLB theo thao tác của hồ sơ.",
+      "Theo dõi CLB nhận hoặc từ chối. Chỉ gửi lại khi trạng thái cho phép. Kiểm tra lại đơn vị tổ chức, đối tượng, phiên và đăng ký trước khi công bố."
     ],
     "targetKey": "affairs-campus-events",
     "buttonLabel": "Mở Hoạt động cấp trường",
@@ -458,7 +481,8 @@
       "bàn giao hoạt động"
     ],
     "view": "school",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "CTSV lập sự kiện cấp trường, tự tổ chức hoặc bàn giao CLB, theo dõi phản hồi, công bố và vận hành."
   },
   {
     "id": "school-campus-maps",
@@ -496,7 +520,26 @@
       "thống kê gắn kết"
     ],
     "view": "engagement",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Giám sát nhóm sinh viên, campus và kỳ, lọc hoặc xuất số liệu; theo dõi tham gia và gắn kết."
+  },
+  {
+    "id": "affairs-experience-index",
+    "audience": "affairs",
+    "screen": "school-work",
+    "view": "overview",
+    "defaultForScreen": true,
+    "label": "Đọc số liệu ERI và Radar trên Admin Web",
+    "text": "Trong Việc cần xử lý → Số liệu tổng quan, CTSV xem ERI trung bình trên thang 0–130, độ sâu D, độ cân bằng J và hệ số thực chiến M theo phạm vi đang chọn.",
+    "steps": [
+      "Mở Số liệu tổng quan rồi đối chiếu campus và học kỳ trước khi đọc biểu đồ hoặc so sánh campus.",
+      "ERI trên thang 0–130. D là độ sâu trung bình theo sáu trụ cột, J từ 0–1 phản ánh độ cân bằng, M từ 1–1,30 phản ánh phần thực chiến (+1). ERI cá nhân được tính từ D × (0,5 + 0,5 × J) × hệ số thực chiến; ERI trung bình là số liệu tổng hợp.",
+      "Xem Radar theo trụ cột và phân bố danh hiệu để tìm chỗ mạnh, yếu trong phạm vi được phép. Sinh viên xem ERI cá nhân ở Hồ sơ trên ClubHub."
+    ],
+    "targetKey": "affairs-work-overview",
+    "buttonLabel": "Mở Số liệu tổng quan",
+    "aliases": ["eri", "eri trung bình", "số liệu tổng quan", "radar campus", "độ cân bằng j", "hệ số thực chiến m", "so sánh eri giữa các campus"],
+    "coverage": "Dashboard CTSV, ERI, Radar, D/J/M, bảng so sánh campus và phân bố danh hiệu; phân biệt trung bình với hồ sơ cá nhân."
   },
   {
     "id": "school-anomalies",
@@ -515,7 +558,8 @@
       "đảo điểm"
     ],
     "view": "anomalies",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Cảnh báo cần rà soát, đối chiếu nguồn và trạng thái, khác với quyết định tự động."
   },
   {
     "id": "school-policy-history",
@@ -608,7 +652,8 @@
       "cấu hình verifier"
     ],
     "view": "verifiers",
-    "defaultForScreen": true
+    "defaultForScreen": true,
+    "coverage": "Phân công hoặc thu hồi người xác minh trong đúng phạm vi, nguồn học kỳ/campus và lịch sử."
   },
   {
     "id": "activity-find",
@@ -639,8 +684,8 @@
     "label": "Đăng ký hoạt động",
     "text": "Chọn hoạt động, xem điều kiện và hạn đăng ký rồi bấm Đăng ký nếu nút khả dụng. Sau khi đăng ký, xem lại trong Lịch tham gia.",
     "steps": [
-      "Mở chi tiết hoạt động và kiểm tra đối tượng được đăng ký, thời hạn và số chỗ còn lại.",
-      "Bấm Đăng ký nếu nút đang khả dụng. Vào Lịch tham gia để kiểm tra hoạt động đã được ghi nhận."
+      "Trong Hoạt động, mở chi tiết và xem đối tượng, thời hạn đăng ký và chỗ còn. Với hoạt động nội bộ, kiểm tra bạn đã là thành viên được duyệt của CLB theo điều kiện hiển thị.",
+      "Bấm Đăng ký khi có thể. Kiểm tra trạng thái đã đăng ký và mục Lịch tham gia. Nếu nút khóa, xem lý do hiển thị hoặc liên hệ ban tổ chức."
     ],
     "targetKey": "activities",
     "buttonLabel": "Tìm hoạt động để đăng ký",
@@ -650,7 +695,8 @@
       "không đăng ký được",
       "đăng kí hoạt động",
       "tham gia sự kiện"
-    ]
+    ],
+    "coverage": "Đăng ký khi đúng đối tượng, campus, tư cách thành viên, hạn và sức chứa; xem xác nhận trong lịch."
   },
   {
     "id": "schedule-view",
@@ -678,8 +724,8 @@
     "label": "Hủy đăng ký hoạt động",
     "text": "Mở Lịch tham gia và chọn hoạt động. Kiểm tra hạn hủy rồi dùng nút hủy nếu hoạt động còn cho phép.",
     "steps": [
-      "Vào Lịch tham gia và mở hoạt động cần hủy.",
-      "Kiểm tra còn trong thời hạn hủy. Bấm Hủy đăng ký khi trang cho phép và kiểm tra lại lịch sau khi xác nhận."
+      "Mở hoạt động đã đăng ký và bấm Hủy đăng ký nếu còn đủ điều kiện. Xác nhận rồi tải lại Lịch tham gia.",
+      "Khi hủy thành công, chỗ được trả lại và quyền điểm danh theo đăng ký đó không còn. Nếu đã hết hạn hoặc phiên có trạng thái không cho hủy, kiểm tra thông báo của trang."
     ],
     "targetKey": "schedule",
     "buttonLabel": "Mở Lịch tham gia",
@@ -688,7 +734,8 @@
       "huỷ đăng ký",
       "hủy tham gia",
       "rút đăng ký"
-    ]
+    ],
+    "coverage": "Rút đăng ký trước hạn, trả chỗ, kiểm tra thay đổi lịch và quyền check-in."
   },
   {
     "id": "activity-checkin",
@@ -697,9 +744,9 @@
     "label": "Điểm danh hoạt động",
     "text": "Mở hoạt động đã đăng ký và vào tab Điểm danh khi phiên đã mở. Làm theo điều kiện hiển thị trên trang của phiên.",
     "steps": [
-      "Mở hoạt động đã đăng ký rồi vào tab Điểm danh.",
-      "Chọn đúng phiên đã mở và làm theo yêu cầu trên trang. Nếu tab hoặc nút chưa hiện, kiểm tra tình trạng đăng ký và khung giờ của phiên.",
-      "Nếu ban tổ chức cung cấp mã QR dùng chung, quét bằng ClubHub Mobile, kiểm tra hoạt động và phiên hiển thị, rồi xác nhận. Phiên tại chỗ có thể yêu cầu quyền vị trí."
+      "Từ hoạt động đã đăng ký, mở Điểm danh khi phiên đã mở. Quét mã QR đúng phiên, cấp quyền camera hoặc vị trí khi được yêu cầu.",
+      "Xem trạng thái xác nhận. Nếu mã hết hạn, dùng QR đang hiển thị của ban tổ chức. Nếu vẫn không thể điểm danh và có tùy chọn xác minh thủ công, dùng mục đó hoặc hỏi người phụ trách.",
+      "Điểm danh xác nhận có mặt. XP phụ thuộc điều kiện ghi nhận và kết quả xử lý của hoạt động."
     ],
     "targetKey": "schedule",
     "buttonLabel": "Mở Lịch tham gia",
@@ -709,7 +756,8 @@
       "checkin",
       "quét qr",
       "mã điểm danh"
-    ]
+    ],
+    "coverage": "Quét QR, chọn đúng phiên, thời gian, vị trí, lỗi mã hết hạn, kiểm tra trạng thái điểm danh."
   },
   {
     "id": "club-find",
@@ -731,7 +779,8 @@
       "tìm clb",
       "tìm câu lạc bộ",
       "xin vào clb"
-    ]
+    ],
+    "coverage": "Tìm và lọc CLB, điều kiện ứng tuyển, đơn gia nhập, trạng thái và quyền sau duyệt."
   },
   {
     "id": "my-clubs",
@@ -759,9 +808,8 @@
     "label": "Đăng ký thành lập CLB",
     "text": "Mở CLB của tôi, vào Đơn thành lập CLB, rồi chọn Đăng ký mở CLB nếu tài khoản đủ điều kiện. Điền hồ sơ và kiểm tra thông tin người được đề xuất trước khi gửi CTSV.",
     "steps": [
-      "Mở CLB của tôi rồi chọn Đơn thành lập CLB.",
-      "Chọn Đăng ký mở CLB, điền thông tin theo biểu mẫu và đối chiếu người được đề xuất.",
-      "Kiểm tra lại hồ sơ trước khi gửi CTSV, sau đó theo dõi trạng thái hồ sơ."
+      "Vào CLB của tôi → Đơn thành lập CLB. Chuẩn bị thông tin CLB, hồ sơ và ứng viên chủ nhiệm theo biểu mẫu rồi gửi CTSV.",
+      "Nếu bị trả sửa, đọc lý do và nộp lại hồ sơ đã sửa. Sau khi duyệt, chủ nhiệm được chỉ định mở CLB của tôi và vào workspace để hoàn thiện Trang CLB."
     ],
     "targetKey": "club-formation",
     "buttonLabel": "Mở Đơn thành lập CLB",
@@ -771,7 +819,8 @@
       "thành lập clb",
       "mở câu lạc bộ",
       "lập câu lạc bộ"
-    ]
+    ],
+    "coverage": "Lập hồ sơ mở CLB, đề xuất chủ nhiệm, CTSV trả sửa/từ chối/duyệt, nhận workspace sau duyệt."
   },
   {
     "id": "declaration-submit",
@@ -781,9 +830,9 @@
     "label": "Khai trải nghiệm cá nhân",
     "text": "Mở Trải nghiệm tự khai, tạo bản khai và nhập thông tin đúng kỳ. Đính kèm minh chứng, kiểm tra lại, rồi chọn cách gửi mà biểu mẫu hỗ trợ.",
     "steps": [
-      "Vào Trải nghiệm tự khai và tạo bản khai mới cho đúng kỳ.",
-      "Điền thông tin trải nghiệm, ngày và minh chứng mà biểu mẫu yêu cầu.",
-      "Kiểm tra lựa chọn gửi trực tiếp hoặc qua CLB nếu khả dụng. Sau khi gửi, theo dõi trạng thái và yêu cầu bổ sung."
+      "Mở Trải nghiệm tự khai, tạo hồ sơ với ngày, kỳ, nội dung, nhóm trải nghiệm và minh chứng thuộc về bạn.",
+      "Nếu biểu mẫu cho phép, gửi thẳng CTSV hoặc gửi qua CLB. CLB kiểm tra và chuyển tiếp hồ sơ, CTSV xét duyệt cuối cùng.",
+      "Nếu bị trả sửa, mở lại hồ sơ và đọc nhận xét. Sau khi được ghi nhận, kiểm tra điểm ở Hồ sơ theo đúng kỳ và nguồn trải nghiệm."
     ],
     "targetKey": "declarations",
     "buttonLabel": "Mở Trải nghiệm tự khai",
@@ -793,7 +842,8 @@
       "khai trải nghiệm",
       "trải nghiệm bên ngoài",
       "minh chứng trải nghiệm"
-    ]
+    ],
+    "coverage": "Sinh viên tự nộp chứng chỉ, thành tích bên ngoài hoặc minh chứng của mình, chọn gửi thẳng CTSV hoặc nhờ CLB chuyển, sửa và theo dõi điểm."
   },
   {
     "id": "profile-view",
@@ -803,8 +853,8 @@
     "label": "Xem hồ sơ và điểm trải nghiệm",
     "text": "Mở Hồ sơ để xem thông tin cá nhân và phần điểm hoặc thành tích hiển thị. Đối chiếu theo kỳ và nguồn ghi nhận tương ứng nếu có.",
     "steps": [
-      "Mở Hồ sơ bằng tài khoản đang dùng.",
-      "Xem phần điểm và thành tích. Kiểm tra kỳ và nguồn ghi nhận nếu màn hình hiển thị thông tin này."
+      "Mở Hồ sơ, kiểm tra kỳ và năng lực ở Radar, rồi đối chiếu lịch sử điểm với hoạt động hoặc hồ sơ khai tương ứng.",
+      "Chứng chỉ hoặc vật phẩm chỉ xuất hiện ở khu vực phù hợp sau khi được cấp. Ví đổi quà nằm riêng trong Điểm & thành tích của từng CLB."
     ],
     "targetKey": "profile",
     "buttonLabel": "Mở Hồ sơ",
@@ -816,7 +866,8 @@
       "điểm tích lũy",
       "thành tích cá nhân",
       "sửa hồ sơ"
-    ]
+    ],
+    "coverage": "Mở hồ sơ cá nhân, xem Radar và chỉ số trải nghiệm, XP, lịch sử hoạt động và nguồn điểm. Phân biệt điểm thành tích và ví credit CLB."
   },
   {
     "id": "quest-join",
@@ -836,17 +887,18 @@
       "đăng ký nhiệm vụ",
       "tham gia nhiệm vụ",
       "chiến dịch cấp trường"
-    ]
+    ],
+    "coverage": "Quest cấp trường đang có trên web, điều kiện và tiến độ; không thuộc WF-06 đã chốt."
   },
   {
     "id": "contest-view",
     "audience": "clubhub",
     "screen": "activities",
     "label": "Xem cuộc thi và bảng xếp hạng",
-    "text": "Mở hoạt động có tổ chức cuộc thi và chọn Bảng xếp hạng nếu tab này xuất hiện. Thể thức và phần thưởng tùy từng hoạt động.",
+    "text": "Nếu hoạt động bật Contest, đăng ký tham gia hoạt động khi đủ điều kiện. Mở Bảng xếp hạng để xem luật, cách tính điểm và phần thưởng.",
     "steps": [
-      "Mở trang chi tiết của hoạt động có tổ chức cuộc thi.",
-      "Xem thông tin thể thức, điểm và phần thưởng, rồi mở Bảng xếp hạng nếu hoạt động có tab này."
+      "Kiểm tra yêu cầu của từng giải. Điểm có thể đến từ điểm danh, action đã xác minh hoặc điểm ban tổ chức chấm theo cấu hình. Dùng chỗ gửi minh chứng được chỉ rõ nếu có.",
+      "Kết quả còn có thể thay đổi trước khi chốt. Sau khi kết quả chốt, xem hạng và vật phẩm đã cấp trong kho phù hợp."
     ],
     "targetKey": "activities",
     "buttonLabel": "Mở Hoạt động",
@@ -855,7 +907,8 @@
       "bảng xếp hạng",
       "contest",
       "xem kết quả thi"
-    ]
+    ],
+    "coverage": "Contest cho sinh viên: tìm giải, đăng ký hoạt động đủ điều kiện, xem thể thức, minh chứng công việc được yêu cầu, xếp hạng và giải đã cấp."
   },
   {
     "id": "report-view",
@@ -874,7 +927,8 @@
       "báo cáo ở đâu",
       "đọc báo cáo"
     ],
-    "clubPermission": "view"
+    "clubPermission": "view",
+    "coverage": "Báo cáo đầu/cuối kỳ, lịch sử, tệp đính kèm, lọc kỳ, xem bản lưu trữ, xuất nếu có quyền."
   },
   {
     "id": "report-draft",
@@ -893,7 +947,8 @@
       "lưu nháp báo cáo",
       "lập báo cáo"
     ],
-    "clubPermission": "club.reports.draft.write"
+    "clubPermission": "club.reports.draft.write",
+    "coverage": "Lập báo cáo định kỳ, chọn mẫu và kỳ, soạn nháp, đính kèm, sửa theo nhận xét."
   },
   {
     "id": "report-submit",
@@ -901,7 +956,11 @@
     "screen": "club-reports",
     "label": "Nộp báo cáo CLB",
     "text": "Bạn có quyền nộp báo cáo thông thường ở CLB này. Nút trên từng hồ sơ còn phụ thuộc người lập và trạng thái.",
-    "steps": ["Mở Báo cáo, kiểm tra học kỳ rồi chọn hồ sơ do bạn lập đang ở trạng thái Nháp hoặc đã bị trả lại.", "Bổ sung các trường và tài liệu mà mẫu yêu cầu, lưu thay đổi rồi bấm Gửi duyệt trên trang hồ sơ.", "Nếu nút chưa hiện, kiểm tra hồ sơ có phải do bạn lập, kỳ có đang lưu trữ hoặc hồ sơ đã được gửi đi chưa."],
+    "steps": [
+      "Mở Báo cáo trong học kỳ đang xử lý. Chọn hồ sơ, kiểm tra dữ liệu và tệp rồi dùng Nộp khi đã đủ điều kiện.",
+      "Nếu CTSV trả sửa, đọc nhận xét, sửa bản hiện tại rồi gửi lại khi nút khả dụng. Báo cáo đang chờ duyệt hoặc kỳ lưu trữ có thể chỉ cho xem.",
+      "Báo cáo định kỳ và Báo cáo kết thúc hoạt động có màn hình và tác động khác nhau. Phê duyệt báo cáo định kỳ không ghi XP sinh viên."
+    ],
     "targetKey": "club-reports",
     "buttonLabel": "Mở tab Báo cáo",
     "aliases": [
@@ -911,7 +970,8 @@
       "nộp lại báo cáo",
       "submit báo cáo"
     ],
-    "clubPermission": "manage"
+    "clubPermission": "manage",
+    "coverage": "Nộp và gửi lại báo cáo thông thường, trạng thái, hạn và phân biệt báo cáo kết thúc hoặc tài chính."
   },
   {
     "id": "report-finance-view",
@@ -928,7 +988,8 @@
     "steps": [
       "Mở Báo cáo và chọn đúng học kỳ.",
       "Lọc hồ sơ tài chính rồi mở dự toán hoặc quyết toán cần xem."
-    ]
+    ],
+    "coverage": "Mở biểu mẫu dự toán/quyết toán VND, xem trạng thái và tệp, khác báo cáo kết thúc và quỹ XP."
   },
   {
     "id": "report-finance-draft",
@@ -945,7 +1006,8 @@
     "steps": [
       "Mở Báo cáo và chọn mẫu dự toán hoặc quyết toán đúng học kỳ.",
       "Điền hạng mục, số tiền và tài liệu theo mẫu, rồi lưu nháp."
-    ]
+    ],
+    "coverage": "Soạn dự toán/quyết toán VND có mẫu, dữ liệu và tệp; phân biệt soạn nháp với nộp."
   },
   {
     "id": "report-finance-submit",
@@ -963,7 +1025,8 @@
       "Mở Báo cáo, chọn đúng học kỳ và mở dự toán hoặc quyết toán do bạn lập.",
       "Kiểm tra hạng mục, số tiền, tài liệu và trạng thái Nháp hoặc đã bị trả lại.",
       "Lưu các thay đổi rồi bấm Gửi duyệt. Nếu nút chưa hiện, kiểm tra lại người lập, trạng thái và học kỳ."
-    ]
+    ],
+    "coverage": "Gửi hoặc gửi lại hồ sơ tài chính VND đang đủ điều kiện, theo dõi xét duyệt."
   },
   {
     "id": "activity-propose",
@@ -972,9 +1035,9 @@
     "label": "Đề xuất triển khai hoạt động",
     "text": "Mở Hoạt động của CLB rồi chọn tạo hoạt động. Nhập thông tin kế hoạch, phần điểm nếu có và nhân sự, sau đó kiểm tra trước khi gửi CTSV.",
     "steps": [
-      "Vào Hoạt động trong workspace của đúng CLB và kiểm tra học kỳ.",
-      "Chọn tạo hoạt động, điền kế hoạch và nhân sự. Chỉ điền phần đề xuất điểm nếu hoạt động có nhu cầu.",
-      "Kiểm tra lại hồ sơ và gửi CTSV khi đáp ứng điều kiện trên biểu mẫu."
+      "Nhập mục tiêu, lịch, đối tượng, địa điểm và nhân sự theo biểu mẫu. Nếu đề xuất XP, chọn chính sách áp dụng, mức độ đóng góp và quỹ dự kiến theo dữ kiện thực tế.",
+      "Kiểm tra lại và gửi CTSV. Nếu trả sửa, xem nhận xét rồi nộp lại bản đã chỉnh. Nếu duyệt, mở bản hoạt động để cấu hình và công bố.",
+      "Quỹ điểm dự kiến giúp xét và giữ hạn mức. Sinh viên chỉ được ghi XP khi nguồn đóng góp và bước chốt tương ứng đủ điều kiện."
     ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động CLB",
@@ -985,7 +1048,8 @@
       "xin mở hoạt động",
       "tạo sự kiện clb"
     ],
-    "clubPermission": "manage"
+    "clubPermission": "manage",
+    "coverage": "Lập hồ sơ mở hoạt động và nhánh có/không XP, loại đóng góp, dự toán raw, nhân sự, gửi CTSV, sửa hồ sơ trả về."
   },
   {
     "id": "activity-edit",
@@ -993,6 +1057,12 @@
     "screen": "club-activities",
     "label": "Kiểm tra cách sửa hoạt động CLB",
     "text": "Mở chi tiết hoạt động trong CLB. Chỉnh thông tin chính cần quyền nội dung và phụ thuộc trạng thái, lịch sử và hồ sơ nguồn.",
+    "coverage": "Quyền chỉnh nội dung hoạt động (event.content.write) có thể do vai trò quản lý cấp sẵn hoặc được phân công riêng. Nếu thiếu quyền này, vẫn có thể xem hoạt động khi có quyền xem. Hoạt động tạo từ hồ sơ đề xuất khóa thao tác Chỉnh sửa chung kể cả với người có quyền nội dung.",
+    "steps": [
+      "Mở CLB của tôi, chọn đúng CLB, vào Hoạt động rồi mở hoạt động cần sửa.",
+      "Với hoạt động độc lập, chọn Chỉnh sửa nếu tài khoản có quyền nội dung và thao tác khả dụng.",
+      "Nếu hoạt động được tạo từ hồ sơ đề xuất, nút Chỉnh sửa chung bị khóa. Kiểm tra thao tác riêng cho nội dung hiển thị, ảnh bìa hoặc đổi lịch nếu cần."
+    ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động của CLB",
     "aliases": ["sửa hoạt động", "edit hoạt động", "chỉnh sửa sự kiện", "đổi địa điểm hoạt động"],
@@ -1005,9 +1075,8 @@
     "label": "Công bố và tổ chức hoạt động CLB",
     "text": "Trong Hoạt động CLB, mở hồ sơ đã được duyệt. Kiểm tra thông tin triển khai và đăng ký, rồi dùng thao tác công bố hoặc tổ chức nếu trạng thái cho phép.",
     "steps": [
-      "Mở Hoạt động của CLB và chọn hồ sơ đã được duyệt.",
-      "Kiểm tra các thông tin triển khai, đăng ký và nhân sự.",
-      "Dùng nút công bố hoặc tổ chức khi trang cho phép. Kiểm tra trạng thái sau khi hoàn thành."
+      "Chọn đúng bản hoạt động được phép triển khai. Kiểm tra đối tượng, thời gian, sức chứa, phiên, tài liệu và người được phân công.",
+      "Đặt chỗ hoặc lên lịch công bố nếu màn hình hỗ trợ. Đơn booking chờ chỉ là yêu cầu. Sau khi công bố, dùng tài khoản đúng đối tượng kiểm tra trang chi tiết hiển thị."
     ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động CLB",
@@ -1019,7 +1088,8 @@
       "đổi lịch hoạt động",
       "chốt hoạt động"
     ],
-    "clubPermission": "manage"
+    "clubPermission": "manage",
+    "coverage": "Công bố bản nháp sau duyệt, lịch công bố, điều kiện đăng ký, phiên, tài liệu/nhân sự, bàn giao nếu có."
   },
   {
     "id": "activity-recruitment",
@@ -1037,7 +1107,8 @@
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động của CLB",
     "aliases": ["tab tuyển dụng", "vị trí tuyển dụng của hoạt động", "hồ sơ ứng tuyển hoạt động"],
-    "clubPermission": "view"
+    "clubPermission": "view",
+    "coverage": "Đợt tuyển theo vị trí, hạn, sức chứa, nộp/rút đơn và theo dõi xét duyệt theo quyền."
   },
   {
     "id": "activity-media",
@@ -1046,7 +1117,7 @@
     "view": "media",
     "defaultForScreen": true,
     "label": "Xem Media của hoạt động CLB",
-    "text": "Tab Media hiển thị nội dung hình ảnh được phép xem của hoạt động. Tệp để đọc hoặc tải về có thể nằm trong tab Tài liệu.",
+    "text": "Tab Media hiển thị nội dung hình ảnh hoặc video được phép xem của hoạt động. Tệp để đọc hoặc tải về nằm trong tab Tài liệu khi có tài nguyên được chia sẻ.",
     "steps": [
       "Trong Hoạt động của CLB, mở đúng sự kiện rồi chọn Media để xem thư viện.",
       "Nếu có quyền chỉnh sửa nội dung, bạn có thể mở trình chỉnh sửa ở tab tương ứng. Chỉ đính kèm nội dung được phép công bố."
@@ -1054,7 +1125,40 @@
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động của CLB",
     "aliases": ["tab media", "media của hoạt động", "thư viện hình ảnh của hoạt động"],
-    "clubPermission": "view"
+    "clubPermission": "view",
+    "coverage": "Media, ảnh và video của hoạt động, phân biệt thư viện Media với tài liệu và quyền xem riêng."
+  },
+  {
+    "id": "activity-documents",
+    "audience": "clubhub",
+    "screen": "activity-detail",
+    "view": "documents",
+    "defaultForScreen": true,
+    "label": "Xem Tài liệu của hoạt động",
+    "text": "Tab Tài liệu tập hợp tệp và liên kết tham khảo của hoạt động. Tab Media dành cho ảnh và video.",
+    "steps": [
+      "Mở đúng sự kiện từ Hoạt động rồi chọn Tài liệu. Bấm vào tên tệp hoặc liên kết được hiển thị để mở hoặc tải về.",
+      "Ở trang chi tiết công khai, bạn chỉ thấy tài liệu được chia sẻ công khai. Tài liệu nội bộ có thể xuất hiện khi mở sự kiện trong workspace và có quyền xem.",
+      "Nếu tab trống, kiểm tra đang ở đúng sự kiện và đúng không gian, rồi hỏi ban tổ chức xem tài liệu đã được chia sẻ cho bạn chưa."
+    ],
+    "targetKey": "activities",
+    "buttonLabel": "Mở Hoạt động",
+    "aliases": ["tab tài liệu", "tài liệu của hoạt động", "tải tài liệu sự kiện", "file sự kiện", "handout"],
+    "coverage": "Tài liệu đính kèm, tệp tải về, liên kết, tài nguyên nội bộ và công khai, phân biệt với ảnh hoặc video."
+  },
+  {
+    "id": "activity-gates",
+    "audience": "clubhub",
+    "screen": "activities",
+    "label": "Phân biệt Gate 1 và Gate 2 của hoạt động",
+    "text": "Gate 1 là CTSV duyệt hồ sơ mở hoạt động. Gate 2 là CTSV xét báo cáo kết thúc sau khi hoạt động hoàn tất.",
+    "steps": [
+      "Gate 1 kiểm tra kế hoạch, nhân sự và phần XP nếu có. Duyệt mở cho phép chuẩn bị bản hoạt động và giữ hạn mức raw trong nhánh có quỹ; người tổ chức còn phải cấu hình và công bố.",
+      "Gate 2 kiểm tra tổng kết, điểm danh đã xác minh và kết quả đóng góp để xử lý XP đủ điều kiện. Với hoạt động có quỹ, theo dõi cả quyết toán raw và phần dư.",
+      "Báo cáo định kỳ hay hồ sơ tài chính VND đi theo quy trình riêng. Nếu cần thao tác, mở đúng hoạt động trong workspace hoặc nhờ người phụ trách kiểm tra theo vai trò."
+    ],
+    "aliases": ["gate 1", "gate 2", "duyệt mở và duyệt đóng", "hai lần duyệt", "hai bước xét duyệt hoạt động", "duyệt mở khác duyệt kết thúc"],
+    "coverage": "So sánh hai lượt duyệt, duyệt đề xuất trước công bố, duyệt tổng kết/recap trước ghi nhận, quan hệ với quyết toán quỹ, phân biệt với báo cáo định kỳ."
   },
   {
     "id": "activity-closing",
@@ -1063,14 +1167,16 @@
     "label": "Nộp báo cáo kết thúc hoạt động",
     "text": "Báo cáo kết thúc nằm trong chi tiết hoạt động. Kiểm tra thống kê điểm danh, nhiệm vụ và trạng thái nộp trước khi gửi CTSV.",
     "steps": [
-      "Mở Hoạt động của đúng CLB, vào chi tiết hoạt động và tìm mục Báo cáo kết thúc trong phần tổng kết.",
-      "Nếu hoạt động đã hoàn thành và form được mở, điền Tổng kết, có thể bổ sung Đề xuất cải thiện rồi bấm Nộp báo cáo.",
-      "Kiểm tra hạn và trạng thái. Báo cáo nộp quá hạn được lưu nhưng không đủ điều kiện duyệt. Nếu CTSV trả sửa, xem ghi chú và gửi lại khi trang cho phép."
+      "Mở hoạt động đã kết thúc → Báo cáo kết thúc. Kiểm tra số người đăng ký, điểm danh đã xác minh, phân công và số liệu dự kiến trước khi nộp.",
+      "Nếu chưa nộp được, xem trạng thái hoạt động, quyền, hạn và các điều kiện còn thiếu trên trang. Hồ sơ trả sửa cần sửa theo nhận xét và gửi bản mới. Hồ sơ đang chờ chỉ theo dõi.",
+      "Nếu đã nộp mà sinh viên chưa có XP, kiểm tra báo cáo đang chờ, bị trả sửa hay đã được CTSV duyệt. Khi đã duyệt, đối chiếu điểm danh đã xác minh và vai trò đã chốt của sinh viên.",
+      "Với hoạt động có quỹ XP, kiểm tra thêm trạng thái quyết toán với CTSV. Khi kết quả đủ điều kiện đã được ghi nhận, sinh viên có thể đối chiếu nguồn XP trong Hồ sơ. Mỗi nguồn chỉ được ghi hiệu lực một lần."
     ],
     "targetKey": "club-activities",
     "buttonLabel": "Mở Hoạt động của CLB",
-    "aliases": ["báo cáo kết thúc", "nộp tổng kết hoạt động", "nộp recap"],
-    "clubPermission": "manage"
+    "aliases": ["báo cáo kết thúc", "nộp tổng kết hoạt động", "nộp recap", "báo cáo đóng", "hồ sơ đã trả sửa"],
+    "clubPermission": "manage",
+    "coverage": "Nộp tổng kết, căn cứ điểm danh/đóng góp/nhân sự, lý do thiếu nút, trả sửa, CTSV xét. Kiểm tra vì sao đã nộp hoặc được duyệt mà sinh viên chưa có XP, kể cả chờ quyết toán quỹ và thiếu điều kiện ghi nhận."
   },
   {
     "id": "club-members",
@@ -1079,8 +1185,8 @@
     "label": "Duyệt đơn và mời thành viên",
     "text": "Mở Thành viên của CLB để xem các đơn gia nhập và thao tác mời thành viên theo quyền được giao.",
     "steps": [
-      "Mở Thành viên trong đúng workspace CLB.",
-      "Dùng mục đơn gia nhập để xem tình trạng đơn. Dùng chức năng mời nếu mở được theo quyền của bạn."
+      "Mở Thành viên ở đúng CLB và học kỳ. Chọn đơn gia nhập hoặc thao tác mời được cấp, kiểm tra tư cách của người được mời.",
+      "Lời mời cần được sinh viên phản hồi. Nếu hệ thống từ chối do dữ liệu roster, kiểm tra campus/kỳ và hỏi CTSV xác nhận phiên bản."
     ],
     "targetKey": "club-members",
     "buttonLabel": "Mở Thành viên",
@@ -1090,7 +1196,8 @@
       "tuyển thành viên",
       "quản lý đơn gia nhập"
     ],
-    "clubPermission": "club.members.recruit"
+    "clubPermission": "club.members.recruit",
+    "coverage": "Tiếp nhận/rà đơn gia nhập, mời theo danh sách, lịch sử, quyền duyệt, lỗi campus/roster."
   },
   {
     "id": "club-gifts",
@@ -1098,10 +1205,11 @@
     "audience": "clubhub",
     "screen": "club-gifts",
     "label": "Xem phần thưởng CLB",
-    "text": "Mở Kho quà để xem vật phẩm và điều kiện đổi. Hệ thống sẽ kiểm tra số điểm và điều kiện khi bạn chọn đổi.",
+    "text": "Kho quà của CLB dùng số dư credit của chính CLB đó. Credit đến từ XP hợp lệ đã ghi nhận cho đóng góp của bạn tại CLB.",
     "steps": [
-      "Mở Kho quà và chọn vật phẩm bạn muốn kiểm tra.",
-      "Đọc số điểm và điều kiện đổi. Hệ thống kiểm tra điều kiện tại bước đổi quà."
+      "Trong Kho quà, xem giá credit, tình trạng quà và số dư. Dùng Đổi quà và xác nhận khi tài khoản đủ điều kiện, còn hàng và đủ credit.",
+      "Nếu thiếu credit, vào Điểm & thành tích → Ví đổi quà và lịch sử credit để kiểm tra nguồn đã ghi nhận. Đăng ký, điểm danh hoặc gửi minh chứng riêng lẻ chưa tạo credit.",
+      "Sau khi thành công, kiểm tra biên nhận và vật phẩm đã nhận. Giao dịch trừ credit của CLB, giữ nguyên XP thành tích."
     ],
     "targetKey": "club-gifts",
     "buttonLabel": "Mở Kho quà",
@@ -1111,7 +1219,9 @@
       "vật phẩm clb",
       "đổi bằng điểm clb"
     ],
-    "clubPermission": "view"
+    "clubPermission": "view",
+    "explainWithoutClub": true,
+    "coverage": "Cách đổi quà, vì sao không đổi được, thiếu credit, hết quà, điều kiện thành viên, lịch sử và vật phẩm."
   },
   {
     "id": "club-points",
@@ -1121,8 +1231,8 @@
     "label": "Xem điểm và thành tích trong CLB",
     "text": "Mở Điểm & thành tích trong workspace của CLB để kiểm tra điểm và thông tin ghi nhận tại CLB đó.",
     "steps": [
-      "Mở Điểm & thành tích trong workspace cần kiểm tra.",
-      "Đối chiếu học kỳ, tổng điểm và nguồn ghi nhận hiển thị."
+      "Chọn đúng CLB và mở Điểm & thành tích. Kiểm tra lịch sử ghi nhận và kỳ đang xem.",
+      "Trong Ví đổi quà và lịch sử credit, đối chiếu nguồn XP đủ điều kiện, credit đã tích lũy, điều chỉnh và giao dịch đổi quà. Ví của mỗi CLB có số dư riêng."
     ],
     "targetKey": "club-points",
     "buttonLabel": "Mở Điểm & thành tích",
@@ -1131,7 +1241,9 @@
       "điểm và thành tích",
       "xem điểm clb"
     ],
-    "clubPermission": "view"
+    "clubPermission": "view",
+    "explainWithoutClub": true,
+    "coverage": "Điểm và thành tích của CLB, lịch sử đóng góp, số dư ví, XP/credit đã ghi, số bị thu hồi và số đã tiêu."
   },
   {
     "id": "roster-import",
@@ -1142,9 +1254,9 @@
     "label": "Nhập danh sách sinh viên",
     "text": "Mở Học kỳ & sinh viên, chọn Danh sách sinh viên và kiểm tra đúng kỳ, campus. Tải mẫu hoặc chọn CSV phù hợp, xem bản xem trước rồi xác nhận khi dữ liệu đúng.",
     "steps": [
-      "Mở Học kỳ & sinh viên, chọn Danh sách sinh viên và kiểm tra đúng kỳ, campus.",
-      "Tải mẫu CSV hoặc chọn CSV phù hợp. Kiểm tra lỗi và số dòng trong bản xem trước.",
-      "Chỉ xác nhận khi danh sách xem trước và phạm vi cập nhật đúng với dữ liệu cần nhập."
+      "Chọn kỳ và campus. Lấy danh sách đầy đủ đã được CTSV xác nhận. File CSV dùng các cột email, studentCode, campusCode, status. File mẫu chỉ có tiêu đề.",
+      "Xem trước số thêm, đổi, bỏ sót và lỗi. Danh sách mới thay thế roster của đúng kỳ/campus, nên không dùng file một dòng để bổ sung vào roster đang có.",
+      "Nếu bản xem trước hết hạn hoặc roster đã thay đổi, tải lại và tạo bản xem trước khác. Chỉ xác nhận khi đủ dữ liệu và đối chiếu phiên bản đã lưu."
     ],
     "targetKey": "roster",
     "buttonLabel": "Mở Danh sách sinh viên",
@@ -1154,7 +1266,8 @@
       "import sinh viên",
       "tải danh sách sinh viên",
       "cập nhật danh sách sinh viên"
-    ]
+    ],
+    "coverage": "CSV danh sách hiện hành, mẫu cột, dữ liệu thay thế toàn bộ theo campus/kỳ, lỗi xem trước, xác nhận phiên bản."
   },
   {
     "id": "club-report-review",
@@ -1213,7 +1326,7 @@
     "steps": [
       "Mở Hoạt động CLB và chọn hồ sơ theo phạm vi của mình.",
       "Đối chiếu kế hoạch, nhân sự và đề xuất điểm nếu có.",
-      "Ghi nhận quyết định trên hồ sơ nếu đang ở trạng thái cho phép xử lý."
+      "Đây là Gate 1, xét hồ sơ mở trước khi triển khai. Ghi quyết định trên bản đang chờ theo quyền và phiên bản hiện tại. Gate 2 xử lý báo cáo kết thúc sau khi hoạt động hoàn tất."
     ],
     "targetKey": "affairs-activities",
     "buttonLabel": "Mở Hoạt động CLB",
@@ -1222,8 +1335,10 @@
       "duyệt đề xuất hoạt động",
       "xét duyệt hoạt động",
       "duyệt tạo hoạt động",
-      "duyệt tổng kết hoạt động"
-    ]
+      "gate 1",
+      "duyệt mở hoạt động"
+    ],
+    "coverage": "CTSV xét hồ sơ mở, kiểm tra đúng phiên bản, lý do trả sửa, duyệt tạo bản nháp, quỹ raw nếu có."
   },
   {
     "id": "booking-review",
@@ -1234,8 +1349,8 @@
     "label": "Xem đặt địa điểm và thiết bị",
     "text": "Mở Đặt địa điểm & thiết bị, chọn yêu cầu và đối chiếu địa điểm, phiên, lịch khả dụng và trạng thái.",
     "steps": [
-      "Mở Đặt địa điểm & thiết bị, tìm đúng yêu cầu và phiên hoạt động.",
-      "Đối chiếu địa điểm, khung giờ khả dụng và trạng thái trước khi xử lý."
+      "Đối chiếu campus, giờ, địa điểm và thiết bị trong yêu cầu. Kiểm tra khả dụng của đúng phiên rồi xác nhận theo quyền hoặc xử lý yêu cầu cần thay đổi.",
+      "Yêu cầu chờ chưa giữ chỗ. Khi phiên thay đổi thời gian, kiểm tra lại trạng thái booking và yêu cầu mới nếu hệ thống cần."
     ],
     "targetKey": "affairs-bookings",
     "buttonLabel": "Mở Đặt địa điểm & thiết bị",
@@ -1245,7 +1360,8 @@
       "đặt địa điểm",
       "đặt thiết bị",
       "xem booking"
-    ]
+    ],
+    "coverage": "Xét booking theo từng phiên; kiểm tra trùng lịch, sức chứa, vị trí, thiết bị và yêu cầu được xác nhận."
   },
   {
     "id": "declaration-review",
@@ -1255,9 +1371,9 @@
     "label": "Duyệt trải nghiệm tự khai",
     "text": "Mở Trải nghiệm tự khai và chọn bản khai. Kiểm tra minh chứng, kỳ và trạng thái. Dùng thao tác duyệt, trả sửa hoặc từ chối nếu hồ sơ đang cho phép.",
     "steps": [
-      "Mở Trải nghiệm tự khai, chọn bản khai đúng kỳ.",
-      "Đọc nội dung và minh chứng rồi kiểm tra trạng thái hiện tại.",
-      "Chọn duyệt, trả sửa hoặc từ chối theo thao tác trang đang cung cấp."
+      "Vào Trải nghiệm tự khai, chọn đúng campus, kỳ và hàng đợi. Hồ sơ đã qua CLB nằm trong nhánh CLB chuyển lên.",
+      "Kiểm tra người gửi, quyền xem minh chứng, phiên bản hiện tại và chính sách áp dụng. Chọn duyệt, trả sửa hoặc từ chối khi đủ quyền. Hồ sơ chờ hoặc trả sửa chưa được ghi XP.",
+      "Sau duyệt, đối chiếu lịch sử và hiệu lực của nguồn. Khi hồ sơ đổi trong lúc xem, tải bản mới và đọc lại trước khi quyết định."
     ],
     "targetKey": "affairs-declarations",
     "buttonLabel": "Mở Trải nghiệm tự khai",
@@ -1267,7 +1383,8 @@
       "duyệt trải nghiệm",
       "tự khai",
       "trải nghiệm bên ngoài"
-    ]
+    ],
+    "coverage": "CTSV xét tự khai trực tiếp/qua CLB, minh chứng riêng tư, duyệt độc lập đúng revision, lý do từ chối và ghi một lần."
   },
   {
     "id": "xp-policy",
@@ -1278,8 +1395,10 @@
     "label": "Xem thang điểm và chính sách",
     "text": "Mở Thang điểm & chính sách để kiểm tra phiên bản đang có hiệu lực. Chọn Lịch sử phiên bản khi cần đối chiếu thay đổi.",
     "steps": [
-      "Mở Thang điểm & chính sách và kiểm tra kỳ, phạm vi áp dụng.",
-      "Đối chiếu phiên bản đang có hiệu lực. Mở Lịch sử phiên bản để xem thay đổi nếu cần."
+      "Chọn chính sách đang áp dụng và xem phiên bản, đối tượng, thang mức độ đóng góp T1–T5 và quy tắc tính. Mã T là mức đóng góp theo thang trong chính sách của hệ thống.",
+      "Đối chiếu vai trò, phạm vi, kết quả và cách phân bổ trụ cột với nguồn cần xét. Dùng phiên bản gắn với giao dịch khi đối soát, vì chính sách có thể đã đổi.",
+      "Trong quy tắc theo thang, A = B(T) × min(R × Q, 8) × (1 + K), với R là hệ số vai trò, Q là phạm vi và K là phần thưởng theo kết quả. Nếu hồ sơ dùng raw tường minh đã được duyệt, dùng trực tiếp A đó. Đối chiếu trọng số các trụ cột và hệ số của chính sách khi xét XP ghi nhận.",
+      "Nếu cần chỉnh, chỉ dùng thao tác cấp cho CTSV. Lấy con số từ chính sách và nguồn thực tế trước khi xác nhận."
     ],
     "targetKey": "affairs-policies",
     "buttonLabel": "Mở Thang điểm & chính sách",
@@ -1290,7 +1409,8 @@
       "quy tắc tính điểm",
       "mức độ đóng góp",
       "rubric"
-    ]
+    ],
+    "coverage": "Ý nghĩa T1–T5, trụ cột, vai trò và hệ số, phiên bản áp dụng; cấu hình thuộc CTSV."
   },
   {
     "id": "affairs-quests",
@@ -1322,8 +1442,8 @@
     "label": "Quản lý phần thưởng cấp trường",
     "text": "Mở Phần thưởng cấp trường, chọn phần thưởng để kiểm tra điều kiện, phạm vi và tình trạng cấp thưởng trên trang.",
     "steps": [
-      "Mở Phần thưởng cấp trường và chọn phần thưởng cần xem.",
-      "Kiểm tra điều kiện nhận, phạm vi và tình trạng cấp thưởng trước khi xử lý."
+      "Chọn phần thưởng cấp trường và kiểm tra nguồn thành tích, campus, kỳ và điều kiện hạng nếu là Contest.",
+      "Dùng thao tác quản lý được cấp để lưu hoặc công bố. Xem lịch sử cấp thưởng sau khi hệ thống đã xác minh nguồn. Phần thưởng cấp trường khác với Kho quà đổi bằng credit của từng CLB."
     ],
     "targetKey": "affairs-rewards",
     "buttonLabel": "Mở Phần thưởng cấp trường",
@@ -1332,7 +1452,8 @@
       "quản lý phần thưởng",
       "cấp phần thưởng",
       "kho quà cấp trường"
-    ]
+    ],
+    "coverage": "CTSV quản lý phần thưởng cấp trường theo điều kiện thành tích hoặc hạng Contest, phạm vi, trạng thái và lịch sử cấp."
   },
   {
     "id": "kpi-view",
@@ -1352,7 +1473,8 @@
       "kpi clb",
       "kpi câu lạc bộ",
       "thống kê câu lạc bộ"
-    ]
+    ],
+    "coverage": "Thống kê/KPI CLB, lọc kỳ và campus; kiểm tra số liệu và xuất khi có thao tác được cấp."
   },
   {
     "id": "xp-reconcile",
@@ -1363,8 +1485,8 @@
     "label": "Đối soát đóng góp",
     "text": "Mở Đối soát đóng góp và kiểm tra kỳ, nguồn ghi nhận và chi tiết giao dịch trước khi dùng thao tác xử lý có sẵn.",
     "steps": [
-      "Mở Đối soát đóng góp rồi lọc đúng kỳ và nguồn ghi nhận.",
-      "Đối chiếu chi tiết giao dịch trước khi dùng thao tác xử lý mà màn hình cho phép."
+      "Mở Đối soát đóng góp và lọc theo kỳ, campus, nguồn. Mở nguồn gốc để so quyết định, phiên bản chính sách, hiệu lực và số đã ghi.",
+      "Khi cần chỉnh, chọn giao dịch gốc và dùng thao tác cho phép với lý do cụ thể. Đối chiếu bản điều chỉnh hoặc đảo điểm và giữ cả lịch sử nguồn ban đầu."
     ],
     "targetKey": "affairs-reconcile",
     "buttonLabel": "Mở Đối soát đóng góp",
@@ -1373,7 +1495,8 @@
       "sai điểm",
       "điều chỉnh điểm",
       "đảo điểm"
-    ]
+    ],
+    "coverage": "Tìm giao dịch gốc, đối chiếu nguồn, sửa hoặc đảo XP có quyền, lý do và lưu lịch sử."
   },
   {
     "id": "account-manage",
@@ -1456,5 +1579,297 @@
       "trạng thái dịch vụ",
       "kiểm tra hệ thống"
     ]
+  },
+  {
+    "id": "student-onboarding",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Đăng nhập và hoàn thiện hồ sơ lần đầu",
+    "coverage": "Tài khoản trường, onboarding 3 bước, thiếu mã sinh viên/campus, kiểm tra điều kiện truy cập.",
+    "text": "ClubHub hướng dẫn sinh viên hoàn thiện hồ sơ theo các bước Thông tin từ email, Hồ sơ và Sở thích.",
+    "steps": [
+      "Đăng nhập bằng tài khoản đã được cấp trên cổng đúng vai trò. Màn hình đầu tiên cho kiểm tra email, campus và học kỳ đang hiển thị.",
+      "Hoàn thiện trường hồ sơ bắt buộc và sở thích theo biểu mẫu. Nếu thiếu mã sinh viên hoặc sai campus, liên hệ CTSV đối chiếu tài khoản và dữ liệu kỳ.",
+      "Đăng nhập được chỉ xác nhận phiên tài khoản. Tư cách tham gia hoạt động, nhận lời mời và chức năng dùng roster được kiểm tra riêng."
+    ],
+    "aliases": ["onboarding", "đăng nhập lần đầu", "mã sinh viên chưa có dữ liệu", "hoàn thiện hồ sơ lần đầu"]
+  },
+  {
+    "id": "club-credit-earn",
+    "audience": "clubhub",
+    "screen": "club-points",
+    "label": "Tích credit để đổi quà CLB",
+    "coverage": "Kiếm điểm đổi quà, nguồn credit 1:1 từ XP đóng góp CLB đã xác minh, credit bằng 0, cùng CLB và khác XP thành tích.",
+    "text": "Khi một đóng góp đủ điều kiện tại CLB đã được xác minh và ghi XP, mỗi 1 XP của nguồn đóng góp CLB đó tương ứng 1 credit trong ví của chính CLB.",
+    "steps": [
+      "Tham gia phần việc đủ điều kiện và hoàn thành bước xác minh nếu hoạt động yêu cầu. Đăng ký, điểm danh hoặc vừa nộp minh chứng chưa đảm bảo có credit.",
+      "Vào CLB của tôi → chọn đúng CLB → Điểm & thành tích → Ví đổi quà và lịch sử credit để kiểm tra giao dịch nguồn. XP tự khai bên ngoài và XP của CLB khác không đi vào ví này.",
+      "Đủ credit và đáp ứng điều kiện của quà thì mở Kho quà để đổi. Giao dịch giảm credit, giữ nguyên XP thành tích."
+    ],
+    "targetKey": "club-points",
+    "buttonLabel": "Xem ví credit của CLB",
+    "aliases": ["điểm để đổi quà", "kiếm điểm đổi quà", "tích điểm đổi quà", "tích credit", "credit từ đâu", "có điểm để đổi quà", "tại sao chưa có credit"],
+    "clubPermission": "view",
+    "explainWithoutClub": true
+  },
+  {
+    "id": "club-gift-manage",
+    "audience": "clubhub",
+    "screen": "club-gifts",
+    "label": "Quản lý kho quà CLB",
+    "coverage": "Chủ nhiệm tạo, sửa giá credit, tồn kho, công bố hoặc dừng quà, kiểm tra trạng thái.",
+    "text": "Người có quyền quản lý mở Kho quà của CLB để tạo và công bố vật phẩm đổi bằng credit.",
+    "steps": [
+      "Chọn đúng CLB và kỳ cho phép thao tác. Trong Kho quà, nhập các thông tin bắt buộc, giá credit và số lượng theo biểu mẫu.",
+      "Kiểm tra trước khi công bố. Khi cần sửa hoặc dừng quà, dùng thao tác được mở theo trạng thái. Thành viên chỉ đổi được quà đủ điều kiện."
+    ],
+    "targetKey": "club-gifts",
+    "buttonLabel": "Mở Kho quà",
+    "aliases": ["tạo quà clb", "quản lý kho quà", "đăng quà clb", "sửa giá đổi quà"],
+    "clubPermission": "manage"
+  },
+  {
+    "id": "activity-attendance-manage",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Mở và theo dõi điểm danh theo phiên",
+    "coverage": "BOD/Host cấu hình phiên, mở QR, vị trí, danh sách điểm danh, xác minh thủ công, tách khỏi XP.",
+    "text": "Người được giao quyền điểm danh có thể mở và kiểm tra check-in theo từng phiên của hoạt động.",
+    "steps": [
+      "Trong Hoạt động của CLB, mở chi tiết rồi vào Điểm danh, chọn phiên cần xử lý. Kiểm tra thời gian và yêu cầu vị trí trước khi hiển thị mã cho sinh viên.",
+      "Sau khi quét, đối chiếu danh sách và trạng thái của đúng phiên. Nếu có hồ sơ xác minh thủ công, người được phân công kiểm tra lý do và minh chứng rồi quyết định theo thao tác được mở.",
+      "Bản ghi điểm danh là căn cứ cho bước tổng kết. Việc mở phiên, sửa hoặc xác minh điểm danh không tự cấp XP."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["mở qr điểm danh", "mở điểm danh", "duyệt điểm danh thủ công", "quản lý điểm danh", "tạo mã qr điểm danh"],
+    "clubPermission": "view"
+  },
+  {
+    "id": "activity-checkin-help",
+    "audience": "clubhub",
+    "screen": "schedule",
+    "label": "Xử lý khi không quét được QR",
+    "coverage": "Mã hết hạn, nhầm phiên, vị trí, quyền camera, yêu cầu xác minh điểm danh thủ công.",
+    "text": "Kiểm tra bạn còn đăng ký hoạt động, chọn đúng phiên đang mở và dùng mã QR hiện hành.",
+    "steps": [
+      "Nếu trang yêu cầu, cho phép camera hoặc vị trí. Làm mới mã từ người tổ chức nếu hết hạn.",
+      "Khi có chức năng gửi yêu cầu xác minh thủ công cho phiên đó, ghi rõ lý do và gửi minh chứng theo yêu cầu. Theo dõi kết quả và nhờ Host hỗ trợ nếu không thấy đúng thao tác."
+    ],
+    "targetKey": "schedule",
+    "buttonLabel": "Mở Lịch tham gia",
+    "aliases": ["không quét được qr", "qr hết hạn", "checkin không được", "gửi minh chứng điểm danh", "xin xác minh điểm danh"]
+  },
+  {
+    "id": "activity-certificates",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Xem chứng chỉ hoạt động",
+    "coverage": "Ai nhận chứng chỉ, nơi tra cứu, chưa được cấp dù đã đăng ký hoặc điểm danh.",
+    "text": "Chứng chỉ hoạt động hiển thị khi đã được cấp theo điều kiện cấu hình của hoạt động.",
+    "steps": [
+      "Mở Hồ sơ và tìm mục Chứng chỉ hoạt động. Đối chiếu tên và tình trạng của hoạt động tương ứng.",
+      "Nếu chưa thấy, kiểm tra điều kiện của hoạt động và liên hệ ban tổ chức để xác nhận đợt cấp. Đăng ký hoặc điểm danh riêng lẻ chưa đảm bảo nhận chứng chỉ."
+    ],
+    "targetKey": "profile",
+    "buttonLabel": "Mở Hồ sơ",
+    "aliases": ["chứng chỉ hoạt động", "xem giấy chứng nhận hoạt động", "nhận chứng chỉ"]
+  },
+  {
+    "id": "club-transfer",
+    "audience": "clubhub",
+    "screen": "club-members",
+    "label": "Chuyển giao chủ nhiệm CLB",
+    "coverage": "Đề nghị chuyển chủ nhiệm, ứng viên đồng ý, CTSV xét duyệt, hiệu lực và lịch sử.",
+    "text": "Chuyển chủ nhiệm đi qua hồ sơ đề nghị và các bước đồng ý, xét duyệt tương ứng.",
+    "steps": [
+      "Trong Thành viên, mở phần quản trị CLB → Lãnh đạo và dùng thao tác chuyển giao nếu được cấp. Chọn ứng viên đủ điều kiện và xem trạng thái hồ sơ.",
+      "Theo dõi người nhận và quyết định CTSV. Khi có kết quả, kiểm tra lại vai trò trong workspace và lịch sử của đúng kỳ."
+    ],
+    "targetKey": "club-members",
+    "buttonLabel": "Mở Thành viên của CLB",
+    "aliases": ["đề nghị chuyển chủ nhiệm", "chuyển giao chủ nhiệm", "đổi chủ nhiệm clb"],
+    "clubPermission": "manage"
+  },
+  {
+    "id": "club-disband",
+    "audience": "clubhub",
+    "screen": "club-home",
+    "label": "Gửi yêu cầu giải thể CLB",
+    "coverage": "Chủ nhiệm gửi đơn giải thể, lý do, CTSV duyệt, kiểm tra trạng thái.",
+    "text": "Chủ nhiệm có thể gửi yêu cầu giải thể ở trang chủ của workspace khi được phép.",
+    "steps": [
+      "Vào CLB của tôi, chọn CLB và mở Trang chủ. Tại Yêu cầu giải thể CLB, đọc tác động hiển thị, ghi lý do và gửi CTSV.",
+      "Theo dõi hồ sơ. Việc gửi yêu cầu chưa tự giải thể CLB."
+    ],
+    "targetKey": "club-home",
+    "buttonLabel": "Mở trang chủ workspace",
+    "aliases": ["giải thể clb", "gửi yêu cầu giải thể", "đóng cửa clb"],
+    "clubPermission": "manage"
+  },
+  {
+    "id": "activity-contest-manage",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Cấu hình và chấm Contest",
+    "coverage": "Bật Contest, luật xếp hạng, tiêu chí, đồng hạng, giải thưởng, chấm có minh chứng và hệ thống tự chốt.",
+    "text": "Người có quyền quản lý hoạt động có thể cấu hình Contest trước khi giải bắt đầu.",
+    "steps": [
+      "Trong chi tiết quản lý hoạt động, mở Contest, kiểm tra tiêu chí điểm và giải theo thứ hạng. Cấu hình bị khóa khi giải bắt đầu.",
+      "Khi còn thời gian chấm, chọn người tham gia hợp lệ và ghi điểm theo dữ kiện, minh chứng và quyền. Cập nhật đúng bản nếu có người khác đã sửa.",
+      "Sau khi hoạt động hoàn tất và điều kiện điểm đã đủ, hệ thống chốt bảng và xử lý cấp giải. Kiểm tra hạng, người được cấp và trạng thái giải."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["cấu hình contest", "chấm contest", "chốt kết quả contest", "tạo giải thi đấu", "cài giải thưởng contest"],
+    "clubPermission": "view",
+    "view": "contest"
+  },
+  {
+    "id": "activity-lifecycle",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Đổi lịch, hoãn hoặc hủy hoạt động",
+    "coverage": "Thay đổi lịch đã công bố, hoãn, tiếp tục, hủy, ảnh hưởng người đã đăng ký, các phiên, booking và quỹ.",
+    "text": "Mở chi tiết hoạt động để kiểm tra trạng thái và thao tác đổi lịch, hoãn hoặc hủy phù hợp.",
+    "steps": [
+      "Với hoạt động đã công bố hoặc có hồ sơ nguồn, kiểm tra thao tác yêu cầu thay đổi tương ứng thay vì sửa trực tiếp thời gian.",
+      "Đọc phần ảnh hưởng đến phiên, booking, người đã đăng ký và quỹ nếu có. Sau khi xử lý, đối chiếu lịch của người tham gia và trạng thái booking hiện tại."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["xin đổi lịch hoạt động", "hoãn hoạt động", "hủy hoạt động", "dời lịch sự kiện"],
+    "clubPermission": "view"
+  },
+  {
+    "id": "activity-booking",
+    "audience": "clubhub",
+    "screen": "club-activities",
+    "label": "Đặt địa điểm hoặc thiết bị cho phiên",
+    "coverage": "Booking của CLB theo phiên, kiểm tra khả dụng, gửi yêu cầu, chờ xác nhận hoặc đổi phiên.",
+    "text": "Đặt địa điểm hoặc thiết bị gắn với một phiên cụ thể của hoạt động.",
+    "steps": [
+      "Mở chi tiết hoạt động, chọn phiên và dùng mục đặt chỗ khi có quyền. Đối chiếu thời gian, địa điểm và thiết bị cần dùng rồi gửi yêu cầu.",
+      "Yêu cầu chờ chưa giữ chỗ. Kiểm tra trạng thái được xác nhận và địa điểm thực tế trước khi thông báo. Nếu phiên đổi lịch, kiểm tra lại thay đổi đối với booking."
+    ],
+    "targetKey": "club-activities",
+    "buttonLabel": "Mở Hoạt động của CLB",
+    "aliases": ["đặt phòng cho hoạt động", "xin booking phòng", "đặt thiết bị cho phiên", "gửi yêu cầu đặt địa điểm"],
+    "clubPermission": "view"
+  },
+  {
+    "id": "affairs-closing",
+    "audience": "affairs",
+    "screen": "school-activities",
+    "label": "CTSV duyệt báo cáo kết thúc",
+    "coverage": "Xét tổng kết cuối hoạt động đúng revision, độc lập, căn cứ điểm và quỹ, trả sửa/duyệt/kiểm tra hiệu lực.",
+    "text": "CTSV xử lý Báo cáo kết thúc của đúng hoạt động thuộc phạm vi, theo phiên bản hồ sơ hiện tại.",
+    "steps": [
+      "Mở Hoạt động CLB hoặc Việc cần xử lý để tìm hồ sơ đã nộp. Đối chiếu tổng kết, phiên, tham gia, kết quả xác minh, phần điểm và quỹ.",
+      "Gate 2 chỉ xử lý bản đang chờ, thuộc đúng phạm vi. Người gửi không tự duyệt hoặc tự trả sửa hồ sơ của mình. Báo cáo phải được nộp trước hạn mới đủ điều kiện duyệt.",
+      "Nếu hiện lỗi 409 hoặc báo hồ sơ đã đổi, tải lại bản mới, kiểm tra trạng thái và đọc lại nội dung trước khi quyết định. Nếu đã duyệt hoặc đã trả sửa, xem lịch sử thay vì gửi lại quyết định cũ.",
+      "Đối chiếu trạng thái sau duyệt và hiệu lực điểm/quỹ nếu có. Báo cáo định kỳ nằm ở phần Câu lạc bộ."
+    ],
+    "targetKey": "affairs-activities",
+    "buttonLabel": "Mở Hoạt động CLB",
+    "aliases": ["duyệt báo cáo kết thúc", "duyệt tổng kết hoạt động", "ctsv duyệt tổng kết hoạt động", "duyệt điểm sau hoạt động", "gate 2", "duyệt báo cáo đóng", "báo cáo kết thúc lỗi 409"]
+  },
+  {
+    "id": "student-mobile",
+    "audience": "clubhub",
+    "screen": "home",
+    "label": "Dùng ClubHub trên Mobile",
+    "coverage": "Đăng nhập, khám phá CLB và hoạt động, đăng ký, Lịch, Quét QR, Hồ sơ và chỗ làm tiếp trên web.",
+    "text": "Ứng dụng Mobile phục vụ các thao tác sinh viên như khám phá, đăng ký hoạt động, xem lịch, quét QR và xem hồ sơ khi màn hình tương ứng khả dụng.",
+    "steps": [
+      "Chọn sự kiện trong danh sách hoạt động và mở chi tiết trước khi đăng ký. Xem lại trong Lịch.",
+      "Để điểm danh, mở Quét QR, cấp camera, chọn hoặc xác nhận đúng phiên, rồi kiểm tra kết quả. Cấp vị trí nếu phiên yêu cầu.",
+      "Với quản lý CLB hoặc xét duyệt, dùng cổng web đúng vai trò. Nếu Mobile chỉ mở liên kết xử lý trên web, tiếp tục trên màn hình được dẫn đến."
+    ],
+    "aliases": ["mobile dùng thế nào", "checkin trên mobile", "quét qr trên điện thoại", "dùng ứng dụng mobile"]
+  },
+  {
+    "id": "student-xp-calculation",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Hiểu cách tính XP trải nghiệm",
+    "coverage": "Cách tính XP, mức T1–T5, vai trò, phạm vi, kết quả, raw A, XP ghi nhận theo trọng số và hệ số trụ cột. Phân biệt dự toán/giữ quỹ, XP, ERI, credit đổi quà và VND.",
+    "text": "XP trải nghiệm dựa trên nguồn đủ điều kiện đã được xác nhận, mức độ đóng góp, vai trò, phạm vi, kết quả và quy tắc của chính sách áp dụng.",
+    "steps": [
+      "Kiểm tra xem nguồn là đóng góp CLB, hoạt động hay hồ sơ tự khai đã được xét. Đăng ký, đi điểm danh hoặc nộp minh chứng riêng lẻ chưa chắc đã đủ điều kiện có XP.",
+      "T1 đến T5 là các mức độ đóng góp với mức cơ sở lần lượt 10, 25, 60, 150 và 400. Điểm thô A tính theo thang là B(T) × min(R × Q, 8) × (1 + K), với R là hệ số vai trò, Q là hệ số phạm vi và K là thưởng theo kết quả. Nếu hồ sơ dùng raw tường minh đã được duyệt, dùng trực tiếp giá trị đó.",
+      "Ví dụ T2, vai trò người tham gia, phạm vi campus và không có thưởng kết quả cho 25 × 1 × 1,3 = 32,5 raw. Khi chia 60% Học tập và 40% Nghiên cứu với hệ số 1, ví dụ này ghi 19,5 XP và 13 XP. Nếu quỹ ví dụ là 100 raw thì còn 67,5 sau đúng một lần ghi.",
+      "Raw là cơ sở tính hoặc hạn mức quỹ. XP là điểm trải nghiệm đã ghi theo từng trụ cột. ERI tổng hợp hồ sơ trên thang 0–130. Credit là số dư đổi quà từ nguồn đủ điều kiện của cùng CLB. Tài chính VND theo dõi tiền. XP không thay thế tín chỉ học tập, điểm rèn luyện hay điều kiện OJT.",
+      "Mở Hồ sơ, xem lịch sử XP và Radar đúng học kỳ. Nếu nguồn hiện là chờ duyệt, theo dõi ở hồ sơ tương ứng. Nếu kết quả đã ghi khác số liệu của hồ sơ, liên hệ người phụ trách hoặc CTSV để đối chiếu."
+    ],
+    "targetKey": "profile",
+    "buttonLabel": "Mở Hồ sơ",
+    "aliases": ["cách tính xp", "tính điểm trải nghiệm thế nào", "t1 t2 t3 t4 t5", "điểm trải nghiệm tính sao", "thang t1 t5", "t5 nghĩa là gì", "mức độ đóng góp", "điểm thô", "raw xp", "trụ cột chính", "công thức tính xp", "xp và tín chỉ"]
+  },
+  {
+    "id": "student-mastery",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Hiểu cấp độ và danh hiệu trải nghiệm",
+    "text": "Cấp độ phản ánh điểm quy đổi của từng trụ cột. Danh hiệu hồ sơ tóm tắt thế mạnh hoặc mức độ cân bằng trên sáu trụ cột.",
+    "steps": [
+      "Danh hiệu hệ thống tính có thể là Chưa khám phá, Thế mạnh của một trụ cột hoặc Người Toàn Diện khi đủ ngưỡng từng trục và độ đều theo chính sách. Hồ sơ → Tổng quan trên ClubHub hiện hiển thị Radar và ERI; tên danh hiệu và cấp độ chi tiết chưa hiển thị ở màn hình này.",
+      "Các cấp độ theo trụ cột là Unexplored, Starter, Practitioner, Contributor và Leader. Để đạt Leader, cần đủ điểm quy đổi và có bằng chứng vai trò lãnh đạo đã xác minh cho trụ cột đó. Nếu thiếu bằng chứng thì dừng ở Contributor.",
+      "Danh hiệu hồ sơ, cấp độ mỗi trụ cột và ERI dùng các quy tắc riêng. Bạn có thể xem điểm từng trục và kiểm tra kỳ, lịch sử XP. Nếu cần xác nhận danh hiệu hoặc cấp độ cụ thể của mình, liên hệ CTSV."
+    ],
+    "targetKey": "profile",
+    "buttonLabel": "Mở Hồ sơ",
+    "aliases": ["danh hiệu trải nghiệm", "mastery", "người toàn diện", "all rounder", "cấp leader", "cấp contributor", "starter practitioner", "thế mạnh hồ sơ"],
+    "coverage": "Danh hiệu, cấp năng lực, Người Toàn Diện, Chưa khám phá, bằng chứng lãnh đạo, ngưỡng theo chính sách và khác biệt với ERI."
+  },
+  {
+    "id": "student-experience-index",
+    "audience": "clubhub",
+    "screen": "profile",
+    "label": "Hiểu chỉ số trải nghiệm ERI và Radar 6+1",
+    "coverage": "ERI (Experience Radar Index) là gì, thang điểm, công thức, độ sâu D, độ đều J, hệ số thực tế +1 M/W, sáu trục Radar, ERI bằng 0 hoặc chưa khả dụng, lỗi thiếu chính sách đã duyệt, cách đọc và cải thiện chỉ số, phân biệt với XP thô và credit đổi quà.",
+    "text": "ERI (Experience Radar Index) là chỉ số tổng hợp mức độ phong phú của trải nghiệm đã được ghi nhận, trên thang 0–130. Chỉ số xét độ sâu, độ đều trên sáu trục Radar và hệ số thực tế (+1). XP thô và credit đổi quà là các số liệu riêng.",
+    "steps": [
+      "Mở Hồ sơ → Tổng quan. Ở mục Chỉ số trải nghiệm (ERI), xem chỉ số và phần Độ sâu, Độ đều, Hệ số thực tế bên cạnh Radar. Kiểm tra học kỳ được hiển thị khi so sánh.",
+      "Sáu trục gồm Học tập, Nghiên cứu, Quốc tế, Thể thao & văn hóa, Cộng đồng và Khởi nghiệp. Điểm XP được ghi nhận ở mỗi trục được quy đổi sang thang 0–100 theo chính sách, tăng chậm dần khi tích lũy thêm. Độ sâu D là trung bình sáu trục. Độ đều J từ 0 đến 1, càng gần 1 khi các trục càng cân bằng.",
+      "ERI = D × (0,5 + 0,5 × J) × hệ số thực tế. Trải nghiệm thực tế (+1) nằm ngoài sáu trục và cho hệ số từ 1 đến 1,30. Bản chính sách tuyến tính dùng W = 1 + 0,30 × min(max(S7, 0) / T7, 1), trong đó S7 là điểm thực tế được ghi nhận và T7 là ngưỡng của chính sách. Bản cũ dùng điểm thực tế đã quy đổi để tính hệ số M.",
+      "Ví dụ cả sáu trục đều bằng 80 và hệ số thực tế là 1,30 thì độ đều là 1 và ERI là 104. Nếu cả sáu trục bằng 0 thì ERI bằng 0 dù đã có điểm thực tế (+1).",
+      "Để tăng chỉ số, ưu tiên các trải nghiệm đủ điều kiện ở những trục còn yếu và kiểm tra kết quả đã được ghi nhận.",
+      "Thông báo “This scope requires an approved policy for the configured environment” hoặc mã SCORE_POLICY_UNAPPROVED cho biết chưa có chính sách tính điểm đã duyệt đang hiệu lực cho phạm vi và môi trường đang xem. Hiện ERI chưa tính được. Tại Hồ sơ → Tổng quan trên ClubHub, phạm vi là học kỳ hiện hành; ở dữ liệu khác lỗi tương tự cũng có thể xảy ra với phạm vi tích lũy. Nếu thấy lỗi này ở Hồ sơ, gửi ảnh thông báo và tên học kỳ nếu biết cho CTSV để đối chiếu chính sách của học kỳ hiện hành."
+    ],
+    "targetKey": "profile",
+    "buttonLabel": "Mở Hồ sơ xem ERI",
+    "aliases": ["eri", "experience radar index", "chỉ số trải nghiệm", "radar 6+1", "biểu đồ radar", "độ sâu", "độ đều", "hệ số thực tế", "eri không khả dụng", "approved policy", "score policy unapproved"]
+  },
+  {
+    "id": "affairs-xp-settlement",
+    "audience": "affairs",
+    "screen": "school-activities",
+    "label": "Quyết toán quỹ điểm sau hoạt động",
+    "coverage": "CTSV quyết toán raw, kiểm tra báo cáo đã duyệt, xử lý chờ ghi XP, vượt dự toán, hoàn phần dư, chống cấp lặp.",
+    "text": "Duyệt báo cáo kết thúc và quyết toán quỹ raw là hai việc cần đối chiếu riêng với hoạt động có quỹ.",
+    "steps": [
+      "Trong hồ sơ hoạt động, kiểm tra trạng thái Báo cáo kết thúc, quỹ đã giữ và danh sách trường hợp chờ quyết định.",
+      "Nếu còn kết quả đang chờ chuyển sang hàng đợi, tải lại khi đã có đủ dữ liệu. Dùng quyết toán theo quyền để xử lý đầy đủ các mục còn chờ. Nếu vượt quỹ, điều chỉnh theo nghiệp vụ trước khi xác nhận.",
+      "Sau xử lý, kiểm tra giao dịch quỹ, phần hoàn và XP theo nguồn. Một kết quả đã ghi chỉ được tính hiệu lực một lần."
+    ],
+    "targetKey": "affairs-activities",
+    "buttonLabel": "Mở Hoạt động CLB",
+    "aliases": ["quyết toán quỹ điểm", "quyết toán raw", "đã duyệt nhưng chưa ghi xp", "chờ quyết toán xp"]
+  },
+  {
+    "id": "campus-reward-student",
+    "audience": "clubhub",
+    "screen": "activity-detail",
+    "label": "Xem phần thưởng của hoạt động",
+    "coverage": "Thành tích đã xét, giải thưởng hoạt động/cấp trường, tab Phần thưởng, xem vật phẩm và phân biệt quà đổi credit.",
+    "text": "Phần thưởng của hoạt động dựa vào điều kiện hiển thị trên trang hoạt động hoặc kết quả đã xác nhận.",
+    "steps": [
+      "Mở chi tiết hoạt động và xem Phần thưởng nếu tab xuất hiện. Đọc điều kiện về điểm danh, đóng góp hoặc thứ hạng theo từng phần thưởng.",
+      "Kiểm tra trạng thái sau khi nguồn đủ điều kiện. Xem vật phẩm đã nhận trong Hồ sơ nếu được cấp. Kho quà CLB là chỗ đổi vật phẩm bằng credit của CLB."
+    ],
+    "targetKey": "activities",
+    "buttonLabel": "Mở danh sách Hoạt động",
+    "aliases": ["phần thưởng của hoạt động", "nhận quà cuộc thi", "quà cấp trường ở đâu", "xem quà sự kiện"]
   }
 ]
