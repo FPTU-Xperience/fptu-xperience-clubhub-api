@@ -48,7 +48,7 @@ public sealed class AdminExperienceEventHandler(AdminDbContext db, IConfiguratio
     private async Task AttendanceAsync(AttendanceVerifiedEvent message, CancellationToken ct)
     {
         var source = message.Source;
-        if (message.VerificationMethod is not ("ROTATING_QR" or "MANUAL_REVIEW" or "CAMPUS_ORGANIZER")
+        if (message.VerificationMethod is not ("ROTATING_QR" or "SELF_QR" or "SELF_CHECK_IN" or "SHARED_QR" or "MANUAL_REVIEW" or "CAMPUS_ORGANIZER")
             || message.VerificationMethod is "MANUAL_REVIEW" or "CAMPUS_ORGANIZER"
                 && (message.VerifiedByUserId is null || message.VerifiedByUserId == message.UserId)
             || message.VerificationMethod == "CAMPUS_ORGANIZER" && !message.ClosingReportAuthorized)

@@ -74,6 +74,17 @@ public static class AttendanceChallenge
     internal static string IssueShared(ActivitySession session, DateTimeOffset now, IConfiguration configuration) =>
         IssueSharedForSlot(session, SlotStart(now), configuration);
 
+    // Separate purpose from organizer redemption: a web-issued self code never attests to GPS.
+    internal static string IssueSelf(ActivitySession session, int actor, DateTimeOffset now, IConfiguration configuration)
+    {
+        var context = FormattableString.Invariant($"attendance-self-v1|{session.ActivityId}|{session.Id}|{session.Version:N}|{actor}|{SlotStart(now).ToUnixTimeSeconds()}");
+        return WebEncoders.Base64UrlEncode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(configuration["Attendance:SigningKey"]!), Encoding.UTF8.GetBytes(context)));
+    }
+
+    internal static bool IsCurrentSelf(string? code, ActivitySession session, int actor, DateTimeOffset now, IConfiguration configuration) =>
+        code is { Length: 43 } && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(code),
+            Encoding.UTF8.GetBytes(IssueSelf(session, actor, now, configuration)));
+
     internal static DateTimeOffset SharedExpiry(ActivitySession session, DateTimeOffset now)
     {
         var slotEnd = SlotStart(now).AddSeconds(RotationSeconds);
@@ -101,6 +112,6 @@ public static class AttendanceChallenge
         var a = Math.Pow(Math.Sin(dLat / 2), 2) + Math.Cos(session.Latitude.Value * radians)
             * Math.Cos(location.Latitude * radians) * Math.Pow(Math.Sin(dLon / 2), 2);
         var distance = 6371000d * 2 * Math.Atan2(Math.Sqrt(Math.Clamp(a, 0, 1)), Math.Sqrt(Math.Clamp(1 - a, 0, 1)));
-        return distance <= session.RadiusMeters.Value;
+        return distance < session.RadiusMeters.Value;
     }
 }
