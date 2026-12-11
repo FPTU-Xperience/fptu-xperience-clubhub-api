@@ -105,7 +105,7 @@ internal static class SessionAttendanceEndpoints
     }
 
     internal static async Task<IResult> PreviewSharedCodeAsync(int activityId, SharedAttendanceCodeRequest request,
-        ActivityDbContext db, HttpContext http, ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
+        ActivityDbContext db, HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var outcome = await ValidateSharedCodeAsync(activityId, request, db, http, roster, configuration, ct);
@@ -129,7 +129,7 @@ internal static class SessionAttendanceEndpoints
     }
 
     internal static async Task<IResult> RedeemSharedCodeAsync(int activityId, SharedAttendanceCodeRequest request,
-        ActivityDbContext db, HttpContext http, ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
+        ActivityDbContext db, HttpContext http, [FromServices] ClubMemberRosterClient roster, IConfiguration configuration, CancellationToken ct)
     {
         var outcome = await ValidateSharedCodeAsync(activityId, request, db, http, roster, configuration, ct);
         if (outcome.Error is not null) return outcome.Error;
