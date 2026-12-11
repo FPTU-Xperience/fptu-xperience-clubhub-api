@@ -19,10 +19,71 @@ internal static class ActivityClosingReportEndpoints
         var routes = SafeGroup(app, "/api/activities").WithTags("Activity closing reports");
         routes.MapGet("/closing-policy/{clubId:int}", GetPolicy);
         routes.MapPut("/closing-policy/{clubId:int}", SavePolicy);
+        routes.MapGet("/closing-reports", ReviewQueue);
         routes.MapGet("/{activityId:int}/closing-report", Get);
         routes.MapPost("/{activityId:int}/closing-report", Submit);
         routes.MapPost("/{activityId:int}/closing-report/approve", Approve);
         routes.MapPost("/{activityId:int}/closing-report/return", Return);
+    }
+
+    private static async Task<IResult> ReviewQueue(string semesterId, int? page, int? pageSize,
+        ActivityDbContext db, HttpContext http, CancellationToken ct)
+    {
+        var admin = http.User.IsInRole(AuthRoles.Admin);
+        Require(admin || http.User.IsInRole(AuthRoles.StudentAffairsAdmin), 403,
+            "REVIEW_ACCESS_DENIED", "A CTSV reviewer is required.");
+        var actor = http.User.GetUserId();
+        var account = (await http.RequestServices.GetRequiredService<CurrentUserProfileClient>()
+            .GetAsync([actor], ct)).GetValueOrDefault(actor);
+        Require(account is { IsActive: true, IsLocked: false }, 403, "ACCOUNT_UNAVAILABLE", "An active account is required.");
+        var index = page ?? 1;
+        var size = pageSize ?? 20;
+        Require(index is >= 1 and <= 100000 && size is >= 1 and <= 100, 400,
+            "INVALID_PAGINATION", "Use page >= 1 and pageSize 1–100.");
+        var semester = await http.RequestServices.GetRequiredService<SemesterCatalogClient>()
+            .ResolveAsync(semesterId.Trim(), http, ct);
+        Require(semester is not null, 400, "INVALID_SEMESTER", "Choose an authoritative semester.");
+
+        var query = from report in db.Set<ActivityClosingReport>().AsNoTracking()
+                    join activity in db.Activities.AsNoTracking() on report.ActivityId equals activity.Id
+                    where activity.Status == ActivityStatuses.Completed && activity.ClubId > 0
+                        && activity.SemesterId == semester!.SemesterCode
+                    select new
+                    {
+                        report.ActivityId, activity.ClubId, activity.Title,
+                        report.Status, report.SubmittedAtUtc
+                    };
+
+        // Match the current campus authority used when opening a closing report.
+        var clubIds = await query.Select(row => row.ClubId).Distinct().ToArrayAsync(ct);
+        var clubs = http.RequestServices.GetRequiredService<ClubExperienceAuthorityClient>();
+        var visibleClubs = new Dictionary<int, string>();
+        foreach (var batch in clubIds.Chunk(8))
+        {
+            var authorities = await Task.WhenAll(batch.Select(async id => (Id: id, Club: await clubs.GetAsync(id, null, ct))));
+            foreach (var (id, club) in authorities)
+            {
+                if (club?.ClubId == id && (admin || club.CampusCode == account!.CampusCode))
+                    visibleClubs[id] = club.Name;
+            }
+        }
+
+        var allowedClubIds = visibleClubs.Keys.ToArray();
+        var visible = query.Where(row => allowedClubIds.Contains(row.ClubId));
+        var total = allowedClubIds.Length == 0 ? 0 : await visible.CountAsync(ct);
+        var totalPages = (int)Math.Ceiling(total / (double)size);
+        index = Math.Min(index, Math.Max(1, totalPages));
+        var rows = total == 0 ? [] : await visible
+            .OrderByDescending(row => row.Status == "SUBMITTED")
+            .ThenByDescending(row => row.SubmittedAtUtc)
+            .ThenByDescending(row => row.ActivityId)
+            .Skip((index - 1) * size).Take(size).ToArrayAsync(ct);
+        var items = rows.Select(row => new
+        {
+            row.ActivityId, row.ClubId, clubName = visibleClubs[row.ClubId], row.Title,
+            row.Status, row.SubmittedAtUtc
+        });
+        return Results.Ok(new { items, page = index, pageSize = size, totalItems = total, totalPages });
     }
 
     private static async Task<IResult> GetPolicy(int clubId, ActivityDbContext db, HttpContext http, CancellationToken ct)

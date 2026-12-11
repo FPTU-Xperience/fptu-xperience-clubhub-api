@@ -626,7 +626,9 @@ public sealed partial class ActivityActionContractTests
         public override void Customize(ModelBuilder modelBuilder, DbContext context)
         {
             base.Customize(modelBuilder, context);
-            // SQLite has no ordered DateTimeOffset type. Compare UTC ticks in booking tests.
+            // SQLite has no ordered DateTimeOffset type. Compare UTC ticks in date-ordered queries.
+            modelBuilder.Entity<ActivityClosingReport>().Property(x => x.SubmittedAtUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
             modelBuilder.Entity<ActivityBooking>().Property(x => x.StartsAtUtc)
                 .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
             modelBuilder.Entity<ActivityBooking>().Property(x => x.EndsAtUtc)
@@ -1353,6 +1355,63 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
+    public async Task ClosingReportQueuePrioritizesPendingReportsAndRespectsCampusAndSemester()
+    {
+        await using var f = await Fixture.Create(bookingDates: true);
+        using var reviewer = f.Client(202);
+        using var otherCampus = f.Client(203);
+        using var manager = f.Client(200);
+        using var admin = f.Client(204, AuthRoles.Admin);
+        await f.WithDb(async db =>
+        {
+            var activities = new[]
+            {
+                new ClubActivity { Id = 11, ClubId = 1, Title = "Approved", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 12, ClubId = 1, Title = "Older submission", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 13, ClubId = 1, Title = "Latest submission", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 14, ClubId = 2, Title = "HCM recap", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 15, ClubId = 1, Title = "Other semester", SemesterId = "SP2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 16, ClubId = 0, Title = "Campus activity", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+                new ClubActivity { Id = 17, ClubId = 1, Title = "No recap", SemesterId = "FA2026", Status = ActivityStatuses.Completed },
+            };
+            db.Activities.AddRange(activities);
+            for (var id = 11; id <= 16; id++)
+                db.Add(new ActivityClosingReport
+                {
+                    ActivityId = id, Status = id == 11 ? "APPROVED" : "SUBMITTED",
+                    SubmittedAtUtc = id == 11 ? Instant.AddHours(1) : Instant.AddMinutes(id),
+                    SubmittedBy = 200, Version = Guid.NewGuid()
+                });
+            await db.SaveChangesAsync();
+        });
+
+        const string path = "/api/activities/closing-reports?semesterId=FA2026";
+        using var pending = await reviewer.GetAsync(path + "&page=1&pageSize=2");
+        Assert.Equal(HttpStatusCode.OK, pending.StatusCode);
+        var first = await Json(pending);
+        Assert.Equal(3, first.GetProperty("totalItems").GetInt32());
+        Assert.Equal(2, first.GetProperty("totalPages").GetInt32());
+        var rows = first.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(new[] { 13, 12 }, rows.Select(row => row.GetProperty("activityId").GetInt32()));
+        Assert.Equal("Latest submission", rows[0].GetProperty("title").GetString());
+        Assert.Equal("Club One", rows[0].GetProperty("clubName").GetString());
+        Assert.Equal("SUBMITTED", rows[0].GetProperty("status").GetString());
+
+        var second = await Json(await reviewer.GetAsync(path + "&page=2&pageSize=2"));
+        Assert.Equal("APPROVED", second.GetProperty("items")[0].GetProperty("status").GetString());
+        var other = await Json(await otherCampus.GetAsync(path));
+        Assert.Equal(1, other.GetProperty("totalItems").GetInt32());
+        Assert.Equal(14, other.GetProperty("items")[0].GetProperty("activityId").GetInt32());
+        Assert.Equal(4, (await Json(await admin.GetAsync(path))).GetProperty("totalItems").GetInt32());
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.GetAsync(path + "&pageSize=101")).StatusCode);
+
+        // An inactive club remains reviewable for completed activities within the campus.
+        f.ClubActive = false;
+        Assert.Equal(3, (await Json(await reviewer.GetAsync(path))).GetProperty("totalItems").GetInt32());
+    }
+
+    [Fact]
     public async Task ClosingReportUsesTheCampusPolicyAtCompletionAndApprovalClosesRecap()
     {
         await using var f = await Fixture.Create();
@@ -1621,8 +1680,14 @@ public sealed partial class ActivityActionContractTests
                 else if (path.Contains("/pauses/", StringComparison.Ordinal)) result = f.PauseProof;
                 else if (path.StartsWith("/api/internal/experience/clubs/", StringComparison.Ordinal))
                 {
-                    var subject = int.Parse(r.RequestUri.Query.Split('=').Last());
-                    result = new ClubExperienceAuthority(1, "Club One", clubCampus, f.ClubActive, subject is 100 or 200, Instant.AddDays(-10));
+                    var clubId = int.Parse(path.Split('/').Last());
+                    _ = int.TryParse(r.RequestUri.Query.Split('=').Last(), out var subject);
+                    result = clubId switch
+                    {
+                        1 => new ClubExperienceAuthority(1, "Club One", clubCampus, f.ClubActive, subject is 100 or 200, Instant.AddDays(-10)),
+                        2 => new ClubExperienceAuthority(2, "Club Two", "HCM", true, false, null),
+                        _ => null
+                    };
                 }
                 else if (path == "/api/clubs/me/access")
                     result = actor == 200 && f.ManagerEnabled ? new[] { new ClubAccessSnapshot(1, "Club One", true, false, true, [200], [100, 200]) } : Array.Empty<ClubAccessSnapshot>();
