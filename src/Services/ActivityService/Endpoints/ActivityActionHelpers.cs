@@ -280,6 +280,7 @@ internal static class ActivityActionHelpers
             content.Period,
             content.Title,
             content.ActivityType,
+            content.IsContest,
             activityTypeLabel = content.ActivityType is { } type ? RadarPillars.GetVietnameseName(type) : null,
             content.Description,
             content.Objective,

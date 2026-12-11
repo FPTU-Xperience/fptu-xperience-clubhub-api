@@ -337,6 +337,14 @@ public static class ActivityApplicationEndpoints
                     UpdatedAtUtc = Now(http)
                 };
                 db.Add(activity); await db.SaveChangesAsync(ct);
+                if (content.IsContest == true)
+                    db.Add(new ActivityContest
+                    {
+                        ActivityId = activity.Id,
+                        Enabled = true,
+                        UpdatedBy = row.CreatedBy,
+                        UpdatedAt = Now(http)
+                    });
                 await ActivityBookingEndpoints.CompleteApplicationBookingReview(db, row, activity, http, ct);
                 if (funding is not null)
                 {

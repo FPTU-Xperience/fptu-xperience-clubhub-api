@@ -1151,12 +1151,13 @@ public sealed partial class ActivityActionContractTests
 
     private static object Payload(string title = "Workshop", int? version = null, string period = "FA2026", int capacity = 2,
         string method = "WORK_REVIEW", bool includeStaffing = true, bool swapStaffing = false, int[]? venueIds = null,
-        string? activityType = ExperienceCategories.Academic, DiscoveryTagSelection? tagSelection = null) => new
+        string? activityType = ExperienceCategories.Academic, DiscoveryTagSelection? tagSelection = null, bool? isContest = null) => new
         {
             clubId = 1,
             period,
             title,
             activityType,
+            isContest,
             tagSelection,
             description = "Workshop description",
             objective = "Learn together",
@@ -1712,10 +1713,10 @@ public sealed partial class ActivityActionContractTests
                 new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256));
             var client = app.GetTestClient(); client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new JwtSecurityTokenHandler().WriteToken(token)); return client;
         }
-        internal async Task<(int Id, int ActivityId)> Approved(string method = "WORK_REVIEW")
+        internal async Task<(int Id, int ActivityId)> Approved(string method = "WORK_REVIEW", bool? isContest = null)
         {
             using var manager = Client(200); using var reviewer = Client(202);
-            var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", Payload(method: method), "create");
+            var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", Payload(method: method, isContest: isContest), isContest == true ? "create-contest" : "create");
             Assert.Equal(HttpStatusCode.Created, created.StatusCode); var id = (await Json(created)).GetProperty("id").GetInt32();
             Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, $"/api/activity-applications/{id}/submit", new { expectedVersion = 1 }, "submit")).StatusCode);
             var approved = await Send(reviewer, HttpMethod.Post, $"/api/activity-applications/{id}/review", new { expectedVersion = 2, decision = "APPROVED", reason = "Approved without points" }, "approve");
