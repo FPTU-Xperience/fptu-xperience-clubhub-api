@@ -127,8 +127,37 @@ public sealed partial class RefreshTokenSecurityTests
             (await fixture.RefreshTokenService.RotateRefreshTokenAsync(token.RawToken!, null)).Status);
         using var client = fixture.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync($"/api/users/{user.Id}/password", new { password = replacement })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = replacement })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = replacement })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = EmailPassword })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/api/auth/dev-login", new { email = user.Email })).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(AuthRoles.ClubMember, "/api/auth/email-login")]
+    [InlineData(AuthRoles.ClubManager, "/api/auth/internal/login")]
+    public async Task RosteredStudentCanSignInAndRefreshWithoutGoogle(string role, string route)
+    {
+        await using var fixture = await RefreshTestFixture.CreateAsync("Production");
+        var user = await fixture.Db.Users.SingleAsync();
+        user.GoogleSubject = null;
+        (await fixture.Db.Roles.SingleAsync()).Name = role;
+        await fixture.Db.SaveChangesAsync();
+        using var client = fixture.CreateClient();
+        var login = await client.PostAsJsonAsync(route, new { email = user.Email, password = EmailPassword });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var session = (await login.Content.ReadFromJsonAsync<AuthResponse>())!;
+        Assert.Equal(role, Assert.Single(session.User.Roles));
+        var refreshed = await client.PostAsJsonAsync("/api/auth/refresh", new RefreshTokenRequest(session.RefreshToken!));
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+    }
+
+    [Fact]
+    public async Task PublicRegistrationCannotClaimASchoolEmail()
+    {
+        await using var fixture = await RefreshTestFixture.CreateAsync();
+        using var client = fixture.CreateClient();
+        var result = await client.PostAsJsonAsync("/api/auth/internal/register", new { username = "newstudent", email = "new@fpt.edu.vn", password = EmailPassword, displayName = "New Student" });
+        Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+        Assert.False(await fixture.Db.Users.AnyAsync(x => x.Email == "new@fpt.edu.vn"));
     }
 }

@@ -5,6 +5,7 @@ using AuthService.Models;
 using AuthService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
+using ClubReportHub.Shared.Rosters;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,7 +20,7 @@ public static class InternalAccountEndpoints
 {
     public static void MapInternalAccountEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/auth/internal/register", async (InternalRegisterRequest input, AuthDbContext db, CancellationToken ct) =>
+        app.MapPost("/api/auth/internal/register", async (InternalRegisterRequest input, AuthDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(input.Username) || input.Username.Length is < 3 or > 100
                 || input.Username.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.'))
@@ -28,6 +29,9 @@ public static class InternalAccountEndpoints
                 || input.Password is null || input.Password.Length is < 12 or > 128)
                 return ApiOperations.Error(400, "INVALID_ACCOUNT", "Check username, email, displayName and a 12–128 character password.");
             var email = input.Email.Trim().ToLowerInvariant(); var username = input.Username.Trim().ToLowerInvariant();
+            // Roster imports reuse accounts by email. Never let a caller claim a school address without verification.
+            if (SchoolRosterEmail.IsAllowed(email, configuration))
+                return ApiOperations.Error(403, "SCHOOL_ACCOUNT_MANAGED", "Tài khoản email trường do nhà trường cấp.");
             if (await db.Users.AnyAsync(x => x.Email == email || x.Username == username, ct)) return ApiOperations.Error(409, "ACCOUNT_EXISTS", "An account already exists.");
             var role = await db.Roles.SingleOrDefaultAsync(x => x.Name == AuthRoles.ClubMember, ct);
             if (role is null) return ApiOperations.Error(503, "ACCOUNT_ROLE_UNAVAILABLE", "The student actor role is unavailable.");

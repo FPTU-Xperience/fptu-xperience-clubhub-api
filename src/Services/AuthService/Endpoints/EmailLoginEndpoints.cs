@@ -34,7 +34,7 @@ public static class EmailLoginEndpoints
         }).RequireAuthorization(AuthPolicies.SystemAdministration).RequireRateLimiting("emailSignInLimit");
     }
 
-    public static async Task<IResult> Login(EmailLoginRequest input, AuthDbContext db, RefreshTokenService tokens, HttpContext context, CancellationToken ct)
+    public static async Task<IResult> Login(EmailLoginRequest input, AuthDbContext db, RefreshTokenService tokens, StudentRosterAccess roster, HttpContext context, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
         if (string.IsNullOrWhiteSpace(input.Email) || input.Email.Length > 200
@@ -48,8 +48,11 @@ public static class EmailLoginEndpoints
         catch (FormatException) { return Rejected(); }
         if (user is null || string.IsNullOrEmpty(user.PasswordHash) || verified == PasswordVerificationResult.Failed
             || !user.IsActive || user.IsLocked || !ActorAccountPolicy.HasValidActorConfiguration(user)) return Rejected();
-        if (ActorAccountPolicy.IsStudent(user))
-            return Results.Json(new { code = "STUDENT_GOOGLE_SIGN_IN_REQUIRED", message = "Sinh viên đăng nhập bằng Google với email do trường cấp." }, statusCode: 403);
+        var access = await roster.CheckAsync(user, ct);
+        if (access == StudentRosterAccessStatus.Unavailable)
+            return Results.Json(new { code = "ROSTER_UNAVAILABLE", message = "Chưa thể kiểm tra danh sách sinh viên. Vui lòng thử lại sau." }, statusCode: 503);
+        if (access == StudentRosterAccessStatus.Denied)
+            return Results.Json(new { code = "STUDENT_NOT_ON_ROSTER", message = "Bạn chưa có trạng thái đang học trong danh sách sinh viên của học kỳ hiện hành. Vui lòng liên hệ CTSV." }, statusCode: 403);
         if (verified == PasswordVerificationResult.SuccessRehashNeeded)
         {
             user.PasswordHash = Hasher.HashPassword(user, input.Password);

@@ -2,7 +2,7 @@
 
 `POST /api/auth/email-login` accepts `{ "email": "…", "password": "…" }`.
 Emails are trimmed and matched without case sensitivity; passwords are never trimmed.
-Active, unlocked Admin and CTSV accounts with a password hash can use this endpoint.
+Active, unlocked Admin, CTSV and eligible student accounts with a password hash can use this endpoint.
 The API uses ASP.NET Identity password hashing, a generic credentials error, and an email-login rate limit.
 It never creates an account or changes roles during login.
 
@@ -19,7 +19,9 @@ password verification and session creation. Admin and CTSV can also use Google l
 
 CTSV previews and confirms the CSV for its campus. Confirmation reuses existing
 student accounts and creates missing school accounts without a password. Students
-use their verified school Google identity. Sign-in, token refresh and browser
+use their verified school Google identity or an operator-provisioned password; no prior Google sign-in is required.
+Public registration cannot claim school addresses. Before rollout, reset passwords for any existing school accounts whose passwords were self-registered rather than provisioned by a trusted operator.
+Sign-in, token refresh and browser
 session restoration require an ACTIVE row in the current semester roster.
 An access token already issued can remain valid until it expires.
 

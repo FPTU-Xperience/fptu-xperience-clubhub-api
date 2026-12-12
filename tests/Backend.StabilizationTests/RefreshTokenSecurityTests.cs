@@ -306,6 +306,7 @@ public sealed partial class RefreshTokenSecurityTests
             app.UseAuthorization();
 
             app.MapAuthEndpoints();
+            app.MapInternalAccountEndpoints();
             app.MapUserEndpoints();
 
             await app.StartAsync();

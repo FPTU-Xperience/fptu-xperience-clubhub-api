@@ -10,7 +10,7 @@ public enum StudentRosterAccessStatus { Allowed, Denied, Unavailable }
 public sealed class StudentRosterAccess(SemesterRosterClient roster, IConfiguration configuration, ILogger<StudentRosterAccess> logger)
 {
     public Task<StudentRosterAccessStatus> CheckSessionAsync(User user, CancellationToken ct) =>
-        ActorAccountPolicy.IsStudent(user) && string.IsNullOrWhiteSpace(user.GoogleSubject)
+        ActorAccountPolicy.IsStudent(user) && string.IsNullOrWhiteSpace(user.GoogleSubject) && string.IsNullOrEmpty(user.PasswordHash)
             ? Task.FromResult(StudentRosterAccessStatus.Denied)
             : CheckAsync(user, ct);
 
