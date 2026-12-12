@@ -4,6 +4,7 @@ using AuthService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Cors;
 using ClubReportHub.Shared.RateLimiting;
+using ClubReportHub.Shared.Rosters;
 using ClubReportHub.Shared.Tracing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -29,12 +30,17 @@ public static class AuthServiceCollectionExtensions
         services.AddMemoryCache();
         services.AddScoped<IUserSecurityStampValidator, AuthDbContextSecurityStampValidator>();
 
-        // Google proves identity; the local database allow-list decides whether
-        // that identity is permitted to receive this application's JWT.
+        // Google verifies identity. The current semester roster grants student access.
         services.Configure<GoogleAuthenticationOptions>(
             configuration.GetSection(GoogleAuthenticationOptions.SectionName));
         services.AddSingleton<IGoogleIdTokenValidator, GoogleIdTokenValidator>();
         services.AddScoped<GoogleSignInService>();
+        services.AddScoped<StudentRosterAccess>();
+        services.AddHttpClient<SemesterRosterClient>(client =>
+        {
+            client.BaseAddress = new Uri(configuration["Services:AdminService:BaseUrl"] ?? "http://admin-service:8080/");
+            client.Timeout = TimeSpan.FromSeconds(3);
+        });
 
         // Refresh Token Service
         services.AddScoped<Services.RefreshTokenService>();

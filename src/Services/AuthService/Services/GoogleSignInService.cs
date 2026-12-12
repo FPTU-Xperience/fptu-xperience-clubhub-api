@@ -11,7 +11,9 @@ public enum GoogleSignInStatus
     Authenticated,
     InvalidGoogleCredential,
     NotAllowlisted,
-    NotConfigured
+    NotConfigured,
+    StudentNotOnRoster,
+    RosterUnavailable
 }
 
 public sealed record GoogleSignInResult(
@@ -19,14 +21,14 @@ public sealed record GoogleSignInResult(
     AuthResponse? Response = null);
 
 /// <summary>
-/// Connects a verified Google identity to a pre-existing user in the local
-/// roster. This service never creates a user during login.
+/// Links a verified Google identity to a provisioned account.
 /// </summary>
 public sealed class GoogleSignInService(
     AuthDbContext db,
     IGoogleIdTokenValidator googleIdTokenValidator,
     RefreshTokenService refreshTokenService,
-    IOptions<GoogleAuthenticationOptions> googleAuthenticationOptions)
+    IOptions<GoogleAuthenticationOptions> googleAuthenticationOptions,
+    StudentRosterAccess studentRoster)
 {
     public async Task<GoogleSignInResult> SignInAsync(
         string credential,
@@ -63,7 +65,7 @@ public sealed class GoogleSignInService(
             user = await db.Users
                 .Include(x => x.UserRoles)
                 .ThenInclude(x => x.Role)
-                .SingleOrDefaultAsync(x => x.Email == normalizedEmail, cancellationToken);
+                .SingleOrDefaultAsync(x => x.Email.ToLower() == normalizedEmail, cancellationToken);
         }
 
         if (user is null || !user.IsActive || user.IsLocked ||
@@ -72,28 +74,17 @@ public sealed class GoogleSignInService(
             return new GoogleSignInResult(GoogleSignInStatus.NotAllowlisted);
         }
 
-        // // The semester roster represents active students. Staff and admins
-        // // must be able to sign in even when preparing the next roster.
-        // if (user.UserRoles.Any(x => x.Role.Name == AuthRoles.ClubMember))
-        // {
-        //     var isCurrentSemesterStudent = await db.SemesterStudents
-        //         .AsNoTracking()
-        //         .AnyAsync(x => x.EmailNormalized == normalizedEmail &&
-        //                        x.IsActive &&
-        //                        x.Semester.IsCurrent,
-        //             cancellationToken);
-
-        //     if (!isCurrentSemesterStudent)
-        //     {
-        //         return new GoogleSignInResult(GoogleSignInStatus.NotAllowlisted);
-        //     }
-        // }
-
         if (!string.IsNullOrWhiteSpace(user.GoogleSubject) &&
             !string.Equals(user.GoogleSubject, identity.Subject, StringComparison.Ordinal))
         {
             return new GoogleSignInResult(GoogleSignInStatus.NotAllowlisted);
         }
+
+        var access = await studentRoster.CheckAsync(user, cancellationToken);
+        if (access == StudentRosterAccessStatus.Unavailable)
+            return new(GoogleSignInStatus.RosterUnavailable);
+        if (access == StudentRosterAccessStatus.Denied)
+            return new(GoogleSignInStatus.StudentNotOnRoster);
 
         var needsSave = false;
         if (string.IsNullOrWhiteSpace(user.GoogleSubject))

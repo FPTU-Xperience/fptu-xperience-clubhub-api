@@ -12,7 +12,7 @@ public sealed partial class RefreshTokenSecurityTests
     {
         await using var fixture = await RefreshTestFixture.CreateAsync();
         using var client = fixture.CreateClient();
-        var login = await client.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        var login = await client.PostAsJsonAsync("/api/auth/google", new { credential = "test-google-credential" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var initial = await login.Content.ReadFromJsonAsync<AuthResponse>();
         Assert.NotNull(initial);

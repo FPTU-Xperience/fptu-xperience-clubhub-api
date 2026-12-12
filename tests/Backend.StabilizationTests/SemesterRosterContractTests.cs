@@ -8,6 +8,9 @@ using System.Text.Json;
 using AdminService.Data;
 using AdminService.Security;
 using AuthService.Data;
+using AuthService.Contracts;
+using AuthService.Extensions;
+using AuthService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Experience;
 using ClubReportHub.Shared.Rosters;
@@ -169,6 +172,130 @@ public sealed class SemesterRosterContractTests
         }
         var inactive = await Json(await manager.GetAsync(path + Uri.EscapeDataString("student101@fpt.edu.vn")));
         Assert.Empty(inactive.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task RosterCsv_CountsAdditionsUpdatesOmissionsAndUnchangedAgainstLatestRevision()
+    {
+        await using var fixture = await Fixture.Create();
+        using var staff = fixture.Admin();
+        const string path = "/api/v1/semesters/FALL2026/roster-imports";
+        var current = await fixture.Import(staff, "FALL2026", Guid.Empty, [Row(), Row(101), Row(102, "INACTIVE")]);
+        var version = current.GetProperty("version").GetGuid();
+
+        async Task<JsonElement> PreviewCsv(Guid expectedVersion, string content)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent("replace"), "mode");
+            form.Add(new StringContent(expectedVersion.ToString()), "expectedRosterVersion");
+            form.Add(new StringContent("email,studentCode,campusCode,status\r\n" + content), "file", "students.csv");
+            var response = await staff.PostAsync(path + "/preview", form);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await Json(response);
+        }
+
+        var same = await PreviewCsv(version, "student102@fpt.edu.vn,SE102,HAN,INACTIVE\r\n" +
+            "student101@fpt.edu.vn,SE101,HAN,ACTIVE\r\nSTUDENT100@FPT.EDU.VN, se100 ,HAN,ACTIVE\r\n");
+        Assert.True(same.GetProperty("canCommit").GetBoolean());
+        Assert.Equal(0, same.GetProperty("additions").GetInt32());
+        Assert.Equal(0, same.GetProperty("updates").GetInt32());
+        Assert.Equal(0, same.GetProperty("omissions").GetInt32());
+        Assert.Equal(3, same.GetProperty("unchanged").GetInt32());
+
+        const string changed = "student100@fpt.edu.vn,SE100,HAN,INACTIVE\r\n" +
+            "student101@fpt.edu.vn,SE101,HAN,ACTIVE\r\nstudent200@fpt.edu.vn,SE200,HAN,ACTIVE\r\n" +
+            "new.student@fpt.edu.vn,HE999128,HAN,ACTIVE\r\n";
+        var preview = await PreviewCsv(version, changed);
+        Assert.True(preview.GetProperty("canCommit").GetBoolean());
+        Assert.Equal(4, preview.GetProperty("rowCount").GetInt32());
+        Assert.Equal(2, preview.GetProperty("additions").GetInt32());
+        Assert.Equal(1, preview.GetProperty("updates").GetInt32());
+        Assert.Equal(1, preview.GetProperty("omissions").GetInt32());
+        Assert.Equal(1, preview.GetProperty("unchanged").GetInt32());
+        Assert.Equal(1, preview.GetProperty("newAccounts").GetInt32());
+
+        var committed = await Post(staff, path + "/" + preview.GetProperty("importId").GetGuid() + "/commit",
+            new { expectedRosterVersion = version }, "counts-check");
+        Assert.Equal(HttpStatusCode.OK, committed.StatusCode);
+        var receipt = await Json(committed);
+        var repeated = await PreviewCsv(receipt.GetProperty("version").GetGuid(), changed);
+        Assert.Equal(0, repeated.GetProperty("additions").GetInt32());
+        Assert.Equal(0, repeated.GetProperty("updates").GetInt32());
+        Assert.Equal(0, repeated.GetProperty("omissions").GetInt32());
+        Assert.Equal(4, repeated.GetProperty("unchanged").GetInt32());
+        await fixture.AuthDb(async db => Assert.True(await db.Users.AnyAsync(x => x.Id == 102)));
+    }
+
+    [Fact]
+    public async Task RosterCsv_ProvisionsNewSchoolAccountAtCommitAndControlsGoogleLoginAndRenewal()
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Admin();
+        using var auth = f.AuthApp.GetTestClient();
+        const string email = "new.student@fpt.edu.vn";
+        const string path = "/api/v1/semesters/FALL2026/roster-imports";
+        Task<HttpResponseMessage> SignIn(string address) =>
+            auth.PostAsJsonAsync("/api/auth/google", new { credential = address });
+
+        using var csv = new MultipartFormDataContent();
+        csv.Add(new StringContent("replace"), "mode");
+        csv.Add(new StringContent(Guid.Empty.ToString()), "expectedRosterVersion");
+        csv.Add(new StringContent("email,studentCode,campusCode,status\r\n" +
+            "student100@fpt.edu.vn,SE100,HAN,ACTIVE\r\n" + email + ",HE999128,HAN,ACTIVE\r\n"), "file", "students.csv");
+        var preview = await Json(await staff.PostAsync(path + "/preview", csv));
+        Assert.True(preview.GetProperty("canCommit").GetBoolean());
+        Assert.Equal(1, preview.GetProperty("newAccounts").GetInt32());
+        await f.AuthDb(async db => Assert.False(await db.Users.AnyAsync(u => u.Email == email)));
+        Assert.Equal(HttpStatusCode.Forbidden, (await SignIn(email)).StatusCode);
+
+        var commitPath = path + "/" + preview.GetProperty("importId").GetGuid() + "/commit";
+        var commit = await Post(staff, commitPath, new { expectedRosterVersion = Guid.Empty }, "new-account");
+        Assert.Equal(HttpStatusCode.OK, commit.StatusCode);
+        var receipt = await Json(commit);
+        var version = receipt.GetProperty("version").GetGuid();
+        var replay = await Json(await Post(staff, commitPath, new { expectedRosterVersion = Guid.Empty }, "new-account"));
+        Assert.Equal(version, replay.GetProperty("version").GetGuid());
+        await f.AuthDb(async db => Assert.Equal(10, await db.Users.CountAsync()));
+
+        auth.DefaultRequestHeaders.Add("Origin", "https://fptux-clubhub-ui.pages.dev");
+        var login = await SignIn(email);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var session = (await login.Content.ReadFromJsonAsync<AuthResponse>())!;
+        Assert.Contains(AuthRoles.ClubMember, session.User.Roles);
+        var cookie = Assert.Single(login.Headers.GetValues("Set-Cookie")).Split(';')[0];
+        auth.DefaultRequestHeaders.Add("Cookie", cookie);
+        auth.DefaultRequestHeaders.Add("X-FPTUX-Session", "1");
+        Assert.Equal(HttpStatusCode.OK, (await auth.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SignIn("student101@fpt.edu.vn")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SignIn("student900@fpt.edu.vn")).StatusCode);
+
+        await f.Import(staff, "FALL2026", version,
+            [Row(), new { email, studentCode = "HE999128", campusCode = "HAN", status = "INACTIVE" }]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SignIn(email)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await auth.PostAsJsonAsync("/api/auth/refresh", new { session.RefreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await auth.PostAsync("/api/auth/session", null)).StatusCode);
+        await f.AuthDb(async db =>
+        {
+            var user = await db.Users.SingleAsync(u => u.Email == email);
+            Assert.Equal(session.User.Id, user.Id);
+            Assert.Null(user.PasswordHash);
+        });
+    }
+
+    [Fact]
+    public async Task RosterCsv_RejectsPersonalEmailWithoutCreatingAccounts()
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Admin();
+        using var csv = new MultipartFormDataContent();
+        csv.Add(new StringContent("replace"), "mode");
+        csv.Add(new StringContent(Guid.Empty.ToString()), "expectedRosterVersion");
+        csv.Add(new StringContent("email,studentCode,campusCode,status\r\nnew.student@gmail.com,HE999128,HAN,ACTIVE\r\n"),
+            "file", "students.csv");
+        var preview = await Json(await staff.PostAsync("/api/v1/semesters/FALL2026/roster-imports/preview", csv));
+        Assert.False(preview.GetProperty("canCommit").GetBoolean());
+        Assert.Equal("SCHOOL_EMAIL_REQUIRED", preview.GetProperty("errors")[0].GetProperty("code").GetString());
+        await f.AuthDb(async db => Assert.Equal(9, await db.Users.CountAsync()));
     }
 
     [Fact]
@@ -413,9 +540,18 @@ public sealed class SemesterRosterContractTests
                 InitialCatalog = "ClubHub_RosterTests_" + Guid.NewGuid().ToString("N"),
             }.ConnectionString : null;
             WebApplication admin = null!;
-            var ab = Builder(clock); ab.Services.AddDbContext<AuthDbContext>(x => x.UseSqlite(authConnectionString));
+            var ab = Builder(clock, authService: true);
+            var dbOptions = ab.Services.Single(x => x.ServiceType == typeof(DbContextOptions<AuthDbContext>));
+            ab.Services.Remove(dbOptions);
+            ab.Services.AddDbContext<AuthDbContext>(x => x.UseSqlite(authConnectionString));
+            ab.Services.AddClubAccessClient(ab.Configuration);
+            ab.Services.AddSingleton<IGoogleIdTokenValidator, RosterTestGoogleValidator>();
+            ab.Services.AddSingleton(_ => new SemesterRosterClient(
+                new HttpClient(new AcademicForwarder(() => admin.GetTestClient())) { BaseAddress = new Uri("http://roster/") }, ab.Configuration));
             ab.Services.AddSingleton(new CanonicalAcademicClient(new HttpClient(new AcademicForwarder(() => admin.GetTestClient())) { BaseAddress = new Uri("http://academic/") }, ab.Configuration));
-            var auth = ab.Build(); Pipeline(auth); AuthRosterEndpoints.MapSchoolAccountEndpoints(auth); AuthProfiles.MapCanonicalProfileEndpoints(auth);
+            var auth = ab.Build(); auth.UseRateLimiter(); Pipeline(auth);
+            AuthService.Endpoints.AuthEndpoints.MapAuthEndpoints(auth);
+            AuthRosterEndpoints.MapSchoolAccountEndpoints(auth); AuthProfiles.MapCanonicalProfileEndpoints(auth);
             await Db<AuthDbContext>(auth, async db =>
             {
                 await db.Database.EnsureCreatedAsync();
@@ -471,7 +607,7 @@ public sealed class SemesterRosterContractTests
                 row.ManagerAssignments.Add(new ClubManagerAssignment { ManagerUserId = 200, ManagerName = "Manager", IsActive = true }); db.Add(row); await db.SaveChangesAsync();
             }); await club.StartAsync(); return new(authKeeper, b, c, auth, admin, club, clock, sqlConnection);
         }
-        private static WebApplicationBuilder Builder(Clock clock)
+        private static WebApplicationBuilder Builder(Clock clock, bool authService = false)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" }); builder.WebHost.UseTestServer(); builder.Logging.ClearProviders();
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -480,9 +616,12 @@ public sealed class SemesterRosterContractTests
                 ["Jwt:Audience"] = "ClubReportHub.Client",
                 ["Jwt:SigningKey"] = Key,
                 ["Security:InternalWorkflowToken"] = Secret,
-                ["Roster:SchoolEmailDomains"] = "fpt.edu.vn"
+                ["Roster:SchoolEmailDomains"] = "fpt.edu.vn",
+                ["GoogleAuthentication:ClientId"] = "test-client"
             });
-            builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment); builder.Services.AddSingleton<TimeProvider>(clock); return builder;
+            if (authService) builder.Services.AddAuthServices(builder.Configuration, builder.Environment);
+            else builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
+            builder.Services.AddSingleton<TimeProvider>(clock); return builder;
         }
         private static void Pipeline(WebApplication app) { app.UseAuthentication(); app.UseAuthorization(); }
         internal HttpClient Admin() => Client(admin, 900, AuthRoles.StudentAffairsAdmin);
@@ -519,6 +658,12 @@ public sealed class SemesterRosterContractTests
             await club.DisposeAsync(); await admin.DisposeAsync(); await auth.DisposeAsync(); await clubConnection.DisposeAsync();
             if (adminConnection is not null) await adminConnection.DisposeAsync(); await authConnection.DisposeAsync();
         }
+    }
+
+    private sealed class RosterTestGoogleValidator : IGoogleIdTokenValidator
+    {
+        public Task<GoogleIdentity?> ValidateAsync(string credential, CancellationToken cancellationToken = default) =>
+            Task.FromResult<GoogleIdentity?>(new("google-" + credential, credential, true, "fpt.edu.vn"));
     }
 
     private sealed class AcademicForwarder(Func<HttpClient> client) : HttpMessageHandler

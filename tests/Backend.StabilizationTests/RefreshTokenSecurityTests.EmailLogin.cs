@@ -23,7 +23,10 @@ public sealed partial class RefreshTokenSecurityTests
         (await fixture.Db.Roles.SingleAsync()).Name = roleName;
         await fixture.Db.SaveChangesAsync();
         using var client = fixture.CreateClient();
-        var login = await client.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        var login = roleName == AuthRoles.ClubMember
+            ? await client.PostAsJsonAsync("/api/auth/google", new { credential = "test-google-credential" })
+            : await client.PostAsJsonAsync("/api/auth/email-login", new { email = "refresh@fpt.edu.vn", password = EmailPassword });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var credentials = (await login.Content.ReadFromJsonAsync<AuthResponse>())!;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credentials.AccessToken);
         var result = await client.PutAsJsonAsync($"/api/users/{fixture.UserId}/password", new { password = "new-test-password-2026" });
@@ -124,7 +127,7 @@ public sealed partial class RefreshTokenSecurityTests
             (await fixture.RefreshTokenService.RotateRefreshTokenAsync(token.RawToken!, null)).Status);
         using var client = fixture.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync($"/api/users/{user.Id}/password", new { password = replacement })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = replacement })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = replacement })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/auth/email-login", new { email = user.Email, password = EmailPassword })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/api/auth/dev-login", new { email = user.Email })).StatusCode);
     }

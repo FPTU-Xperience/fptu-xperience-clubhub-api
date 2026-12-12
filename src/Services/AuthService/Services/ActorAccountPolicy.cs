@@ -16,6 +16,10 @@ public static class ActorAccountPolicy
     public static bool IsAllowedGoogleActorRole(string? roleName) =>
         !string.IsNullOrWhiteSpace(roleName) && GoogleActorRoles.Contains(roleName);
 
+    public static bool IsStudent(User user) => user.UserRoles.Any(x =>
+        string.Equals(x.Role.Name, AuthRoles.ClubMember, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(x.Role.Name, AuthRoles.ClubManager, StringComparison.OrdinalIgnoreCase));
+
     public static bool HasValidActorConfiguration(User user)
     {
         var roles = user.UserRoles

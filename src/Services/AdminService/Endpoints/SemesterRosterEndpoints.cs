@@ -24,6 +24,7 @@ public static partial class SemesterRosterEndpoints
         api.MapPost("/roster-imports/{importId:guid}/commit", Commit);
         api.MapGet("/student-roster", Read);
         var internalApi = app.MapGroup("/api/internal/semester-roster").AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
+        internalApi.MapPost("/student-access", StudentAccess);
         internalApi.MapPost("/lookup", Lookup);
         internalApi.MapGet("/summaries", Summaries);
         internalApi.MapGet("/rollover-source", RolloverSource);
@@ -61,6 +62,9 @@ public static partial class SemesterRosterEndpoints
         var prior = current is null ? [] : await db.Set<SemesterRosterRow>().AsNoTracking().Where(x => x.RevisionId == current.RevisionId).ToArrayAsync(ct);
         var priorByUser = prior.ToDictionary(x => x.UserId);
         var candidateIds = candidate.Candidates.Select(x => x.UserId).ToHashSet();
+        var additions = candidate.Candidates.Count(x => !priorByUser.ContainsKey(x.UserId));
+        var updates = candidate.Candidates.Count(x => priorByUser.TryGetValue(x.UserId, out var old)
+            && (old.Email != x.Email || old.StudentCode != x.StudentCode || old.Active != x.Active));
         var preview = new SemesterRosterImport
         {
             SemesterId = semester.Id,
@@ -82,9 +86,11 @@ public static partial class SemesterRosterEndpoints
             baseVersion = preview.BaseVersion,
             preview.ExpiresAt,
             rowCount = input.Rows.Count,
-            additions = candidate.Candidates.Count(x => !priorByUser.ContainsKey(x.UserId)),
-            updates = candidate.Candidates.Count(x => priorByUser.TryGetValue(x.UserId, out var old) && (old.Email != x.Email || old.StudentCode != x.StudentCode || old.Active != x.Active)),
+            newAccounts = candidate.Candidates.Count(x => x.UserId == 0),
+            additions,
+            updates,
             omissions = prior.Count(x => !candidateIds.Contains(x.UserId)),
+            unchanged = candidate.Candidates.Count - additions - updates,
             errors = candidate.Errors,
             canCommit = candidate.Errors.Count == 0
         });
@@ -107,6 +113,7 @@ public static partial class SemesterRosterEndpoints
             Check(input.ExpectedRosterVersion == preview.BaseVersion && input.ExpectedRosterVersion == (header?.Version ?? Guid.Empty),
                 409, "ROSTER_CHANGED", "The roster changed after preview.");
             Check(!await db.Set<SemesterRosterRevision>().AnyAsync(x => x.ImportId == importId, ct), 409, "IMPORT_ALREADY_COMMITTED", "This preview already has a committed revision.");
+            var resolvedRows = await SemesterRosterWorkflow.ProvisionMissing(rows, campus, accounts, ct);
             if (header is null) { header = new SemesterRoster { SemesterId = semester.Id, CampusCode = campus }; db.Add(header); }
             var revision = new SemesterRosterRevision
             {
@@ -117,7 +124,7 @@ public static partial class SemesterRosterEndpoints
                 ImportedAt = Now(http)
             };
             db.Add(revision); header.Version = revision.Version; header.RevisionId = revision.Id;
-            db.AddRange(rows.Select(x => new SemesterRosterRow
+            db.AddRange(resolvedRows.Select(x => new SemesterRosterRow
             {
                 RevisionId = revision.Id,
                 UserId = x.UserId,
@@ -141,6 +148,29 @@ public static partial class SemesterRosterEndpoints
             });
         }, ct);
     }
+
+    private static async Task<IResult> StudentAccess(HttpContext http, AdminDbContext db, IConfiguration configuration, CancellationToken ct)
+    {
+        if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+        var input = await BoundedJsonRequest.ReadAsync<StudentRosterAccessQuery>(http, 4096, ct);
+        Check(input.UserId > 0 && input.Email is { Length: > 0 and <= 200 }
+            && CampusCodes.FiveCampuses.Contains(input.CampusCode), 400, "INVALID_STUDENT", "Use a student identity and canonical campus.");
+
+        var semesters = await db.Semesters.AsNoTracking().Where(x => x.IsActive).Take(2).ToArrayAsync(ct);
+        if (semesters.Length != 1) return Results.Ok(false);
+        var current = await SemesterRosterWorkflow.Current(semesters[0], input.CampusCode, db, ct);
+        if (current is null) return Results.Ok(false);
+
+        var eligible = await (from semester in db.Semesters
+                              join roster in db.Set<SemesterRoster>() on semester.Id equals roster.SemesterId
+                              join row in db.Set<SemesterRosterRow>() on roster.RevisionId equals row.RevisionId
+                              where semester.Id == semesters[0].Id && semester.IsActive && roster.Id == current.Id
+                                  && row.UserId == input.UserId && row.Email == input.Email
+                                  && row.CampusCode == input.CampusCode && row.Active
+                              select row.Id).AnyAsync(ct);
+        return Results.Ok(eligible);
+    }
+
     private static async Task<IResult> Read(string identifier, string? campusCode, string? search, string? status, int? page, int? pageSize,
         HttpContext http, AdminDbContext db, SchoolAccountClient accounts, CancellationToken ct)
     {

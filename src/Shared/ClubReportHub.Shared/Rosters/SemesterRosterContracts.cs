@@ -1,7 +1,9 @@
+using System.Net.Mail;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClubReportHub.Shared.Data;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 
 namespace ClubReportHub.Shared.Rosters;
 
@@ -9,6 +11,23 @@ public sealed record SchoolAccount(int UserId, string Email, string FullName, st
     bool IsActive, bool IsLocked, bool IsStudent, bool IsSchoolEmail);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SchoolAccountQuery(string[]? Emails = null, int[]? UserIds = null);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SchoolAccountProvisionInput(string CampusCode, string[] Emails);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record StudentRosterAccessQuery(int UserId, string Email, string CampusCode);
+
+public static class SchoolRosterEmail
+{
+    public static bool IsAllowed(string email, IConfiguration configuration)
+    {
+        if (!MailAddress.TryCreate(email, out var address) || address.Address != email)
+            return false;
+
+        var domains = (configuration["Roster:SchoolEmailDomains"] ?? "fpt.edu.vn")
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return domains.Contains(address.Host, StringComparer.OrdinalIgnoreCase);
+    }
+}
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RosterRowInput(string Email, string StudentCode, string CampusCode, string Status, int? UserId = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
