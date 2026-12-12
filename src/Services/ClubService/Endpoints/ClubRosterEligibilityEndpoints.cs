@@ -25,7 +25,7 @@ public static class ClubRosterEligibilityEndpoints
             var campus = club.CampusCode == CampusCodes.Global ? http.User.GetCampus() : club.CampusCode;
             var excluded = await db.ClubMemberships.IgnoreQueryFilters().Where(x => x.ClubId == clubId && !x.IsDeleted)
                 .Select(x => x.UserId).Union(db.ClubManagerAssignments.Where(x => x.ClubId == clubId && x.IsActive).Select(x => x.ManagerUserId)).ToArrayAsync(ct);
-            var result = await roster.LookupAsync(new(semesterId!, campus, text, p, size, excluded), ct);
+            var result = await roster.LookupAsync(new(semesterId!, campus, text, p, size, excluded, SearchEmail: true), ct);
             RosterErrors.Check(result.Availability == "AVAILABLE", 409, result.Availability, "A committed active-semester roster is required.");
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new

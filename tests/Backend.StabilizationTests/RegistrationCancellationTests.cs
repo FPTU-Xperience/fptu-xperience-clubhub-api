@@ -32,6 +32,25 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         client.DefaultRequestHeaders.Remove("Idempotency-Key");client.DefaultRequestHeaders.Add("Idempotency-Key","stale-cancel");Assert.Equal(HttpStatusCode.Conflict,(await client.PostAsJsonAsync("/api/activities/1/registration/cancel",body)).StatusCode);
     }
     [Fact]
+    public async Task RegistrationAllowsMoreParticipantsThanInitiallyExpected()
+    {
+        await using var app = await CreateManagerSessionAppAsync();
+        await PrepareCancellationAsync(app);
+        using var student = CreateAdminContractClient(app, 105, AuthRoles.ClubMember);
+        student.DefaultRequestHeaders.Add("Idempotency-Key", "register-above-estimate");
+
+        using var response = await student.PostAsJsonAsync("/api/activities/1/participants",
+            new RegisterActivityParticipantRequest(null, null));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ActivityDbContext>();
+        var activity = await db.Activities.SingleAsync();
+        Assert.Equal(1, activity.Capacity);
+        Assert.Equal(2, activity.RegisteredCount);
+        Assert.Equal(2, await db.ActivityParticipants.CountAsync());
+    }
+
+    [Fact]
     public async Task Cancellation_IsOwnOnlyAndRejectsAttendanceOrStartedActivity()
     {
         await using var app=await CreateManagerSessionAppAsync();var version=await PrepareCancellationAsync(app);using var other=CreateAdminContractClient(app,105,AuthRoles.ClubMember);other.DefaultRequestHeaders.Add("Idempotency-Key","other");Assert.Equal(HttpStatusCode.NotFound,(await other.PostAsJsonAsync("/api/activities/1/registration/cancel",new{expectedVersion=version})).StatusCode);
@@ -49,7 +68,16 @@ public sealed partial class ClubManagerSqlIntegrityTests
         using var first=app.GetTestClient();using var second=app.GetTestClient();first.DefaultRequestHeaders.Authorization=new("Bearer",CrossServiceWorkflowAuthorizationTests.ManagerTestToken(104));second.DefaultRequestHeaders.Authorization=first.DefaultRequestHeaders.Authorization;first.DefaultRequestHeaders.Add("Idempotency-Key","cancel-a");second.DefaultRequestHeaders.Add("Idempotency-Key","cancel-b");
         var responses=await Task.WhenAll(first.PostAsJsonAsync("/api/activities/1/registration/cancel",new{expectedVersion=version}),second.PostAsJsonAsync("/api/activities/1/registration/cancel",new{expectedVersion=version}));Assert.Single(responses,x=>x.StatusCode==HttpStatusCode.OK);Assert.Single(responses,x=>x.StatusCode==HttpStatusCode.Conflict);
         first.DefaultRequestHeaders.Remove("Idempotency-Key");first.DefaultRequestHeaders.Add("Idempotency-Key","reg-a");second.DefaultRequestHeaders.Remove("Idempotency-Key");second.DefaultRequestHeaders.Add("Idempotency-Key","reg-b");second.DefaultRequestHeaders.Authorization=new("Bearer",CrossServiceWorkflowAuthorizationTests.ManagerTestToken(105));
-        responses=await Task.WhenAll(first.PostAsJsonAsync("/api/activities/1/participants",new RegisterActivityParticipantRequest(null,null)),second.PostAsJsonAsync("/api/activities/1/participants",new RegisterActivityParticipantRequest(null,null)));Assert.Single(responses,x=>x.StatusCode==HttpStatusCode.OK);Assert.Single(responses,x=>x.StatusCode==HttpStatusCode.Conflict);
-        await using var scope=app.Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<ActivityDbContext>();Assert.Equal(1,await db.ActivityParticipants.CountAsync());Assert.Equal(1,(await db.Activities.SingleAsync()).RegisteredCount);
+        var clients = new[] { first, second };
+        var registration = new RegisterActivityParticipantRequest(null, null);
+        responses = await Task.WhenAll(clients.Select(client => client.PostAsJsonAsync("/api/activities/1/participants", registration)));
+        for (var i = 0; i < responses.Length; i++)
+        {
+            var status = responses[i].StatusCode;
+            if (status == HttpStatusCode.Conflict)
+                status = (await clients[i].PostAsJsonAsync("/api/activities/1/participants", registration)).StatusCode;
+            Assert.Equal(HttpStatusCode.OK, status);
+        }
+        await using var scope=app.Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<ActivityDbContext>();Assert.Equal(2,await db.ActivityParticipants.CountAsync());Assert.Equal(2,(await db.Activities.SingleAsync()).RegisteredCount);
     }
 }

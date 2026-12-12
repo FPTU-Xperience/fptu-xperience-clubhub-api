@@ -14,9 +14,9 @@ namespace ActivityService.Endpoints;
 public sealed record ContestConfigurationInput(Guid ExpectedVersion, bool Enabled, decimal AttendancePoints,
     decimal VerifiedActionPoints, decimal MaxJudgePoints, IReadOnlyList<ContestPrize> Prizes);
 public sealed record ContestScoreInput(Guid ExpectedVersion, int UserId, string ActionKey, string Kind,
-    decimal Score, string Reason, string Evidence);
+    decimal Score, string Reason, string Evidence, Guid? SubmissionId = null);
 
-public static class ActivityContestEndpoints
+public static partial class ActivityContestEndpoints
 {
     private static bool CanManage(ActivityResourceEndpoints.ResourceScope scope, HttpContext http) =>
         scope.Manager || http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
@@ -26,6 +26,9 @@ public static class ActivityContestEndpoints
         group.MapGet("", Read);
         group.MapPut("", Configure);
         group.MapPost("/scores", Score);
+        group.MapGet("/submissions", ReadSubmissions);
+        group.MapPost("/submissions", SubmitEntry);
+        group.MapGet("/submissions/{submissionId:guid}/download", DownloadSubmission);
         app.MapGet("/api/internal/contests/{activityId:int}/awards", Proof).ExcludeFromDescription();
     }
 
@@ -62,6 +65,7 @@ public static class ActivityContestEndpoints
             canManage,
             canScore = canManage && row.FinalizedAt is null && scope.Activity.EndTimeUtc > Now(http),
             canConfigure = canManage && row.FinalizedAt is null && scope.Activity.StartTimeUtc > Now(http),
+            submissionsAvailable = true,
             pendingVerifications = pending,
             prizes,
             standings,
@@ -116,10 +120,13 @@ public static class ActivityContestEndpoints
         var scope = await ActivityResourceEndpoints.Access(activityId, db, http, ct);
         Require(CanManage(scope, http), 403, "CONTEST_MANAGEMENT_REQUIRED", "Current activity management is required.");
         var input = await Body<ContestScoreInput>(http, ct);
+        var actionKey = input.ActionKey?.Trim();
         Require(input.UserId > 0 && input.UserId != http.User.GetUserId()
-            && input.ActionKey?.Trim().Length is >= 1 and <= 100
-            && input.Kind is "ROUND_RESULT" or "QUIZ_RESULT" or "PRODUCT_REVIEW" or "PENALTY"
-            && input.Reason?.Trim().Length is >= 5 and <= 1000 && input.Evidence?.Trim().Length is >= 3 and <= 1000
+            && (input.SubmissionId.HasValue ? input.Kind == "PRODUCT_REVIEW" :
+                actionKey is { Length: >= 1 and <= 100 } && !actionKey.StartsWith(SubmissionActionPrefix, StringComparison.OrdinalIgnoreCase)
+                && input.Kind is "ROUND_RESULT" or "QUIZ_RESULT" or "PRODUCT_REVIEW" or "PENALTY"
+                && input.Evidence?.Trim().Length is >= 3 and <= 1000)
+            && input.Reason?.Trim().Length is >= 5 and <= 1000
             && decimal.Round(input.Score, 4) == input.Score,
             400, "INVALID_CONTEST_SCORE", "Use a named action, evidence and reason; judges cannot score themselves.");
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
@@ -127,21 +134,29 @@ public static class ActivityContestEndpoints
             var row = await db.Set<ActivityContest>().SingleOrDefaultAsync(x => x.ActivityId == activityId, ct);
             var activity = await db.Activities.SingleAsync(x => x.Id == activityId, ct);
             Require(row is { Enabled: true, FinalizedAt: null } && activity.Status != ActivityStatuses.Cancelled
-                && activity.EndTimeUtc > Now(http), 409, "CONTEST_SCORE_LOCKED", "Contest scores are closed.");
+                && (input.SubmissionId.HasValue || activity.EndTimeUtc > Now(http)), 409, "CONTEST_SCORE_LOCKED", "Contest scores are closed.");
             Require(row!.Version == input.ExpectedVersion, 409, "STALE_CONTEST", "Reload the contest before scoring.");
             Require(input.Kind == "PENALTY" ? input.Score >= -row.MaxJudgePoints && input.Score <= 0
                 : input.Score >= 0 && input.Score <= row.MaxJudgePoints, 400, "CONTEST_SCORE_OUT_OF_RANGE", "The score exceeds the configured action limit.");
             Require(await db.ActivityParticipants.AnyAsync(x => x.ActivityId == activityId && x.UserId == input.UserId && x.CancelledAtUtc == null, ct),
                 409, "CONTEST_PARTICIPANT_REQUIRED", "Only currently registered participants can receive a score.");
+            ActivityContestSubmission? submission = null;
+            if (input.SubmissionId is { } submissionId)
+            {
+                submission = await db.Set<ActivityContestSubmission>().SingleOrDefaultAsync(x => x.Id == submissionId
+                    && x.ActivityId == activityId && x.UserId == input.UserId, ct);
+                Require(submission is not null, 404, "CONTEST_SUBMISSION_NOT_FOUND", "The participant has not submitted this entry.");
+                submission!.GradedAtUtc = Now(http);
+            }
             db.Add(new ActivityContestScore
             {
                 ActivityId = activityId,
                 UserId = input.UserId,
-                ActionKey = input.ActionKey!.Trim(),
+                ActionKey = submission is null ? actionKey! : $"{SubmissionActionPrefix}{submission.Id:N}",
                 Kind = input.Kind,
                 Score = input.Score,
                 Reason = input.Reason!.Trim(),
-                Evidence = input.Evidence!.Trim(),
+                Evidence = submission is null ? input.Evidence!.Trim() : SubmissionDownloadPath(activityId, submission.Id),
                 ActorId = http.User.GetUserId(),
                 CreatedAt = Now(http)
             });

@@ -21,6 +21,9 @@ public sealed class ActivityContestProcessor(ActivityDbContext db, IHttpClientFa
             if (!row.FinalizedAt.HasValue)
             {
                 if (row.VerifiedActionPoints > 0 && await db.Set<ActivityActionCompletion>().AnyAsync(x => x.ActivityId == activityId && x.Status == "PENDING", ct)) return;
+                if (await db.Set<ActivityContestSubmission>().AnyAsync(submission => submission.ActivityId == activityId
+                    && submission.GradedAtUtc == null && db.ActivityParticipants.Any(participant => participant.ActivityId == activityId
+                        && participant.UserId == submission.UserId && participant.CancelledAtUtc == null), ct)) return;
                 row.ResultsJson = JsonSerializer.Serialize(await ActivityContestStandings.Read(db, row, ct));
                 row.FinalizedAt = now; row.Version = Guid.NewGuid();
                 await db.SaveChangesAsync(ct);

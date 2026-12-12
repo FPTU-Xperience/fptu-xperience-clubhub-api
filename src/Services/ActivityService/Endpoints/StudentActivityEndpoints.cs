@@ -5,6 +5,7 @@ using System.Text;
 using ActivityService.Contracts;
 using ActivityService.Data;
 using ActivityService.Models;
+using ActivityService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Experience;
@@ -127,8 +128,7 @@ public static class StudentActivityEndpoints
             query = timed.Where(x => x.Start > now || includeRegistered && x.Activity.Status == ActivityStatuses.Postponed)
                 .Select(x => x.Activity).Where(x => includeRegistered && db.ActivityParticipants.Any(p => p.ActivityId == x.Id && p.UserId == userId)
                     || x.Status == ActivityStatuses.Scheduled && x.PublicationStatus == "PUBLISHED" && x.StartTimeUtc > now
-                        && x.RegistrationOpensAt <= now && x.RegistrationClosesAt > now
-                        && (x.Capacity == null || x.RegisteredCount < x.Capacity));
+                        && x.RegistrationOpensAt <= now && x.RegistrationClosesAt > now);
             query = query.Where(Eligibility(authority, campusIds, includeCampusActivities ? user.CampusCode : null));
             timed = query.Select(x => new
             {
@@ -172,13 +172,14 @@ public static class StudentActivityEndpoints
             var club = metadata.GetValueOrDefault(a.ClubId);
             var eligible = club is null ? a.ClubId == 0 && a.OrganizerCampusCode == user.CampusCode
                 : !a.IsInternal ? club.CampusCode == user.CampusCode : club.IsApprovedMember && club.JoinedAt <= a.StartTimeUtc;
-            var canRegister = eligible && !registered.Contains(a.Id) && a.Status == ActivityStatuses.Scheduled
-                && (a.PublicationStatus == "LEGACY"
-                    || a.PublicationStatus == "PUBLISHED"
-                        && now < a.StartTimeUtc
-                        && (a.RegistrationOpensAt == null || a.RegistrationOpensAt <= now)
-                        && (a.RegistrationClosesAt == null || a.RegistrationClosesAt > now)
-                        && (a.Capacity == null || a.RegisteredCount < a.Capacity));
+            var isRegistered = registered.Contains(a.Id);
+            var blockers = new List<string>();
+            if (ActivityRegistrationRules.WindowBlocker(a, now) is { } windowBlocker) blockers.Add(windowBlocker);
+            if (!eligible)
+                blockers.Add(a.IsInternal
+                    ? club?.IsApprovedMember == true ? "MEMBERSHIP_STARTED_TOO_LATE" : "APPROVED_MEMBERSHIP_REQUIRED"
+                    : club is not null || a.ClubId == 0 ? "CAMPUS_MISMATCH" : "REGISTRATION_ELIGIBILITY_UNCONFIRMED");
+            var canRegister = !isRegistered && blockers.Count == 0;
             var start = candidates ? session?.StartTimeUtc ?? a.StartTimeUtc : a.StartTimeUtc;
             var end = candidates ? session?.EndTimeUtc ?? a.EndTimeUtc : a.EndTimeUtc;
             var timeline = candidates ? null : ActivityTimelineReadFilter.Resolve(a.Status, start, end, activitySessions, now);
@@ -195,7 +196,10 @@ public static class StudentActivityEndpoints
                 NextSessionStartTimeUtc = timeline?.NextSessionStartTimeUtc,
                 IsInternal = a.IsInternal,
                 OrganizerCampusCode = a.OrganizerCampusCode,
-                IsRegistered = registered.Contains(a.Id),
+                IsRegistered = isRegistered,
+                RegistrationBlockers = blockers,
+                RegistrationOpensAt = a.RegistrationOpensAt,
+                RegistrationClosesAt = a.RegistrationClosesAt,
                 RegistrationVersion = registrationVersions.TryGetValue(a.Id, out var registrationVersion) ? registrationVersion : null,
                 CanCancelRegistration = registered.Contains(a.Id) && (a.Status == ActivityStatuses.Postponed || a.Status == ActivityStatuses.Scheduled && a.StartTimeUtc > now) && !attendanceActivities.Contains(a.Id),
                 // No required/optional flag exists yet. Treat every published session as
