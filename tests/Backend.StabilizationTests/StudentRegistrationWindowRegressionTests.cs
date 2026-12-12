@@ -16,7 +16,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
     [InlineData(60, null, false, "Scheduled", false)]
     [InlineData(null, -60, false, "Scheduled", false)]
     [InlineData(-60, 60, false, "Scheduled", true)]
-    [InlineData(null, null, true, "Scheduled", false)]
+    [InlineData(null, null, true, "Scheduled", true)]
+    [InlineData(null, -60, true, "Scheduled", false)]
     [InlineData(null, null, false, "Cancelled", false)]
     public async Task Student_RegistrationWindowMatchesWriteContract(int? opensMinutes, int? closesMinutes, bool full,
         string activityStatus, bool expected)
@@ -42,5 +43,9 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.True(detail.GetProperty("isEligible").GetBoolean());
         Assert.Equal(expected, detail.GetProperty("canRegister").GetBoolean());
         Assert.Equal(expected ? "REGISTER" : "VIEW", detail.GetProperty("nextAction").GetString());
+        var blockers = detail.GetProperty("registrationBlockers").EnumerateArray().Select(item => item.GetString()).ToArray();
+        if (expected) Assert.Empty(blockers);
+        else Assert.Equal(activityStatus == "Cancelled" ? "ACTIVITY_CANCELLED"
+            : opensMinutes > 0 ? "REGISTRATION_NOT_OPEN" : "REGISTRATION_ENDED", Assert.Single(blockers));
     }
 }

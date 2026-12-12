@@ -148,6 +148,33 @@ public sealed class SemesterRosterContractTests
     }
 
     [Fact]
+    public async Task Roster_ClubInvitationSearchMatchesVietnameseNameEmailAndStudentCode()
+    {
+        await using var f = await Fixture.Create();
+        using var admin = f.Admin();
+        using var manager = f.Manager();
+        const string fullName = "Nguyễn Đặng Ánh";
+        await f.AuthDb(async db =>
+        {
+            (await db.Users.SingleAsync(x => x.Id == 100)).FullName = fullName;
+            await db.SaveChangesAsync();
+        });
+        await f.Import(admin, "FALL2026", Guid.Empty, [Row(), Row(101, "INACTIVE")]);
+        const string path = "/api/clubs/1/eligible-members?semesterId=FALL2026&search=";
+        foreach (var search in new[] { "NGUYEN DANG", "Đặng Ánh", fullName.Normalize(System.Text.NormalizationForm.FormD),
+            "STUDENT100@FPT.EDU.VN", "SE100" })
+        {
+            var result = await Json(await manager.GetAsync(path + Uri.EscapeDataString(search)));
+            var item = Assert.Single(result.GetProperty("items").EnumerateArray());
+            Assert.Equal(100, item.GetProperty("userId").GetInt32());
+            Assert.Equal(fullName, item.GetProperty("fullName").GetString());
+            Assert.False(item.TryGetProperty("email", out _));
+        }
+        var inactive = await Json(await manager.GetAsync(path + Uri.EscapeDataString("student101@fpt.edu.vn")));
+        Assert.Empty(inactive.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
     public async Task RosterCsv_CountsAdditionsUpdatesOmissionsAndUnchangedAgainstLatestRevision()
     {
         await using var fixture = await Fixture.Create();

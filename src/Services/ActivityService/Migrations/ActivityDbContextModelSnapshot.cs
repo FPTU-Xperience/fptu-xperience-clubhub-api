@@ -756,6 +756,53 @@ namespace ActivityService.Migrations
                     b.ToTable("ActivityContestScores", (string)null);
                 });
 
+            modelBuilder.Entity("ActivityService.Models.ActivityContestSubmission", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTimeOffset?>("GradedAtUtc")
+                        .HasPrecision(7)
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<DateTimeOffset>("SubmittedAtUtc")
+                        .HasPrecision(7)
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActivityId", "UserId")
+                        .IsUnique();
+
+                    b.ToTable("ActivityContestSubmissions", (string)null);
+                });
+
+            modelBuilder.Entity("ActivityService.Models.ActivityContestSubmissionFile", b =>
+                {
+                    b.Property<Guid>("SubmissionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.HasKey("SubmissionId");
+
+                    b.ToTable("ActivityContestSubmissionFiles", (string)null);
+                });
+
             modelBuilder.Entity("ActivityService.Models.ActivityExecution", b =>
                 {
                     b.Property<int>("ActivityId")
@@ -2346,6 +2393,24 @@ namespace ActivityService.Migrations
                         .WithMany()
                         .HasForeignKey("ActivityId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ActivityService.Models.ActivityContestSubmission", b =>
+                {
+                    b.HasOne("ActivityService.Models.ActivityContest", null)
+                        .WithMany()
+                        .HasForeignKey("ActivityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ActivityService.Models.ActivityContestSubmissionFile", b =>
+                {
+                    b.HasOne("ActivityService.Models.ActivityContestSubmission", null)
+                        .WithOne()
+                        .HasForeignKey("ActivityService.Models.ActivityContestSubmissionFile", "SubmissionId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

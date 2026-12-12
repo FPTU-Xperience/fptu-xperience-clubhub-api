@@ -38,7 +38,8 @@ public sealed record RosterCommitInput([property: JsonRequired] Guid ExpectedRos
 public sealed record RosterCandidate(int UserId, string Email, string StudentCode, string CampusCode, bool Active);
 public sealed record RosterImportError(int Row, string Field, string Code, string Message);
 public sealed record RosterLookupQuery(string SemesterId, string CampusCode, string? Search = null,
-    int Page = 1, int PageSize = 20, int[]? ExcludedUserIds = null, int? UserId = null, bool MetadataOnly = false);
+    int Page = 1, int PageSize = 20, int[]? ExcludedUserIds = null, int? UserId = null, bool MetadataOnly = false,
+    bool SearchEmail = false);
 public sealed record EligibleRosterStudent(int UserId, string FullName, string StudentCode, bool IsActive, bool IsLocked, bool Eligible);
 public sealed record RosterLookupResult(Guid SemesterKey, string SemesterId, string CampusCode, string Availability,
     Guid Version, Guid? RevisionId, IReadOnlyList<EligibleRosterStudent> Items, int Page, int PageSize, int TotalItems, int TotalPages);

@@ -56,7 +56,21 @@ public static class ActivityContestModel
             e.HasOne<ActivityContest>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ActivityId, x.UserId, x.ActionKey, x.Id });
         });
-        foreach (var type in new[] { typeof(ActivityContest), typeof(ActivityContestScore) })
+        model.Entity<ActivityContestSubmission>(e =>
+        {
+            e.ToTable("ActivityContestSubmissions");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.FileName).HasMaxLength(200);
+            e.HasOne<ActivityContest>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ActivityId, x.UserId }).IsUnique();
+        });
+        model.Entity<ActivityContestSubmissionFile>(e =>
+        {
+            e.ToTable("ActivityContestSubmissionFiles");
+            e.HasKey(x => x.SubmissionId);
+            e.HasOne<ActivityContestSubmission>().WithOne().HasForeignKey<ActivityContestSubmissionFile>(x => x.SubmissionId);
+        });
+        foreach (var type in new[] { typeof(ActivityContest), typeof(ActivityContestScore), typeof(ActivityContestSubmission) })
             foreach (var property in type.GetProperties().Where(x => x.PropertyType == typeof(DateTimeOffset) || x.PropertyType == typeof(DateTimeOffset?)))
                 if (provider == "Microsoft.EntityFrameworkCore.Sqlite") model.Entity(type).Property(property.Name).HasConversion(new DateTimeOffsetToBinaryConverter());
                 else model.Entity(type).Property(property.Name).HasPrecision(7);

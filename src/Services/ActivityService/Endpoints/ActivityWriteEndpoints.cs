@@ -157,7 +157,8 @@ internal static class ActivityWriteEndpoints
         var activity = await db.Activities.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (activity is null) return Results.NotFound();
         if (activity.Status != ActivityStatuses.Scheduled)
-            return Results.Conflict(new { message = "Registration is closed for this activity." });
+            return Results.Conflict(new { code = "REGISTRATION_CLOSED", message = "Registration is closed for this activity.",
+                errors = new { registrationBlockers = new[] { ActivityRegistrationRules.WindowBlocker(activity, ActivitySessionEndpoints.Now(httpContext)) } } });
 
         var bearerToken = httpContext.GetBearerToken();
         string fullName;
@@ -206,12 +207,9 @@ internal static class ActivityWriteEndpoints
                 var now = ActivitySessionEndpoints.Now(httpContext);
                 var registered = await db.ActivityParticipants.SingleOrDefaultAsync(x => x.ActivityId == id && x.UserId == targetUserId, cancellationToken);
                 if (registered is not null) return Results.Ok(new { success = true, participant = ToParticipantResponse(registered) });
-                if (current.PublicationStatus != "PUBLISHED" || current.Status != ActivityStatuses.Scheduled
-                    || now >= current.StartTimeUtc
-                    || now < current.RegistrationOpensAt || now >= current.RegistrationClosesAt)
-                    return ApiOperations.Error(409, "REGISTRATION_CLOSED", "Registration is not open.");
-                if (current.Capacity.HasValue && current.RegisteredCount >= current.Capacity)
-                    return ApiOperations.Error(409, "ACTIVITY_FULL", "The activity has no available seats.");
+                if (ActivityRegistrationRules.WindowBlocker(current, now) is { } windowBlocker)
+                    return Results.Conflict(new { code = "REGISTRATION_CLOSED", message = "Registration is not open.",
+                        errors = new { registrationBlockers = new[] { windowBlocker } } });
                 current.RegisteredCount++; current.Version = Guid.NewGuid();
                 var participant = await db.ActivityParticipants.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.ActivityId == id && x.UserId == targetUserId, cancellationToken);
                 if (participant is null) { participant = new ActivityParticipant { ActivityId = id, UserId = targetUserId }; db.ActivityParticipants.Add(participant); }

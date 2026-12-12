@@ -34,6 +34,9 @@ public sealed record StudentActivityItem(int Id, int ClubId, string ClubCode, st
     public bool IsRegistered { get; init; }
     public bool CanCancelRegistration { get; init; }
     public Guid? RegistrationVersion { get; init; }
+    public IReadOnlyList<string> RegistrationBlockers { get; init; } = [];
+    public DateTimeOffset? RegistrationOpensAt { get; init; }
+    public DateTimeOffset? RegistrationClosesAt { get; init; }
 }
 public sealed record StudentActivityPage(IReadOnlyList<StudentActivityItem> Items, int Page, int PageSize,
     int TotalItems, int TotalPages, DateTimeOffset AsOf, string ScopeVersion);

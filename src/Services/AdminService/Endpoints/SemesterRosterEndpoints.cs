@@ -246,7 +246,16 @@ public static partial class SemesterRosterEndpoints
             && (!input.UserId.HasValue || x.UserId == input.UserId)).ToArrayAsync(ct);
         var profiles = (await accounts.UsersAsync(rows.Select(x => x.UserId), ct)).ToDictionary(x => x.UserId);
         var excluded = input.ExcludedUserIds?.ToHashSet() ?? [];
-        var items = rows.Where(x => !excluded.Contains(x.UserId)).Select(x =>
+        var matchedRows = rows.Where(x => !excluded.Contains(x.UserId));
+        if (input.Search?.Trim() is { Length: > 0 } search)
+        {
+            var nameQuery = VietnameseTextSearch.Normalize(search);
+            matchedRows = matchedRows.Where(x => x.StudentCode.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || (input.SearchEmail && x.Email.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || (nameQuery.Length > 0 && VietnameseTextSearch.Normalize(profiles.GetValueOrDefault(x.UserId)?.FullName)
+                    .Contains(nameQuery, StringComparison.OrdinalIgnoreCase)));
+        }
+        var items = matchedRows.Select(x =>
         {
             var account = profiles.GetValueOrDefault(x.UserId);
             return new EligibleRosterStudent(x.UserId, account?.FullName ?? "", x.StudentCode, account?.IsActive == true, account?.IsLocked ?? true,
@@ -254,7 +263,6 @@ public static partial class SemesterRosterEndpoints
                 && account.CampusCode == input.CampusCode && account.Email.Equals(x.Email, StringComparison.OrdinalIgnoreCase));
         });
         if (!input.UserId.HasValue) items = items.Where(x => x.Eligible);
-        if (!string.IsNullOrWhiteSpace(input.Search)) items = items.Where(x => x.FullName.Contains(input.Search, StringComparison.OrdinalIgnoreCase) || x.StudentCode.Contains(input.Search, StringComparison.OrdinalIgnoreCase));
         var result = items.OrderBy(x => x.FullName, StringComparer.Ordinal).ThenBy(x => x.UserId).ToArray();
         return Results.Ok(Result("AVAILABLE", result.Skip((input.Page - 1) * input.PageSize).Take(input.PageSize).ToArray(), result.Length));
     }
