@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -221,7 +222,7 @@ public sealed class QuestTests(AdminApiFactory factory) : IClassFixture<AdminApi
             Period: null,
             CampusCode: "GLOBAL",
             Icon: "sparkles",
-            Deadline: "2026-12-15",
+            Deadline: DateTimeOffset.UtcNow.AddDays(1).ToString("O", CultureInfo.InvariantCulture),
             DueDate: null,
             Status: "published")
         { Criteria = new QuestCriteria("Academic", [1], factory.StudentPolicyVersion) };
