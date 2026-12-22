@@ -132,6 +132,20 @@ public static class ActivityBookingEndpoints
     private static int[] VenueIds(int? primary, IEnumerable<int> additional) =>
         primary.HasValue ? [primary.Value, .. additional] : [];
 
+    internal static async Task<object?> ForApplication(ActivityDbContext db, ActivityApplication application,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var booking = await db.Set<ActivityBooking>().Include(x => x.Activity).Include(x => x.Session).ThenInclude(x => x!.Activity)
+            .Include(x => x.Equipment).Include(x => x.AdditionalVenues)
+            .SingleOrDefaultAsync(x => x.ApplicationId == application.Id && x.ApplicationRevision == application.Revision, ct);
+        if (booking is null) return null;
+
+        var confirmedIds = VenueIds(booking.ConfirmedVenueId, booking.AdditionalVenues.Where(x => x.IsConfirmed).Select(x => x.VenueId));
+        var confirmedVenues = await db.Set<CampusVenue>().AsNoTracking().Where(x => confirmedIds.Contains(x.Id))
+            .OrderBy(x => x.Name).Select(x => x.Name).ToArrayAsync(ct);
+        return new { request = View(booking, now), confirmedVenues };
+    }
+
     private static int[] RequestedIds(int? legacy, int[]? ids)
     {
         var result = ids ?? (legacy.HasValue ? [legacy.Value] : []);

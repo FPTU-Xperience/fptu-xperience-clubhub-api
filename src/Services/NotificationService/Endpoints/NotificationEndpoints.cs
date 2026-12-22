@@ -21,6 +21,7 @@ public static class NotificationEndpoints
         notifications.MapPut("/{id:int}/read", MarkAsReadAsync);
         notifications.MapPut("/read-all", MarkAllAsReadAsync);
         notifications.MapNotificationInbox();
+        notifications.MapMobilePush();
     }
 
     private static async Task<IResult> GetNotificationAsync(

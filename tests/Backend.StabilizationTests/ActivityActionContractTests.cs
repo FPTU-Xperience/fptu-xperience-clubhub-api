@@ -109,8 +109,10 @@ public sealed partial class ActivityActionContractTests
         });
     }
 
-    [Fact]
-    public async Task ClosingReportReleasesAttendanceXpOnlyForConfirmedOutsideParticipants()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingReportReleasesAttendanceXpOnlyForConfirmedOutsideParticipants(bool withoutXp)
     {
         await using var f = await Fixture.Create();
         var (_, id) = await f.Approved();
@@ -120,6 +122,12 @@ public sealed partial class ActivityActionContractTests
         await f.WithDb(async db =>
         {
             var activity = await db.Activities.SingleAsync();
+            if (withoutXp)
+            {
+                var application = await db.Set<ActivityApplication>().SingleAsync();
+                var plan = JsonSerializer.Deserialize<ActivityApplicationInput>(application.ContentJson, ActivityActionHelpers.Json)!;
+                application.ContentJson = JsonSerializer.Serialize(plan with { WithoutXp = true }, ActivityActionHelpers.Json);
+            }
             activity.Status = ActivityStatuses.Completed;
             activity.UpdatedAtUtc = Instant;
             var session = new ActivitySession { ActivityId = id, SemesterId = "FA2026", SeriesId = Guid.NewGuid() };
@@ -168,6 +176,12 @@ public sealed partial class ActivityActionContractTests
         await f.WithDb(async db =>
         {
             var rows = await db.OutboxMessages.Where(x => x.EventType == ExperienceRoutingKeys.AttendanceVerified).ToDictionaryAsync(x => x.Id);
+            if (withoutXp)
+            {
+                Assert.Equal(ids.Count, rows.Count);
+                Assert.All(rows.Values, row => Assert.Equal("ClosingReportIneligible", row.Status));
+                return;
+            }
             Assert.Equal(OutboxMessageStatus.Pending, rows[ids[100]].Status);
             Assert.Equal("PARTICIPANT", JsonDocument.Parse(rows[ids[100]].Payload).RootElement.GetProperty("closingReportReviewRole").GetString());
             Assert.Equal(OutboxMessageStatus.Pending, rows[ids[101]].Status);
@@ -584,16 +598,21 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(ids, reopened.GetProperty("venueIds").EnumerateArray().Select(x => x.GetInt32()));
         var submitted = await Send(manager, HttpMethod.Post, $"{path}/submit", new { expectedVersion = 1 }, "rooms-submit");
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
-        var savedPoint = (await Json(submitted)).GetProperty("venueLocation").GetProperty("mapPoint");
+        var submittedPlan = await Json(submitted);
+        var savedPoint = submittedPlan.GetProperty("venueLocation").GetProperty("mapPoint");
         const string queuePath = "/api/activity-bookings/campuses/HAN/queue?weekOf=2026-10-19";
         var request = Assert.Single((await Json(await reviewer.GetAsync(queuePath))).EnumerateArray());
         var requestId = request.GetProperty("id").GetInt32();
+        Assert.Equal(requestId, submittedPlan.GetProperty("booking").GetProperty("request").GetProperty("id").GetInt32());
         Assert.Equal("PENDING", request.GetProperty("status").GetString());
         Assert.Equal(JsonValueKind.Null, request.GetProperty("sessionId").ValueKind);
         Assert.Equal(ids, request.GetProperty("requestedVenueIds").EnumerateArray().Select(x => x.GetInt32()));
         var decision = await Send(reviewer, HttpMethod.Put, $"/api/activity-bookings/{requestId}/decision",
             new { version = request.GetProperty("version").GetGuid(), venueIds = ids }, "confirm-before-approval");
         Assert.Equal(HttpStatusCode.OK, decision.StatusCode);
+        var reviewedBooking = (await Json(await manager.GetAsync(path))).GetProperty("booking");
+        Assert.Equal("CONFIRMED", reviewedBooking.GetProperty("request").GetProperty("venueStatus").GetString());
+        Assert.Equal(new[] { "Hội trường A", "Hội trường B" }, reviewedBooking.GetProperty("confirmedVenues").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(21.0124167, savedPoint.GetProperty("latitude").GetDouble());
         Assert.Equal(105.5252892, savedPoint.GetProperty("longitude").GetDouble());
         await f.WithDb(async db =>
@@ -797,13 +816,16 @@ public sealed partial class ActivityActionContractTests
         });
     }
 
-    [Fact]
-    public async Task FixedApplicationWithOnlyHostPinsPolicyAndDerivesFundingAndCapsAtSubmission()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FixedApplicationWithOnlyHostCanSubmitWithOrWithoutXp(bool withoutXp)
     {
         await using var f = await Fixture.Create();
         using var manager = f.Client(200);
         var payload = JsonSerializer.SerializeToNode(Payload())!;
         payload["fixedActionXp"] = true;
+        payload["withoutXp"] = withoutXp;
         payload["mapPoint"] = new JsonObject { ["latitude"] = 21.0, ["longitude"] = 105.0 };
         payload["location"] = "  FPTU Campus Hà Nội  ";
         payload["includeStaff"] = false;
@@ -827,6 +849,8 @@ public sealed partial class ActivityActionContractTests
         custom["contributionRole"] = "Contributor";
         custom["hasPeopleLimit"] = true;
         payload["actions"]!.AsArray().Add(custom);
+        if (withoutXp)
+            foreach (var action in payload["actions"]!.AsArray()) action!["basePoints"] = 0;
         var staffing = payload["staffing"]!.AsArray();
         staffing.RemoveAt(1);
         staffing[0]!["actionClientId"] = "lead";
@@ -850,8 +874,17 @@ public sealed partial class ActivityActionContractTests
             new { expectedVersion = 1 }, "fixed-submit");
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
         var result = await Json(submitted);
-        Assert.Equal(CampusPolicyVersion, result.GetProperty("policyVersion").GetGuid());
-        Assert.Equal(250m, result.GetProperty("rawBudget").GetDecimal());
+        Assert.Equal(withoutXp, result.GetProperty("withoutXp").GetBoolean());
+        if (withoutXp)
+        {
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("policyVersion").ValueKind);
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("rawBudget").ValueKind);
+        }
+        else
+        {
+            Assert.Equal(CampusPolicyVersion, result.GetProperty("policyVersion").GetGuid());
+            Assert.Equal(250m, result.GetProperty("rawBudget").GetDecimal());
+        }
         Assert.Equal(1, result.GetProperty("actions")[1].GetProperty("maxAwardCount").GetInt32());
         Assert.Equal(1, result.GetProperty("actions")[2].GetProperty("maxAwardCount").GetInt32());
         Assert.Equal(2, result.GetProperty("objectives").GetArrayLength());

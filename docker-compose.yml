@@ -316,6 +316,8 @@ services:
       Cors__AllowedOrigins__4: "https://*.fptux-legacy-ui.pages.dev"
       Cors__AdditionalOrigins: "${CORS_ADDITIONAL_ORIGINS:-}"
       ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=ClubReportHub_Notification;User Id=sa;Password=${SQL_PASSWORD:?SQL_PASSWORD is required};TrustServerCertificate=True;"
+      MobilePush__Enabled: "${MOBILE_PUSH_ENABLED:-false}"
+      MobilePush__ExpoAccessToken: "${MOBILE_PUSH_EXPO_ACCESS_TOKEN:-}"
       Jwt__Issuer: "ClubReportHub"
       Jwt__Audience: "ClubReportHub.Client"
       Jwt__SigningKey: "${JWT_SIGNING_KEY:?JWT_SIGNING_KEY is required}"
