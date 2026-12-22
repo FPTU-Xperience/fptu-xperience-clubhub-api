@@ -127,6 +127,8 @@ internal static class ActivityActionHelpers
     };
     internal static void Validate(ActivityApplicationInput value, bool submit, HttpContext http)
     {
+        Require(!value.WithoutXp || value.FixedActionXp && !value.RawBudget.HasValue && !value.PolicyVersion.HasValue && value.FundingAttributes is null,
+            400, "INVALID_UNSCORED_PLAN", "Use the activity plan without an XP reservation.");
         Require(value.MapPoint is null || (value.VenueIds is not { Length: > 0 }
             && double.IsFinite(value.MapPoint.Latitude) && double.IsFinite(value.MapPoint.Longitude)
             && value.MapPoint.Latitude is >= -90 and <= 90 && value.MapPoint.Longitude is >= -180 and <= 180),
@@ -171,7 +173,7 @@ internal static class ActivityActionHelpers
         foreach (var action in value.Actions!)
         {
             Require(!string.IsNullOrWhiteSpace(action.ClientId) && action.ClientId.Length <= 80 && ids.Add(action.ClientId)
-                && action.Name?.Length <= 200 && action.BasePoints is > 0 and <= 100000
+                && action.Name?.Length <= 200 && (value.WithoutXp ? action.BasePoints == 0 : action.BasePoints is > 0 and <= 100000)
                 && decimal.Round(action.BasePoints, 4) == action.BasePoints
                 && ContributionRoles.All.Contains(action.ContributionRole)
                 && action.ScaleSource is "ACTIVITY" or "OVERRIDE"
@@ -262,10 +264,11 @@ internal static class ActivityActionHelpers
             SnapshotJson = JsonSerializer.Serialize(snapshot, Json),
             CreatedAt = Now(http)
         });
-    internal static async Task<object> ApplicationResponse(ActivityDbContext db, ActivityApplication row, Scope scope, CancellationToken ct)
+    internal static async Task<object> ApplicationResponse(ActivityDbContext db, ActivityApplication row, Scope scope, HttpContext http, CancellationToken ct)
     {
         var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)!;
         var activityId = await db.Set<ActivityExecution>().Where(x => x.ApplicationId == row.Id).Select(x => (int?)x.ActivityId).SingleOrDefaultAsync(ct);
+        var booking = await ActivityBookingEndpoints.ForApplication(db, row, Now(http), ct);
         var reviewReason = await db.Set<ActivityApplicationHistory>().AsNoTracking()
             .Where(x => x.ApplicationId == row.Id && (x.Status == "REVISION_REQUESTED" || x.Status == "REJECTED"))
             .OrderByDescending(x => x.Version).Select(x => x.Reason).FirstOrDefaultAsync(ct);
@@ -287,6 +290,7 @@ internal static class ActivityActionHelpers
             content.Objectives,
             content.ObjectiveDetails,
             content.FixedActionXp,
+            content.WithoutXp,
             content.IncludeStaff,
             content.Location,
             content.MapPoint,
@@ -302,6 +306,7 @@ internal static class ActivityActionHelpers
             content.Recruitment,
             content.Staffing,
             activityId,
+            booking,
             content.RawBudget,
             content.PolicyVersion,
             content.FundingAttributes,

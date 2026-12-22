@@ -11,6 +11,7 @@ using NotificationService.Consumers;
 using NotificationService.Data;
 using NotificationService.Endpoints;
 using NotificationService.Models;
+using NotificationService.Push;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -33,6 +34,12 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
     return ConnectionMultiplexer.Connect(config);
 });
 builder.Services.AddHostedService<RedisStreamNotificationConsumer>();
+builder.Services.AddHttpClient<ExpoPushClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.MaxResponseContentBufferSize = 65536;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHostedService<MobilePushWorker>();
 builder.Services.AddClubAccessClient(builder.Configuration);
 builder.Services.AddClubReportJwt(builder.Configuration, builder.Environment);
 builder.Services.AddEndpointsApiExplorer();

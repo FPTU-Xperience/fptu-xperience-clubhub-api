@@ -31,11 +31,17 @@ internal static class ClosingReportXpGate
     internal static async Task ReleaseAsync(ClubActivity activity, DateTimeOffset lockedAt,
         ActivityDbContext db, ClubExperienceAuthorityClient clubs, CancellationToken ct)
     {
+        var applicationContent = await (from execution in db.Set<ActivityExecution>().AsNoTracking()
+            join application in db.Set<ActivityApplication>().AsNoTracking() on execution.ApplicationId equals application.Id
+            where execution.ActivityId == activity.Id
+            select application.ContentJson).SingleOrDefaultAsync(ct);
+        var withoutXp = applicationContent is not null
+            && JsonSerializer.Deserialize<ActivityApplicationInput>(applicationContent, Json)?.WithoutXp == true;
         var fixedPlan = string.IsNullOrWhiteSpace(activity.ScoringSnapshotJson) ? null
             : JsonSerializer.Deserialize<ExperienceSourceSnapshot>(activity.ScoringSnapshotJson, Json);
-        if (fixedPlan?.UsesFixedActionXp == true && activity.FundingReservationId.HasValue)
+        if (withoutXp || fixedPlan?.UsesFixedActionXp == true && activity.FundingReservationId.HasValue)
         {
-            await QueueFixedActionsAsync(activity, fixedPlan, lockedAt, db, ct);
+            if (!withoutXp) await QueueFixedActionsAsync(activity, fixedPlan!, lockedAt, db, ct);
             var heldEvents = await (from link in db.Set<ActivityHeldXp>()
                 join row in db.OutboxMessages on link.EventId equals row.Id
                 where link.ActivityId == activity.Id && row.Status == Held

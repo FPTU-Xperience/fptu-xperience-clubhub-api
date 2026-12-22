@@ -51,13 +51,13 @@ public static class ActivityApplicationEndpoints
                 UpdatedAt = Now(http)
             };
             db.Add(row); await db.SaveChangesAsync(ct); History(db, row, http);
-            return Results.Json(await ApplicationResponse(db, row, scope, ct), statusCode: 201);
+            return Results.Json(await ApplicationResponse(db, row, scope, http, ct), statusCode: 201);
         }, ct);
     }
     private static async Task<IResult> Get(int id, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
         var row = await Find(id, db, ct); var scope = await ReadScope(row, http, ct);
-        return Results.Ok(await ApplicationResponse(db, row, scope, ct));
+        return Results.Ok(await ApplicationResponse(db, row, scope, http, ct));
     }
     private static async Task<IResult> GetByActivity(int activityId, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
@@ -73,7 +73,7 @@ public static class ActivityApplicationEndpoints
         Require(application.ClubId == activity.ClubId && application.CampusCode == scope.Club.CampusCode, 409,
             "APPLICATION_SCOPE_CHANGED", "The linked application must be reconciled.");
         return Results.Ok(new { activity = activityView, applicationId = application.Id,
-            application = await ApplicationResponse(db, application, scope, ct) });
+            application = await ApplicationResponse(db, application, scope, http, ct) });
     }
     private static async Task<IResult> List(int clubId, string? status, string? semesterId, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
     {
@@ -92,7 +92,7 @@ public static class ActivityApplicationEndpoints
         if (status is not null) query = query.Where(x => x.Status == status);
         var total = await query.CountAsync(ct);
         var rows = await query.OrderByDescending(x => x.Id).Skip((index - 1) * size).Take(size).ToArrayAsync(ct);
-        var items = new List<object>(); foreach (var row in rows) items.Add(await ApplicationResponse(db, row, scope, ct));
+        var items = new List<object>(); foreach (var row in rows) items.Add(await ApplicationResponse(db, row, scope, http, ct));
         return Results.Ok(new { items, page = index, pageSize = size, totalItems = total, totalPages = (int)Math.Ceiling(total / (double)size) });
     }
     private static async Task<IResult> ReviewQueue(string? semesterId, int? page, int? pageSize, HttpContext http, ActivityDbContext db, CancellationToken ct)
@@ -222,7 +222,7 @@ public static class ActivityApplicationEndpoints
                 ? updated : ApplyActivityType(updated), Json);
             row.SemesterId = semester.SemesterCode;
             row.Version++; row.UpdatedAt = Now(http); History(db, row, http);
-            return Results.Ok(await ApplicationResponse(db, row, scope, ct));
+            return Results.Ok(await ApplicationResponse(db, row, scope, http, ct));
         }, ct);
     }
     private static async Task<IResult> Submit(int id, HttpContext http, ActivityDbContext db, CancellationToken ct)
@@ -240,20 +240,21 @@ public static class ActivityApplicationEndpoints
             content = await ResolveVenues(content, row.CampusCode, db, ct);
             Validate(content, true, http); await Semester(content, http, ct);
             if (content.FixedActionXp)
+                content = content with { Actions = content.Actions!.Select(action => action with
+                {
+                    ExpectedOccurrencesPerPerson = 1, MaxAwardsPerPerson = 1, MaxAwardCount = action.ExpectedPeople
+                }).ToArray() };
+            if (content.FixedActionXp && !content.WithoutXp)
             {
                 Require(content.ActivityType is not null, 400, "ACTIVITY_TYPE_REQUIRED", "Chọn loại hoạt động trước khi gửi duyệt.");
                 var policyVersion = await http.RequestServices.GetRequiredService<ExperienceAuthorityClient>()
                     .CurrentPolicyVersionAsync(row.SemesterId, http, ct);
                 Require(policyVersion.HasValue, 400, "RAW_POLICY_REQUIRED", "Học kỳ hiện tại chưa có chính sách XP có hiệu lực. Bạn vẫn có thể lưu bản nháp.");
-                var actions = content.Actions!.Select(action => action with
-                {
-                    ExpectedOccurrencesPerPerson = 1, MaxAwardsPerPerson = 1, MaxAwardCount = action.ExpectedPeople
-                }).ToArray();
-                var budget = actions.Sum(action => action.BasePoints * action.ExpectedPeople);
+                var budget = content.Actions!.Sum(action => action.BasePoints * action.ExpectedPeople);
                 Require(budget is > 0 and <= 1_000_000_000, 400, "INVALID_RAW_FUNDING_PLAN", "Tổng XP dự kiến phải lớn hơn 0 và tối đa 1 tỷ XP.");
                 content = content with
                 {
-                    PolicyVersion = policyVersion, RawBudget = budget, Actions = actions,
+                    PolicyVersion = policyVersion, RawBudget = budget,
                     FundingAttributes = new ContributionAttributes("T1", "Participant", content.Scale!, "None", [new PillarWeight(content.ActivityType!, 1m)])
                 };
             }
@@ -262,7 +263,8 @@ public static class ActivityApplicationEndpoints
             if (row.Status == "REVISION_REQUESTED") row.Revision++;
             row.Status = "SUBMITTED"; row.Version++; row.UpdatedAt = Now(http); History(db, row, http);
             await ActivityBookingEndpoints.QueueApplicationBooking(db, row, content, scope.Club.Name, http, ct);
-            return Results.Ok(await ApplicationResponse(db, row, scope, ct));
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(await ApplicationResponse(db, row, scope, http, ct));
         }, ct);
     }
     private static async Task<IResult> Review(int id, HttpContext http, ActivityDbContext db, CancellationToken ct)
@@ -393,7 +395,8 @@ public static class ActivityApplicationEndpoints
                 await ActivityBookingEndpoints.CompleteApplicationBookingReview(db, row, null, http, ct);
             }
             row.Status = input.Decision; row.Version++; row.UpdatedAt = Now(http); History(db, row, http, input.Reason?.Trim());
-            return Results.Ok(await ApplicationResponse(db, row, scope, ct));
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(await ApplicationResponse(db, row, scope, http, ct));
         }, ct);
     }
     private static async Task<IResult> GetHistory(int id, HttpContext http, ActivityDbContext db, CancellationToken ct)
