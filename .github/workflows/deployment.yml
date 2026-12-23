@@ -70,10 +70,14 @@ jobs:
                    (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityClosingPolicy WHERE CampusCode='HCM') closingPolicies,
                    (SELECT COUNT(*) FROM Quests WHERE CampusCode='HCM') campusQuests,
                    (SELECT COUNT(*) FROM CampusRewards WHERE CampusCode='HCM') campusRewards,
+                   (SELECT COUNT(*) FROM SelfDeclarations) selfDeclarations,
+                   (SELECT COUNT(*) FROM VerificationAssignments) verificationAssignments,
+                   (SELECT COUNT(*) FROM QuestParticipants) questParticipants,
                    (SELECT COUNT(*) FROM ClubRewardRedemptions) rewardRedemptions,
                    (SELECT COUNT(*) FROM XpLedgerEntries) xpLedgerEntries,
                    (SELECT COUNT(*) FROM RawFundingAccount) fundingAccounts,
-                   (SELECT COUNT(*) FROM RawFundingReservation) fundingReservations
+                   (SELECT COUNT(*) FROM RawFundingReservation) fundingReservations,
+                   (SELECT COUNT(*) FROM ClubReportHub_Report.dbo.ReportingDeadlines WHERE IsActive=1) activeReportingDeadlines
                    FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             SELECT (SELECT CampusCode campus,COUNT(*) accounts
                    FROM ClubReportHub_Auth.dbo.Users GROUP BY CampusCode FOR JSON PATH,ROOT('accountCampus'));
@@ -114,6 +118,16 @@ jobs:
             SELECT (SELECT Status status,COUNT(*) records FROM ActivityApplication WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('activityApplications'));
             SELECT (SELECT Status status,COUNT(*) records FROM ActivityBooking WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('bookings'));
             SELECT (SELECT Status status,COUNT(*) records FROM ActivityClosingReport GROUP BY Status FOR JSON PATH,ROOT('closingReports'));
+            SELECT (SELECT PublicationStatus publicationState,Status status,COUNT(*) records FROM Activities
+                   GROUP BY PublicationStatus,Status FOR JSON PATH,ROOT('activityStates'));
+            SELECT (SELECT COUNT(DISTINCT CASE WHEN t.Enabled=1 THEN t.ActivityId END) contests,
+                   COUNT(DISTINCT r.ActivityId) activitiesWithGallery,
+                   SUM(CASE WHEN r.Id IS NULL THEN 0 ELSE 1 END) galleryImages
+                   FROM Activities a LEFT JOIN ActivityContests t ON t.ActivityId=a.Id
+                   LEFT JOIN ActivityResource r ON r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL
+                   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT IsBookable bookable,CampusCode campus,COUNT(*) venues FROM CampusVenue
+                   GROUP BY IsBookable,CampusCode FOR JSON PATH,ROOT('venueScope'));
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
