@@ -52,13 +52,50 @@ jobs:
             query=r'''
             USE ClubReportHub_Club;
             SET NOCOUNT ON;
-            DECLARE @uid int=(SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Email=N'cuongnkce161131@fpt.edu.vn' AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0);
-            DECLARE @now datetimeoffset=SYSUTCDATETIME();
-            SELECT (SELECT @uid uid,(SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM') total,(SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM' AND IsActive=1 AND DeletedAtUtc IS NULL) active,(SELECT COUNT(*) FROM Clubs c WHERE CampusCode='HCM' AND EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.IsActive=1)) owned FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT c.Id id,c.Code code,c.Name name,JSON_QUERY((SELECT m.Id id,m.Role role,m.Status status,m.IsDeleted deleted FROM ClubMemberships m WHERE m.ClubId=c.Id AND m.UserId=@uid FOR JSON PATH)) membership,
-            IIF(EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.ManagerUserId=@uid AND a.IsActive=1),1,0) owner,
-            JSON_QUERY((SELECT v.Status status,v.[From] start,v.Until finish FROM ClubViceAppointment v WHERE v.ClubId=c.Id AND v.UserId=@uid FOR JSON PATH)) vice
-            FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE EXISTS(SELECT 1 FROM ClubMemberships m WHERE m.ClubId=c.Id AND m.UserId=@uid) OR EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.ManagerUserId=@uid AND a.IsActive=1) OR EXISTS(SELECT 1 FROM ClubViceAppointment a WHERE a.ClubId=c.Id AND a.UserId=@uid);
+            SET QUOTED_IDENTIFIER ON;
+            SET XACT_ABORT ON;
+            SET LOCK_TIMEOUT 8000;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@until datetimeoffset,@user int,@name nvarchar(200),@email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn',@roster uniqueidentifier,@rosterVersion uniqueidentifier,@semester varchar(20);
+            SET @until=DATEADD(day,90,@now);
+            SELECT @user=Id,@name=FullName FROM ClubReportHub_Auth.dbo.Users WHERE Email=@email AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0;
+            SELECT @semester=s.SemesterCode,@roster=r.RevisionId,@rosterVersion=r.Version FROM ClubReportHub_Admin.dbo.Semesters s JOIN ClubReportHub_Admin.dbo.SemesterRoster r ON r.SemesterId=s.Id AND r.CampusCode='HCM' JOIN ClubReportHub_Admin.dbo.SemesterRosterRow a ON a.RevisionId=r.RevisionId AND a.UserId=@user AND a.Email=@email AND a.Active=1 WHERE s.IsActive=1;
+            IF @user IS NULL OR @roster IS NULL THROW 51000,'Seed: active HCM roster entry missing',1;
+            SELECT DISTINCT c.Id,c.Code INTO #except FROM Clubs c WITH(UPDLOCK,HOLDLOCK)
+            WHERE CampusCode='HCM' AND (EXISTS(SELECT 1 FROM ClubMemberships m WHERE m.ClubId=c.Id AND m.UserId=@user AND m.IsDeleted=0 AND m.Status='Approved')
+             OR EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.ManagerUserId=@user AND a.IsActive=1));
+            IF (SELECT COUNT(*) FROM #except)<>2 THROW 51000,'Seed: two existing approved roles expected',1;
+            SELECT c.Id clubId,c.Code INTO #target FROM Clubs c WITH(UPDLOCK,HOLDLOCK)
+            WHERE c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL AND NOT EXISTS(SELECT 1 FROM #except x WHERE x.Id=c.Id);
+            IF (SELECT COUNT(*) FROM #target)<>86 OR EXISTS(SELECT 1 FROM ClubViceAppointment a JOIN #target t ON t.clubId=a.ClubId WHERE a.UserId=@user AND (a.Status='PENDING' OR (a.Status='APPROVED' AND a.Until>@now)))
+            THROW 51000,'Seed: stage scope or vice appointments changed',1;
+            IF EXISTS(SELECT 1 FROM ClubMemberships m JOIN #target t ON m.ClubId=t.clubId WHERE m.UserId=@user AND m.IsDeleted=0)
+            THROW 51000,'Seed: existing non-approved membership needs preserved history',1;
+            DECLARE @seedReason nvarchar(200)=N'Bổ nhiệm mẫu để kiểm thử phó chủ nhiệm tại HCM Stage 1.';
+            INSERT ClubMemberships(ClubId,UserId,FullName,Role,Status,RequestMessage,Reason,RequestedAtUtc,ReviewedAtUtc,ReviewedByUserId,AcceptedClubRules,CommittedToParticipate,Email,ConcurrencyToken,ConsentedAtUtc,SemesterId,Source,RosterCampusCode,RosterRevisionId,RosterVersion,AdditionalInfoJson)
+            SELECT clubId,@user,@name,'MEMBER','Approved',@seedReason,@seedReason,@now,@now,0,1,1,@email,NEWID(),@now,@semester,'APPLICATION','HCM',@roster,@rosterVersion,'{"source":"HCM_STAGE1_VICE_DEMO"}' FROM #target;
+            IF @@ROWCOUNT<>86 THROW 51000,'Seed: wrong vice membership count',1;
+            SELECT NEWID() id,t.clubId,m.Id membershipId,NEWID() version INTO #appointments
+            FROM #target t JOIN ClubMemberships m ON m.ClubId=t.clubId AND m.UserId=@user AND m.IsDeleted=0 AND m.Status='Approved';
+            INSERT ClubViceAppointment(Id,ClubId,MembershipId,UserId,MemberName,ProposedBy,ProposedAt,Status,Version,[From],Until)
+            SELECT id,clubId,membershipId,@user,@name,0,@now,'APPROVED',version,@now,@until FROM #appointments;
+            INSERT ClubGovernanceLeadershipEvent(Id,AppointmentId,ActorId,Action,Reason,At,SnapshotJson)
+            SELECT NEWID(),p.id,0,'LEADERSHIP_APPROVED',@seedReason,@now,
+            (SELECT p.id id,p.clubId clubId,p.membershipId membershipId,@user userId,@name memberName,0 proposedBy,@now proposedAt,'APPROVED' status,p.version version,@now effectiveFromUtc,@until effectiveUntilUtc FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
+            FROM #appointments p;
+            INSERT ClubGovernanceAuditEvent(Id,ClubId,ActorId,ActorName,MembershipId,UserId,Source,Action,Reason,At,PayloadJson)
+            SELECT NEWID(),p.clubId,0,N'Hệ thống · seed HCM Stage 1',p.membershipId,@user,'LEADERSHIP','LEADERSHIP_APPROVED',@seedReason,@now,
+            (SELECT p.id appointmentId,p.version version,@now effectiveFromUtc,@until effectiveUntilUtc FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
+            FROM #appointments p;
+            UPDATE c SET ConcurrencyToken=NEWID() FROM Clubs c JOIN #target t ON t.clubId=c.Id;
+            IF (SELECT COUNT(*) FROM ClubViceAppointment a JOIN #appointments p ON p.id=a.Id JOIN ClubMemberships m ON m.Id=a.MembershipId AND m.UserId=a.UserId AND m.ClubId=a.ClubId AND m.Status='Approved' WHERE a.Status='APPROVED' AND a.UserId=@user AND a.[From]<=@now AND a.Until>@now)<>86
+             OR EXISTS(SELECT 1 FROM ClubViceAppointment a JOIN #appointments p ON p.id=a.Id JOIN #except x ON x.Id=a.ClubId)
+            THROW 51000,'Seed: verify vice assignments failed',1;
+            SELECT (SELECT @user userId,86 approvedVice,@until expiresAt,JSON_QUERY((SELECT Id id,Code code FROM #except FOR JSON PATH)) kept FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            ROLLBACK TRANSACTION;
+            SELECT (SELECT @@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
