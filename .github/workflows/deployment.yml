@@ -1,10 +1,10 @@
-name: HCM postflight
+name: Apply HCM demo data once
 
 on:
   workflow_dispatch:
     inputs:
-      inventory_demo:
-        description: Read-only HCM postflight
+      apply_hcm_20261223:
+        description: Replace cross-campus demo transactions, preserve login and clubs, move seven clubs and seed HCM
         type: boolean
         default: false
 
@@ -22,10 +22,10 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read back committed HCM data and recommendation eligibility
+      - name: Validate backups, update demo data and check invariants
         uses: appleboy/ssh-action@v1.0.3
         env:
-          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
+          APPLY_HCM: ${{ inputs.apply_hcm_20261223 && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -33,7 +33,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: APPLY_HCM
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -63,7 +63,7 @@ jobs:
             def environment(info):
                 return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
 
-            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
+            if os.environ.get('APPLY_HCM')!='true': raise SystemExit(0)
             media=environment(inspect('clubreporthub-auth'))
             print(json.dumps(dict(r2=all(media.get('Media__R2__'+x) for x in ['Endpoint','Bucket','AccessKeyId','SecretAccessKey']),standard=media.get('Media__R2__PublicOrigin','').rstrip('/')=='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev',disk=shutil.disk_usage('/').free//1048576)))
             sample={}
@@ -80,6 +80,21 @@ jobs:
                 if result.returncode: raise SystemExit(1)
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
+            USE ClubReportHub_Admin;
+            SET XACT_ABORT ON;
+            SET QUOTED_IDENTIFIER ON;
+            BEGIN TRANSACTION;
+            DECLARE @choices TABLE (num int,code varchar(24),offsetDays int);
+            INSERT @choices VALUES(80,'HCM-MEC',1),(80,'HCM-FAC',2),(80,'HCM-CSG',3),(79,'HCM-HNF',1),(79,'HCM-FIA',2),(78,'HCM-FFC',1),(78,'HCM-FBC',2),(77,'HCM-SITI',1),(77,'FPT-VOL',2),(76,'HCM-JSC',1),(76,'HCM-FPS',2),(75,'HCM-BEC',1),(75,'HCM-HNF',2);
+            INSERT DiscoveryInteractions(UserId,EventId,EntityKind,EntityId,Action,OccurredAtUtc,TagIdsJson)
+            SELECT u.Id,NEWID(),'club',c.Id,'click',DATEADD(day,-d.offsetDays,SYSUTCDATETIME()),
+            CONCAT('["experience:',JSON_VALUE(c.TagSelectionJson,'$.experience[0]'),'","custom:',LOWER(CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varchar(200),UPPER(JSON_VALUE(c.TagSelectionJson,'$.custom[0]')) COLLATE Latin1_General_100_BIN2_UTF8)),2)),'"]')
+            FROM @choices d JOIN ClubReportHub_Auth.dbo.Users u ON u.Username=CONCAT('fulldemo.student0',d.num) AND u.CampusCode='HCM'
+            JOIN ClubReportHub_Club.dbo.Clubs c ON c.Code=d.code AND c.CampusCode='HCM' AND c.CoverImageUrl LIKE '%/campus/hcm/launch-261223/%'
+            WHERE NOT EXISTS(SELECT 1 FROM DiscoveryInteractions x WHERE x.UserId=u.Id AND x.EntityKind='club' AND x.EntityId=c.Id AND x.Action='click');
+            IF EXISTS(SELECT 1 FROM DiscoveryInteractions x JOIN ClubReportHub_Auth.dbo.Users u ON x.UserId=u.Id WHERE u.Username LIKE 'fulldemo.student0%' AND u.CampusCode='HCM' AND ISJSON(x.TagIdsJson)<>1) THROW 51000,'Launch: bad tag data',1;
+            COMMIT;
+            SELECT (SELECT COUNT(*) demoEngagement, COUNT(DISTINCT x.UserId) demoStudents FROM DiscoveryInteractions x JOIN ClubReportHub_Auth.dbo.Users u ON x.UserId=u.Id WHERE u.Username LIKE 'fulldemo.student0%' AND u.CampusCode='HCM' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Club;
             SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) clubs FROM Clubs GROUP BY CampusCode) z;
             SELECT (SELECT Code clubCode,CampusCode campus,(SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND a.ClubId=c.Id AND u.CampusCode<>c.CampusCode) otherCampusManagers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE Code IN('BB','6AP','FPT-TECH','FPT-AI','FPT-VOL','CLBTEST1','YUGIOHCLUB');
@@ -97,6 +112,15 @@ jobs:
             from urllib.request import Request,urlopen
             import json,os
             data=##DATA##
+            from pymongo import MongoClient
+            from datetime import datetime,timezone
+            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
+                store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
+                row=store.find_one({'userId':data['demoProbe'],'semesterId':'FALL2026'}) or {}
+                feed=row.get('feed') or {}
+                student=(feed.get('students') or [{}])[0]
+                print(json.dumps(dict(at=feed.get('asOf'),now=datetime.now(timezone.utc).isoformat(),dirty=row.get('dirty'),clubs=len(feed.get('clubs',[])),activities=len(feed.get('activities',[])),signals=len(student.get('tagAffinities',{})),warnings=(row.get('result') or {}).get('warnings',[])[:4],fresh=store.count_documents({'dirty':False,'resultExpiresAt':{'$gt':datetime.now(timezone.utc)}})),default=str))
+
             for kind, key in (('activities','actIds'),('clubs','clubIds')):
                 url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['demoProbe'])+'?semesterId=FALL2026&type='+kind
                 try:
@@ -111,4 +135,5 @@ jobs:
             for line in response.stdout.splitlines():
                 if line.startswith('{'):print(json.dumps(json.loads(line)))
             print(json.dumps(dict(probeExit=response.returncode)))
+
             PY
