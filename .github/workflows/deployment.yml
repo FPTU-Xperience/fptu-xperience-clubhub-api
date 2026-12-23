@@ -108,6 +108,25 @@ jobs:
                     store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
                     row=store.find_one({'userId':data['demoProbe'],'semesterId':'FALL2026'}) or {}
                     feed=row.get('feed') or {}
+                    if row.get("dirty"):
+                        from recommendation_engine.engine import recommend
+                        from recommendation_engine.validation import ValidationError, candidate
+                        import traceback
+                        dbg=dict(student=person["n"],lastError=row.get("lastError"),needsFeed=row.get("needsFeed"))
+                        try:
+                            recomputed=recommend(feed,evaluated_at=datetime.now(timezone.utc).isoformat())
+                            dbg["calculation"]="ok"
+                        except Exception as ex:
+                            dbg["error"]=type(ex).__name__
+                            if isinstance(ex,ValidationError): dbg["reason"]=str(ex)[:115]
+                            dbg["lines"]=[(x.name,x.lineno) for x in traceback.extract_tb(ex.__traceback__)[-5:]]
+                            for k in ("club","activity"):
+                                bad=[]
+                                for item in feed["clubs" if k=="club" else "activities"]:
+                                    try: candidate(item,k)
+                                    except Exception: bad.append(item["id"])
+                                dbg[k+"Bad"]=bad[:10]
+                        print(json.dumps(dbg))
                     student=(feed.get('students') or [{}])[0]
                     print(json.dumps(dict(student=person["n"],at=feed.get('asOf'),now=datetime.now(timezone.utc).isoformat(),dirty=row.get('dirty'),clubs=len(feed.get('clubs',[])),activities=len(feed.get('activities',[])),signals=len(student.get('tagAffinities',{})),warnings=(row.get('result') or {}).get('warnings',[])[:4],fresh=store.count_documents({'dirty':False,'resultExpiresAt':{'$gt':datetime.now(timezone.utc)}})),default=str))
 
