@@ -52,82 +52,26 @@ jobs:
             query=r'''
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 8000;
-            DECLARE @now datetimeoffset=SYSUTCDATETIME();
-
             USE ClubReportHub_Admin;
-            SELECT (SELECT SemesterCode code,StartDate starts,EndDate ends,IsActive active,
-                   IIF(IsActive=1 AND @now BETWEEN StartDate AND EndDate,1,0) inEffect
-                   FROM Semesters WHERE IsActive=1 OR EndDate>=@now ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
-            SELECT (SELECT s.SemesterCode semester,COUNT(r.UserId) activeRosterMembers
-                   FROM Semesters s LEFT JOIN SemesterRoster h ON h.SemesterId=s.Id AND h.CampusCode='HCM'
-                   LEFT JOIN SemesterRosterRow r ON r.RevisionId=h.RevisionId AND r.CampusCode='HCM' AND r.Active=1
-                   WHERE s.IsActive=1 OR s.EndDate>=@now GROUP BY s.SemesterCode FOR JSON PATH,ROOT('roster'));
-            SELECT (SELECT SemesterId semester,Environment environment,Scope scope,COUNT(*) versions
-                   FROM ApprovedExperiencePolicies GROUP BY SemesterId,Environment,Scope FOR JSON PATH,ROOT('approvedPolicyVersions'));
-            SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue WHERE CampusCode='HCM' AND IsBookable=1) bookableVenues,
-                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1) equipmentTypes,
-                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusBookingPolicy WHERE CampusCode='HCM') bookingPolicies,
-                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityClosingPolicy WHERE CampusCode='HCM') closingPolicies,
-                   (SELECT COUNT(*) FROM Quests WHERE CampusCode='HCM') campusQuests,
-                   (SELECT COUNT(*) FROM CampusRewards WHERE CampusCode='HCM') campusRewards,
-                   (SELECT COUNT(*) FROM SelfDeclarations) selfDeclarations,
-                   (SELECT COUNT(*) FROM VerificationAssignments) verificationAssignments,
-                   (SELECT COUNT(*) FROM QuestParticipants) questParticipants,
-                   (SELECT COUNT(*) FROM ClubRewardRedemptions) rewardRedemptions,
-                   (SELECT COUNT(*) FROM XpLedgerEntries) xpLedgerEntries,
-                   (SELECT COUNT(*) FROM RawFundingAccount) fundingAccounts,
-                   (SELECT COUNT(*) FROM RawFundingReservation) fundingReservations,
-                   (SELECT COUNT(*) FROM ClubReportHub_Report.dbo.ReportingDeadlines WHERE IsActive=1) activeReportingDeadlines
-                   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT CampusCode campus,COUNT(*) accounts
-                   FROM ClubReportHub_Auth.dbo.Users GROUP BY CampusCode FOR JSON PATH,ROOT('accountCampus'));
-            SELECT (SELECT r.Name role,COUNT(DISTINCT u.Id) activeAccounts
-                   FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id
-                   JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
-                   WHERE u.CampusCode='HCM' AND u.IsActive=1 AND u.IsLocked=0 GROUP BY r.Name FOR JSON PATH,ROOT('activeRoles'));
-            SELECT (SELECT Status status,COUNT(*) records FROM SelfDeclarations GROUP BY Status FOR JSON PATH,ROOT('declarations'));
-
-            USE ClubReportHub_Club;
-            SELECT (SELECT COUNT(*) clubCount,
-                   SUM(IIF(NULLIF(LTRIM(RTRIM(c.Description)),N'') IS NULL,1,0)) noDescription,
-                   SUM(IIF(NULLIF(c.CoverImageUrl,N'') IS NULL,1,0)) noCover,
-                   SUM(IIF(NULLIF(c.LogoUrl,N'') IS NULL,1,0)) noLogo,
-                   SUM(IIF(a.ClubId IS NULL,1,0)) withoutActiveManagerAssignment,
-                   SUM(IIF(g.ClubId IS NULL,1,0)) withoutPublishedClubReward
-                   FROM Clubs c
-                   LEFT JOIN (SELECT DISTINCT ClubId FROM ClubManagerAssignments WHERE IsActive=1) a ON a.ClubId=c.Id
-                   LEFT JOIN (SELECT DISTINCT ClubId FROM ClubReportHub_Admin.dbo.ClubRewards WHERE Status='PUBLISHED') g ON g.ClubId=c.Id
-                   WHERE c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT Code clubCode,Name clubName FROM Clubs c
-                   WHERE c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL
-                   AND NOT EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.IsActive=1)
-                   ORDER BY Code FOR JSON PATH,ROOT('clubsMissingManager'));
-            SELECT (SELECT Status status,COUNT(*) records FROM ClubCreationApplications GROUP BY Status FOR JSON PATH,ROOT('formationApplications'));
-            SELECT (SELECT Status status,COUNT(*) records FROM ClubMemberships WHERE IsDeleted=0 GROUP BY Status FOR JSON PATH,ROOT('memberships'));
-
-            USE ClubReportHub_Activity;
-            SELECT (SELECT COUNT(*) activities,
-                   SUM(IIF(a.EndTimeUtc<=@now,1,0)) ended,
-                   SUM(IIF(a.StartTimeUtc<=@now AND a.EndTimeUtc>@now,1,0)) live,
-                   SUM(IIF(a.StartTimeUtc>@now,1,0)) upcoming,
-                   (SELECT COUNT(*) FROM ActivityParticipants) registrations,
-                   (SELECT COUNT(*) FROM ActivityAttendances) checkIns,
-                   (SELECT COUNT(DISTINCT ActivityId) FROM ActivityAttendances) activitiesWithCheckIns,
-                   (SELECT COUNT(*) FROM ActivityHeldXp) heldXpRows
-                   FROM Activities a WHERE a.PublicationStatus='PUBLISHED' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT Status status,COUNT(*) records FROM ActivityApplication WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('activityApplications'));
-            SELECT (SELECT Status status,COUNT(*) records FROM ActivityBooking WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('bookings'));
-            SELECT (SELECT Status status,COUNT(*) records FROM ActivityClosingReport GROUP BY Status FOR JSON PATH,ROOT('closingReports'));
-            SELECT (SELECT PublicationStatus publicationState,Status status,COUNT(*) records FROM Activities
-                   GROUP BY PublicationStatus,Status FOR JSON PATH,ROOT('activityStates'));
-            SELECT (SELECT COUNT(DISTINCT CASE WHEN t.Enabled=1 THEN t.ActivityId END) contests,
-                   COUNT(DISTINCT r.ActivityId) activitiesWithGallery,
-                   SUM(CASE WHEN r.Id IS NULL THEN 0 ELSE 1 END) galleryImages
-                   FROM Activities a LEFT JOIN ActivityContests t ON t.ActivityId=a.Id
-                   LEFT JOIN ActivityResource r ON r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL
-                   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT IsBookable bookable,CampusCode campus,COUNT(*) venues FROM CampusVenue
-                   GROUP BY IsBookable,CampusCode FOR JSON PATH,ROOT('venueScope'));
+            SELECT (SELECT SemesterCode code,StartDate starts,EndDate ends,IsActive active,Threshold threshold,XpPerLevel xpPerLevel
+             FROM Semesters ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
+            SELECT (SELECT SemesterId semester,CampusCode campus,Granted grantPerWallet,COUNT(*) wallets,SUM(Available) available
+             FROM RawFundingAccount GROUP BY SemesterId,CampusCode,Granted FOR JSON PATH,ROOT('fundingBaseline'));
+            SELECT (SELECT Scope scope,Environment environment,BenchmarkId benchmark,
+             JSON_VALUE(SnapshotJson,'$.policy.startDate') startDate,JSON_VALUE(SnapshotJson,'$.policy.endDate') endDate,
+             JSON_VALUE(SnapshotJson,'$.indexFormulaVersion') formula
+             FROM ApprovedExperiencePolicies WHERE SemesterId='FALL2026' FOR JSON PATH,ROOT('baselinePolicies'));
+            SELECT (SELECT COUNT(*) eligibleRosterRows
+             FROM SemesterRoster s JOIN Semesters t ON t.Id=s.SemesterId JOIN SemesterRosterRow r ON r.RevisionId=s.RevisionId
+             JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=r.UserId
+             WHERE t.SemesterCode='FALL2026' AND r.Active=1 AND s.CampusCode='HCM' AND r.CampusCode='HCM'
+             AND u.CampusCode='HCM' AND u.IsActive=1 AND u.IsLocked=0 AND u.Email=r.Email FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            BACKUP DATABASE ClubReportHub_Admin TO DISK=N'/var/opt/mssql/data/hcm_spring2027_before_bootstrap_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_spring2027_before_bootstrap_Admin.bak' WITH CHECKSUM;
+            SELECT N'{"backupVerified":"Admin"}';
+            BACKUP DATABASE ClubReportHub_Report TO DISK=N'/var/opt/mssql/data/hcm_spring2027_before_bootstrap_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_spring2027_before_bootstrap_Report.bak' WITH CHECKSUM;
+            SELECT N'{"backupVerified":"Report"}';
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
