@@ -1,10 +1,10 @@
-name: HCM rehearsal
+name: HCM media
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Validate links on private restore and roll back
+        description: Publish the approved club posters and verify every public URL
         type: boolean
         default: false
 
@@ -22,9 +22,25 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Verify HCM data on restored copies
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/hcm-launch-261223
+      - name: Stage approved WebP assets
+        if: inputs.inventory_demo
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          source: "ops/hcm-launch-261223/*.webp"
+          target: "/tmp/hcm-launch-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Verify media on R2
         uses: appleboy/ssh-action@v1.0.3
         env:
+          RUN_KEY: "${{ github.run_id }}-${{ github.run_attempt }}"
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -33,7 +49,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: INVENTORY_DEMO,RUN_KEY
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -66,379 +82,130 @@ jobs:
             if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
             media=environment(inspect('clubreporthub-auth'))
             print(json.dumps(dict(r2=all(media.get('Media__R2__'+x) for x in ['Endpoint','Bucket','AccessKeyId','SecretAccessKey']),standard=media.get('Media__R2__PublicOrigin','').rstrip('/')=='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev',disk=shutil.disk_usage('/').free//1048576)))
-            def sql(query):
-                result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input='SET NOCOUNT ON; SET LOCK_TIMEOUT 5000;\n'+query)
-                for line in result.stdout.splitlines():
-                    line=line.strip()
-                    if line.startswith('{'):print(json.dumps(json.loads(line),ensure_ascii=False))
-                    elif line.startswith('Msg '):print(json.dumps(dict(msg=line[:110])))
-                    elif line.startswith(('Violation of','The UPDATE statement','String or binary','Conversion failed','An explicit','Launch:', 'Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
-                if result.returncode: raise SystemExit(1)
-            if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
-            sql(r"""
-            SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NUMERIC_ROUNDABORT OFF; SET XACT_ABORT ON;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-            BEGIN TRANSACTION;
-            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@period varchar(20)='FALL2026',@sem uniqueidentifier,@end datetimeoffset,@policy uniqueidentifier,@policyjson nvarchar(max);
-            USE LaunchCheck26_Admin;
-            SELECT @sem=Id,@end=EndDate FROM Semesters WHERE IsActive=1 AND SemesterCode=@period AND @now BETWEEN StartDate AND EndDate;
-            IF @sem IS NULL OR (SELECT COUNT(*) FROM Semesters WHERE IsActive=1)<>1 THROW 51000,'Launch: invalid semester',1;
-            IF (SELECT COUNT(*) FROM ApprovedExperiencePolicies WHERE SemesterId=@period AND Environment='PROJECT' AND Scope IN ('PERIOD','CUMULATIVE') AND COALESCE(EffectiveAt,ApprovedAt)<=@now AND JSON_VALUE(SnapshotJson,'$.policy.semesterId')=@period)<>2 THROW 51000,'Launch: invalid policy',1;
-            SELECT @policy=Id,@policyjson=JSON_QUERY(SnapshotJson,'$.policy') FROM ApprovedExperiencePolicies WHERE SemesterId=@period AND Environment='PROJECT' AND Scope='PERIOD';
-            IF @policy IS NULL OR JSON_VALUE(@policyjson,'$.approvalStatus')<>'APPROVED' THROW 51000,'Launch: unapproved policy',1;
-            IF NOT EXISTS (SELECT 1 FROM AcademicCalendars WHERE CampusCode='HCM' AND SemesterId=@sem AND TermStartDate='2026-08-15' AND Block10StartDate='2026-08-17' AND Block3StartDate='2026-10-26') THROW 51000,'Launch: invalid HCM academic calendar',1;
-            SELECT x.* INTO #access FROM SemesterRoster r JOIN SemesterRosterRow x ON x.RevisionId=r.RevisionId WHERE r.SemesterId=@sem;
-            SELECT * INTO #login FROM LaunchCheck26_Auth.dbo.Users;
-            SELECT * INTO #roles FROM LaunchCheck26_Auth.dbo.UserRoles;
-            IF (SELECT COUNT(*) FROM #login)<>651 OR (SELECT COUNT(*) FROM #access)<>130 THROW 51000,'Launch: login inventory changed',1;
-            SELECT u.Id uid,u.Username,u.FullName,u.Email,r.Name actor,a.StudentCode,a.RevisionId,ro.Version rosterVersion INTO #h
-            FROM #login u JOIN #roles ur ON ur.UserId=u.Id JOIN LaunchCheck26_Auth.dbo.Roles r ON r.Id=ur.RoleId
-            LEFT JOIN #access a ON a.UserId=u.Id AND a.Email=u.Email AND a.Active=1 AND a.CampusCode=u.CampusCode
-            LEFT JOIN SemesterRoster ro ON ro.RevisionId=a.RevisionId
-            WHERE u.IsActive=1 AND u.IsLocked=0 AND u.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' AND u.Email LIKE '%@fpt.edu.vn' AND u.PasswordHash IS NOT NULL
-            AND (r.Name='STUDENT_AFFAIRS_ADMIN' OR a.UserId IS NOT NULL);
-            IF (SELECT COUNT(*) FROM #h WHERE actor='CLUB_MANAGER')<>2 OR (SELECT COUNT(*) FROM #h WHERE actor='CLUB_MEMBER')<>20 OR (SELECT COUNT(*) FROM #h WHERE actor='STUDENT_AFFAIRS_ADMIN')<>2 THROW 51000,'Launch: HCM actor set mismatch',1;
-            DECLARE @review int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv03'),@review2 int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv04');
-            IF @review IS NULL OR @review2 IS NULL THROW 51000,'Launch: missing reviewer',1;
-            IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.Activities)<>152 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.ActivityApplication)<>69 THROW 51000,'Launch: source changed or already refreshed',1;
-
-            SELECT * INTO #beforeClubs FROM LaunchCheck26_Club.dbo.Clubs;
-            SELECT * INTO #beforeAssignments FROM LaunchCheck26_Club.dbo.ClubManagerAssignments;
-            SELECT * INTO #beforeMembers FROM LaunchCheck26_Club.dbo.ClubMemberships;
-
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityApplicationHistory];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityAttendances];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBookingEquipment];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBookingVenue];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificate];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificateDisplay];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityClosingPolicy];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityClosingReport];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCompletionResource];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestScores];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestSubmissionFiles];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityExecutionAudit];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityFinalRole];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityFundingCandidate];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityHandover];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityHeldXp];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityParticipants];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecapFeedback];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitmentApplication];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityReminderPreferences];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRescheduleRequest];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResourceAudit];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResourceFile];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ApiOperationReceipt];
-            DELETE FROM LaunchCheck26_Activity.dbo.[AttendanceQrCodes];
-            DELETE FROM LaunchCheck26_Activity.dbo.[CampusActivityDuty];
-            DELETE FROM LaunchCheck26_Activity.dbo.[CampusBookingPolicy];
-            DELETE FROM LaunchCheck26_Activity.dbo.[EditorialFiles];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ExperienceInbox];
-            DELETE FROM LaunchCheck26_Activity.dbo.[SessionAudits];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityActionCompletion];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBooking];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificateDefinition];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestSubmissions];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResource];
-            DELETE FROM LaunchCheck26_Activity.dbo.[EditorialContent];
-            DELETE FROM LaunchCheck26_Activity.dbo.[OutboxMessages];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContests];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityStaffAssignment];
-            DELETE FROM LaunchCheck26_Activity.dbo.[Sessions];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitmentPosition];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityActionRule];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitment];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityExecution];
-            DELETE FROM LaunchCheck26_Activity.dbo.[Activities];
-            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityApplication];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ActivityContestGrants];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ApiOperationReceipt];
-            DELETE FROM LaunchCheck26_Admin.dbo.[CampusRewardGrants];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCosmeticOwnerships];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCreditWallets];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewardAudits];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionDecisions];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionEvidence];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionUpgradeRequests];
-            DELETE FROM LaunchCheck26_Admin.dbo.[DiscoveryInteractions];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceInbox];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceLedgerAllocations];
-            DELETE FROM LaunchCheck26_Admin.dbo.[InvalidatedExperienceSources];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ManualAttendanceRequests];
-            DELETE FROM LaunchCheck26_Admin.dbo.[OutboxMessages];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ProfileAvatarFrames];
-            DELETE FROM LaunchCheck26_Admin.dbo.[QuestCompletionRecords];
-            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingEntry];
-            DELETE FROM LaunchCheck26_Admin.dbo.[SelfDeclarations];
-            DELETE FROM LaunchCheck26_Admin.dbo.[VerificationAssignments];
-            DELETE FROM LaunchCheck26_Admin.dbo.[XpAnomalies];
-            DELETE FROM LaunchCheck26_Admin.dbo.[XpLedgerEntries];
-            DELETE FROM LaunchCheck26_Admin.dbo.[CampusRewards];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCosmeticDefinitions];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewardRedemptions];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceLedgerEffects];
-            DELETE FROM LaunchCheck26_Admin.dbo.[QuestParticipants];
-            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingReservation];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewards];
-            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionRevisions];
-            DELETE FROM LaunchCheck26_Admin.dbo.[Quests];
-            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingAccount];
-            DELETE FROM LaunchCheck26_Admin.dbo.[Contributions];
-            DELETE FROM LaunchCheck26_Auth.dbo.[StudyScheduleCells];
-            DELETE FROM LaunchCheck26_Auth.dbo.[StudyScheduleBlocks];
-            DELETE FROM LaunchCheck26_Export.dbo.[ApiOperationReceipt];
-            DELETE FROM LaunchCheck26_Export.dbo.[ClubExperienceReports];
-            DELETE FROM LaunchCheck26_Export.dbo.[ExportFiles];
-            DELETE FROM LaunchCheck26_Export.dbo.[OutboxMessages];
-            DELETE FROM LaunchCheck26_Export.dbo.[ExportRequests];
-            DELETE FROM LaunchCheck26_Finance.dbo.[ManualFinanceAdjustments];
-            DELETE FROM LaunchCheck26_Finance.dbo.[OutboxMessages];
-            DELETE FROM LaunchCheck26_Finance.dbo.[Settlements];
-            DELETE FROM LaunchCheck26_Finance.dbo.[BudgetProposals];
-            DELETE FROM LaunchCheck26_Finance.dbo.[FinanceTransactions];
-            DELETE FROM LaunchCheck26_Notification.dbo.[MobilePushDeliveries];
-            DELETE FROM LaunchCheck26_Notification.dbo.[NotificationReadReceipts];
-            DELETE FROM LaunchCheck26_Notification.dbo.[Notifications];
-            DELETE FROM LaunchCheck26_Report.dbo.[OutboxMessages];
-            DELETE FROM LaunchCheck26_Report.dbo.[ReportAttachments];
-            DELETE FROM LaunchCheck26_Report.dbo.[ReportFeedback];
-            DELETE FROM LaunchCheck26_Report.dbo.[ReportUploadedFiles];
-            DELETE FROM LaunchCheck26_Report.dbo.[ReportDetails];
-            DELETE FROM LaunchCheck26_Report.dbo.[Reports];
-
-
-            USE LaunchCheck26_Admin;
-            ;WITH duplicates AS (SELECT *,ROW_NUMBER() OVER(ORDER BY UpdatedAtUtc DESC,Id) rn FROM PlatformSettings)
-            DELETE FROM duplicates WHERE rn>1;
-            IF NOT EXISTS(SELECT 1 FROM PlatformSettings WHERE GoogleDomain='fpt.edu.vn' AND InAppNotifications=1) THROW 51000,'Launch: settings unavailable',1;
-            -- Keep active login rosters and all their immutable import lineage. Remove the two historical demo copies.
-            DELETE x FROM SemesterRosterRow x JOIN SemesterRosterRevision v ON v.Id=x.RevisionId JOIN SemesterRoster r ON r.Id=v.RosterId WHERE r.SemesterId<>@sem AND v.Source='DEMO_ADMIN_20261201';
-            DELETE v FROM SemesterRosterRevision v JOIN SemesterRoster r ON r.Id=v.RosterId WHERE r.SemesterId<>@sem AND v.Source='DEMO_ADMIN_20261201';
-            DELETE r FROM SemesterRoster r WHERE SemesterId<>@sem AND NOT EXISTS(SELECT 1 FROM SemesterRosterRevision v WHERE v.RosterId=r.Id);
-            DELETE FROM SemesterBenchmarkConfigs WHERE IsActive=0 AND Id NOT IN(SELECT BenchmarkId FROM ApprovedExperiencePolicies);
-            IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.ClubCategories WHERE Code IN ('TECHNOLOGY','ARTS','SPORTS','VOLUNTEER','ACADEMIC','BUSINESS','OTHER'))<>7 THROW 51000,'Launch: missing categories',1;
-            USE LaunchCheck26_Report;
-            DELETE FROM ReportingDeadlines WHERE Period NOT IN (SELECT SemesterCode FROM LaunchCheck26_Admin.dbo.Semesters);
-            UPDATE ReportingDeadlines SET DueDate=CONVERT(date,@end),IsActive=1 WHERE Period=@period;
-            USE LaunchCheck26_Activity;
-            DELETE FROM CampusVenue WHERE Code LIKE 'E2E-%' OR Code LIKE 'QA-%' OR Code LIKE 'DEMO-%';
-            DELETE FROM CampusEquipment WHERE Code LIKE 'E2E-%' OR Code LIKE 'QA-%' OR Code LIKE 'DEMO-%';
-            INSERT CampusVenue(CampusCode,Code,Name,VenueType,Building,Floor,Capacity,IsBookable) VALUES
-            ('HCM','S201',N'Phòng sáng tạo S201',N'Phòng',N'Nhà S','2',32,1),
-            ('HCM','S202',N'Phòng máy S202',N'Phòng',N'Nhà S','2',24,1),
-            ('HCM','S105',N'Phòng thảo luận S105',N'Phòng',N'Nhà S','1',16,1),
-            ('HCM','A101',N'Hội trường A101',N'Hội trường',N'Nhà A','1',120,1);
-            INSERT CampusEquipment(CampusCode,Code,Name,Quantity,IsBookable) VALUES
-            ('HCM','PJ',N'Máy chiếu di động và cáp HDMI',3,1),('HCM','MIC',N'Bộ micro không dây',4,1),('HCM','TRI',N'Chân máy ảnh',6,1),('HCM','LED',N'Đèn LED kèm chân đỡ',4,1);
-            INSERT CampusBookingPolicy(CampusCode,CutoffDay,CutoffTime) VALUES('HCM',5,'17:00');
-            INSERT ActivityClosingPolicy(CampusCode,ReportDays,UpdatedBy,EffectiveAtUtc) VALUES('HCM',3,@review,DATEADD(day,-35,@now));
-            INSERT CampusVenue(CampusCode,Code,Name,VenueType,Building,Floor,Capacity,IsBookable) VALUES
-            ('HCM','THAM',N'Phòng tập đa năng',N'Phòng tập',N'Khu thể thao','1',36,1),
-            ('HCM','BONG',N'Sân bóng đá mini',N'Sân thể thao',N'Khu thể thao','1',30,1),
-            ('HCM','RO',N'Sân bóng rổ',N'Sân thể thao',N'Khu thể thao','1',30,1),
-            ('HCM','CHUYEN',N'Sân bóng chuyền',N'Sân thể thao',N'Khu thể thao','1',30,1),
-            ('HCM','SAN',N'Sân cây xanh nhà S',N'Sân ngoài trời',N'Nhà S','1',40,1);
-
-            IF (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1)<>9 OR (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR EXISTS(SELECT 1 FROM Activities) OR EXISTS(SELECT 1 FROM LaunchCheck26_Admin.dbo.ExperienceLedgerEffects) THROW 51000,'Launch: baseline mismatch',1;
-            SELECT (SELECT 'HCM' bootstrap,@period semester,(SELECT COUNT(*) FROM #access) preservedRoster,(SELECT COUNT(*) FROM #h) hcmActors,(SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM') venues,(SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM') equipment,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE IsActive=1) clubs,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.PlatformSettings) settings,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ApprovedExperiencePolicies) policies FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-
-
-            USE LaunchCheck26_Club;
-            DECLARE @cdn nvarchar(200)='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/';
-            CREATE TABLE #catalog(n int PRIMARY KEY,cid int UNIQUE,code varchar(30),slug varchar(30),pillar varchar(30),tag nvarchar(40),motto nvarchar(160),intro nvarchar(950),title nvarchar(180),details nvarchar(950),goal nvarchar(280),room varchar(10),gift nvarchar(80),palette nvarchar(300),captain int,reviewer int,slotno int);
-            INSERT #catalog(n,cid,code,slug,pillar,tag,motto,intro,title,details,goal,room,gift,palette) VALUES
-            (1,1016,N'HCM-FVC',N'fvc',N'CultureSports',N'Vovinam',N'Vững chân rồi mới đi quyền',N'Các buổi tập bắt đầu bằng cách đứng tấn và giữ khoảng cách với bạn tập. Người mới có thể mượn đai và ghép cặp với một bạn khóa trước để học từng động tác.',N'Nhập môn Vovinam cho người mới',N'Tập chào sân, di chuyển và một bài quyền ngắn theo nhóm bốn người. Mặc đồ thể thao, mang nước và đến sớm mười phút để chọn cỡ đai.',N'Tự hoàn thành chuỗi bốn thế tấn',N'THAM',N'Lam võ đường',N'{"background":"#F5F9FF","secondary":"#FFFFFF","accent":"#3064B5","ink":"#203864"}'),
-            (2,1017,N'HCM-FFC',N'ffc',N'CultureSports',N'Bóng đá',N'Một chạm để hiểu đồng đội',N'Đội đá sân nhỏ và chia nhóm theo vị trí để ai cũng được chạm bóng. Cuối buổi, cả đội xem lại một pha phối hợp hay và một tình huống cần sửa.',N'Hẹn nhau trên sân năm người',N'Khởi động theo cặp rồi đá ba hiệp ngắn. Đăng ký vị trí bạn muốn thử, đội trưởng sẽ xếp đội cân bằng và luân phiên thủ môn.',N'Phối hợp ba đường chuyền trước khi dứt điểm',N'BONG',N'Cỏ sau mưa',N'{"background":"#E2FFF0","secondary":"#FFFFFF","accent":"#088B69","ink":"#135D45"}'),
-            (3,1018,N'HCM-FBC',N'fbc',N'CultureSports',N'Bóng rổ',N'Chuyền, cắt và tìm khoảng trống',N'Từ bài dẫn bóng tay yếu tới trận ba đấu ba, đội luôn dành nửa sân cho người mới. Bạn có thể đi một mình và ghép đội tại sân.',N'Ba đấu ba sau giờ học',N'Thử hai lượt dẫn bóng qua cọc trước khi vào trận. Mỗi đội có một người quan sát để góp ý cách chạy chỗ sau đường chuyền.',N'Tạo được một tình huống ném không người kèm',N'RO',N'Cam vành rổ',N'{"background":"#FFF0DA","secondary":"#FFFFFF","accent":"#E56521","ink":"#BB4713"}'),
-            (4,1019,N'HCM-FVB',N'fvb',N'CultureSports',N'Bóng chuyền',N'Giữ bóng trên tay cả đội',N'Nhóm tập đệm bóng, chuyền hai và gọi bóng trước khi vào trận. Thành viên thay nhau căng lưới và hướng dẫn nhóm mới trong từng buổi.',N'Giữ nhịp ba chạm',N'Tập đỡ bước một theo nhóm ba bạn rồi đổi vị trí. Buổi cuối chia hai đội thử duy trì ba chạm trước khi đưa bóng qua lưới.',N'Mỗi nhóm có năm lượt phối hợp ba chạm',N'CHUYEN',N'Vàng vạch sân',N'{"background":"#FFF3BE","secondary":"#FFFFFF","accent":"#BC5420","ink":"#99620A"}'),
-            (5,1030,N'HCM-FTI',N'fti',N'CultureSports',N'Nhạc cụ dân tộc',N'Nghe một dây đàn kể chuyện',N'Cả nhóm tập lại những giai điệu quen bằng đàn tranh, sáo trúc và đàn bầu. Buổi nghe thử mở cho cả những bạn chưa từng đọc bản nhạc.',N'Một vòng dây đàn',N'Nghe cùng một câu nhạc qua ba nhạc cụ rồi thử gảy từng nốt dưới hướng dẫn của thành viên. Nhạc cụ đã có sẵn tại phòng.',N'Nhận ra âm sắc của ba nhạc cụ',N'A101',N'Ngọc dây tơ',N'{"background":"#DBFFF8","secondary":"#FFFFFF","accent":"#B84526","ink":"#016657"}'),
-            (6,1031,N'HCM-FBK',N'fbk',N'CultureSports',N'Beatbox',N'Một chiếc mic, cả bộ trống',N'Các bạn mê beatbox hẹn nhau tập âm môi, luyện hơi và đối đáp tiết tấu. Mỗi tháng nhóm thu âm một bài chung để nghe lại quá trình tiến bộ.',N'Tám nhịp đầu tiên',N'Làm quen ba âm cơ bản, ghép vòng tám nhịp rồi thu một đoạn ngắn cùng bạn bên cạnh. Mang điện thoại có ứng dụng ghi âm.',N'Thu được một vòng nhịp không đứt hơi',N'A101',N'Đỏ âm trầm',N'{"background":"#FFE7F0","secondary":"#FFFFFF","accent":"#CD1743","ink":"#88263D"}'),
-            (7,1032,N'HCM-FSHP',N'fshp',N'CultureSports',N'Ban nhạc',N'Từ buổi ráp bài đến sân khấu',N'F# kết nối người hát, tay đàn và các bạn thích chỉnh âm. Mọi người gửi trước hợp âm, tự tập phần mình rồi gặp nhau để ráp một bản phối hoàn chỉnh.',N'Sân khấu mộc của F#',N'Đăng ký trước một bài hát hoặc một nhạc cụ. Ban nhạc đệm cho từng tiết mục và dành phần cuối để khán giả cùng hát.',N'Ráp và biểu diễn hai ca khúc acoustic',N'A101',N'Hổ phách sân khấu',N'{"background":"#FFF6DC","secondary":"#FFFFFF","accent":"#CE761B","ink":"#6A3370"}'),
-            (8,1033,N'HCM-FSTY',N'fsty',N'CultureSports',N'Hip hop',N'Bắt nhịp theo cách của bạn',N'Nhóm tập nhảy đường phố từ những bước chân cơ bản. Phần cuối mỗi buổi là vòng nhảy tự do để mọi người thử biến tấu động tác vừa học.',N'Bước chân theo bass',N'Nghe đoạn nhạc chậm, đánh dấu phách rồi ghép một tổ hợp chân ngắn. Mang giày đế sạch và quần áo dễ vận động.',N'Nhớ và biến tấu tổ hợp tám nhịp',N'THAM',N'Chanh phố đêm',N'{"background":"#F5FFC9","secondary":"#FFFFFF","accent":"#6B8213","ink":"#425600"}'),
-            (9,1034,N'HCM-MEC',N'mec',N'CultureSports',N'Làm phim',N'Một phút phim, nhiều góc nhìn',N'MEC làm phim ngắn từ các câu chuyện trong trường. Từng nhóm luân phiên viết kịch bản, thu tiếng và dựng hình để hiểu việc của nhau.',N'Kể chuyện trong sáu mươi giây',N'Chọn một vật trong balô làm nhân vật chính. Nhóm ba người quay năm cảnh bằng điện thoại, dựng tại chỗ và chiếu thử cho cả phòng.',N'Xuất một phim ngắn có mở đầu và kết thúc',N'S201',N'Tím phòng dựng',N'{"background":"#F6EFFF","secondary":"#FFFFFF","accent":"#A355DA","ink":"#6333B0"}'),
-            (10,1035,N'HCM-FAC',N'fac',N'CultureSports',N'Mỹ thuật',N'Mượn màu để kể chuyện',N'Bàn vẽ chung của FAC có màu nước, giấy vụn và vài cuốn sổ ký họa. Mỗi tuần nhóm chọn một chất liệu rồi cùng xem cách mỗi người xử lý nó.',N'Bưu thiếp từ một góc trường',N'Vẽ nhanh một góc quen, phối ba màu và hoàn thiện mặt sau bằng lời nhắn cho một người bạn. Có giấy và màu dùng chung.',N'Hoàn thành một bưu thiếp khổ A6',N'S201',N'Xanh màu nước',N'{"background":"#E5F6FF","secondary":"#FFFFFF","accent":"#207AC5","ink":"#194BB3"}'),
-            (11,1036,N'HCM-UDC',N'udc',N'CultureSports',N'Vũ đạo',N'Đi cùng nhau qua từng nhịp',N'Unity Dance Crew tập đội hình, biểu cảm và cách di chuyển trên sân khấu. Nhóm quay từng lần ráp bài để cả đội tự xem lại trước tiết mục tiếp theo.',N'Chuyển đội hình trong 16 nhịp',N'Học đoạn nhảy ngắn rồi chia hai hàng tập cách đổi chỗ. Người hướng dẫn quay từ chính diện để cả nhóm xem lại khoảng cách.',N'Chuyển hai đội hình mà vẫn giữ nhịp',N'THAM',N'Hồng chuyển động',N'{"background":"#FFE4F4","secondary":"#FFFFFF","accent":"#E53179","ink":"#852051"}'),
-            (12,1042,N'HCM-FIA',N'fia',N'Research',N'An toàn thông tin',N'Bảo vệ tài khoản từ việc nhỏ',N'FIA tổ chức các buổi thực hành bảo vệ dữ liệu cá nhân cho sinh viên. Nhóm dùng tình huống mô phỏng để người học tự nhận ra dấu hiệu bất thường và biết nơi báo cáo.',N'Bình tĩnh trước email lạ',N'Phân loại thư mẫu, nhận diện dấu hiệu giả mạo và thực hành lập danh sách kiểm tra bảo mật cá nhân. Chỉ dùng ví dụ in sẵn, không cần mở tài khoản riêng.',N'Nhận diện ba dấu hiệu cần kiểm tra trước khi trả lời',N'S202',N'Xanh lá chắn',N'{"background":"#E0F8FF","secondary":"#FFFFFF","accent":"#137B99","ink":"#124C68"}'),
-            (13,1043,N'HCM-HNF',N'hnf',N'Research',N'Phần cứng',N'Hiểu chiếc máy từ bên trong',N'Nhóm cùng tháo lắp linh kiện trên bộ máy thực hành và học cách đọc thông số. Mỗi bàn có một người phụ trách thiết bị và một bạn ghi sơ đồ lắp ráp.',N'Một buổi ráp máy cùng HNF',N'Xem bo mạch mẫu đã ngắt nguồn, nhận diện các cổng kết nối và chọn linh kiện theo nhu cầu học tập. Đội phụ trách chuẩn bị bộ mẫu.',N'Vẽ sơ đồ kết nối của một máy tính để bàn',N'S202',N'Đồng vi mạch',N'{"background":"#E2F8F7","secondary":"#FFFFFF","accent":"#B7512E","ink":"#125649"}'),
-            (14,1047,N'HCM-FEV',N'fev',N'Community',N'Tổ chức sự kiện',N'Sẵn sàng trước giờ mở cửa',N'FEV là nhóm hậu trường của những buổi gặp mặt sinh viên. Mọi người chia ca đón khách, điều phối sân khấu và chuẩn bị phương án dự phòng trước khi mở cửa.',N'Tổng duyệt trước giờ G',N'Thử vai điều phối, tiếp tân hoặc kỹ thuật trong buổi chạy chương trình giả lập. Cả đội xử lý tình huống khách tới sớm và đổi tiết mục.',N'Hoàn thiện bảng phân ca và thứ tự lên sân khấu',N'A101',N'Đỏ đèn hiệu',N'{"background":"#FFEAEA","secondary":"#FFFFFF","accent":"#E13524","ink":"#992126"}'),
-            (15,1048,N'HCM-CSG',N'csg',N'CultureSports',N'Nhiếp ảnh',N'Sài Gòn qua góc nhìn sinh viên',N'Cóc Sài Gòn kể chuyện trong trường bằng ảnh, phỏng vấn ngắn và bản tin. Bạn có thể bắt đầu với điện thoại, đi cùng một phóng viên ảnh rồi tự chọn câu chuyện đầu tiên.',N'Ba khung hình kể một chuyện',N'Đi theo cặp từ sảnh nhà S, tìm một câu chuyện có mở đầu, diễn biến và kết. Quay lại phòng để chọn ba ảnh, xin phép người xuất hiện trong ảnh trước khi đăng.',N'Chọn ba ảnh và viết một chú thích chung',N'S201',N'Cam âm bản',N'{"background":"#FFF2D5","secondary":"#FFFFFF","accent":"#CE5315","ink":"#BF431B"}'),
-            (16,1055,N'HCM-JSC',N'jsc',N'Global',N'Văn hóa Nhật',N'Chút Nhật Bản giữa Sài Gòn',N'JSC gặp nhau để thử trò chơi lễ hội, tập hội thoại đời thường và tìm hiểu nếp sống Nhật Bản. Mỗi bàn có thẻ từ gợi ý cho người mới bắt đầu.',N'Gian hàng mùa lễ hội Nhật',N'Gấp quạt giấy, học lời chào và đóng vai chủ gian hàng. Nhóm đổi vai sau mỗi lượt để ai cũng được hỏi đường và giới thiệu món đồ mình làm.',N'Thực hiện một đoạn hội thoại ngắn ở gian hàng',N'S201',N'Đỏ quạt giấy',N'{"background":"#FFE9E0","secondary":"#FFFFFF","accent":"#BA1721","ink":"#B62141"}'),
-            (17,1059,N'HCM-BEC',N'bec',N'Entrepreneurship',N'Khởi nghiệp',N'Thử ý tưởng trước khi mở bán',N'BEC bắt đầu mỗi dự án từ một nhu cầu sinh viên gặp hằng ngày. Nhóm phỏng vấn người dùng, ước tính chi phí rồi dựng bản thử trước khi thuyết trình với bạn học.',N'Prototype Jam – Mượn thiết bị trong trường',N'Chọn một món đồ sinh viên hay phải mượn, dựng ba màn hình và thử quy trình đặt mượn với nhóm bên cạnh. Mang laptop nếu có.',N'Kiểm chứng một giả định về nhu cầu của người mượn',N'S202',N'Ngọc khởi nghiệp',N'{"background":"#E2F8F0","secondary":"#FFFFFF","accent":"#14886B","ink":"#035E58"}'),
-            (18,1060,N'HCM-SKIL',N'skil',N'Community',N'Làm việc nhóm',N'Kỹ năng từ việc cùng làm',N'Skillcetera dùng bài tập ngắn để luyện cách lắng nghe, phân việc và phản hồi. Cuối buổi, người chơi đổi vai với người quan sát để nhận ra điều mình thường bỏ qua.',N'Nói sao để đồng đội hiểu',N'Một bạn mô tả mẫu hình, bạn còn lại vẽ lại mà không nhìn bản gốc. Thử lần thứ hai với câu hỏi làm rõ và so sánh hai bản vẽ.',N'Tìm ra hai cách đặt câu hỏi giúp nhóm hiểu nhau',N'S105',N'Cam kết nối',N'{"background":"#FFF0E5","secondary":"#FFFFFF","accent":"#BD5125","ink":"#A24312"}'),
-            (19,1065,N'HCM-FPS',N'fps',N'Global',N'Thuyết trình',N'Tự tin với phút đầu tiên',N'FPS dành micro cho cả những bạn ngại đứng trước đám đông. Mỗi diễn giả có thời gian thử mở bài, nhận góp ý cụ thể rồi nói lại bằng cách của mình.',N'Một phút mở lời',N'Bốc thăm một chủ đề đời thường, chuẩn bị trong hai phút và kể bằng tiếng Anh. Bạn cùng nhóm ghi lại câu mở đầu họ nhớ nhất.',N'Trình bày trọn ý trong sáu mươi giây',N'A101',N'Vàng bục nói',N'{"background":"#FFF1B6","secondary":"#FFFFFF","accent":"#B66211","ink":"#935B0B"}'),
-            (20,1069,N'HCM-FCC',N'fcc',N'CultureSports',N'Cờ vua',N'Nghĩ thêm một nước',N'FCC đặt bàn cờ ở góc sinh hoạt để người mới có thể ngồi chơi cùng thành viên lâu năm. Sau mỗi ván, hai bên cùng tìm thời điểm thế cờ đổi chiều.',N'Giải mã thế cờ tàn',N'Chơi luân phiên bên mạnh và bên yếu trong ba thế tàn cuộc. Ghi lại nước đi quyết định để cùng phân tích sau ván.',N'Tự thực hiện một thế chiếu hết cơ bản',N'S105',N'Lục bàn cờ',N'{"background":"#EAF9EA","secondary":"#FFFFFF","accent":"#007C5A","ink":"#15412F"}'),
-            (21,1070,N'HCM-FBG',N'fbg',N'CultureSports',N'Board game',N'Ngồi chung bàn, quen thêm bạn',N'Mỗi bàn có một người hướng dẫn luật và một trò chơi vừa đủ cho giờ nghỉ. Nhóm ưu tiên trò hợp tác để người mới có thể nhập cuộc ngay lượt đầu.',N'Bàn chơi cho người mới',N'Chọn một bàn theo thời lượng bạn có. Người hướng dẫn chơi thử một lượt rồi giao quyền điều phối cho cả nhóm.',N'Hoàn thành một ván hợp tác với nhóm mới',N'S105',N'Tím xúc xắc',N'{"background":"#F9E5FF","secondary":"#FFFFFF","accent":"#782AB2","ink":"#501879"}'),
-            (22,1074,N'HCM-SITI',N'siti',N'Community',N'Tình nguyện',N'Một cuốn vở, một lời nhắn',N'SitiGroup nhận sách vở còn tốt, phân loại theo lứa tuổi rồi đóng gói cùng lời nhắn của người tặng. Thành viên có thể góp một ca ngắn giữa hai buổi học.',N'Gói vở gửi em',N'Kiểm đếm vở, chia theo khối lớp và viết lời nhắn vào từng gói. Nhóm trưởng đối chiếu số lượng với danh sách trước khi bàn giao.',N'Hoàn thành mười phần học cụ có ghi nhãn',N'S201',N'Lam sẻ chia',N'{"background":"#DDF3FF","secondary":"#FFFFFF","accent":"#2872B3","ink":"#174C99"}'),
-            (23,1077,N'KF',N'kf',N'Research',N'Sản phẩm số',N'Từ nét phác đến màn hình',N'KenFi dành buổi sinh hoạt để biến một vấn đề trong trường thành bản thử nhỏ. Mọi người thay nhau làm người dùng và ghi lại chỗ khiến mình phải dừng lại.',N'UX Clinic – Tìm phòng trống',N'Thử hai cách tìm phòng học trên điện thoại. Người quan sát chỉ ghi nhận thao tác, sau đó cả nhóm vẽ lại màn hình khó dùng nhất.',N'Đề xuất một thay đổi từ phản hồi thực tế',N'S202',N'Bạc hà số',N'{"background":"#E4FFEF","secondary":"#FFFFFF","accent":"#007353","ink":"#135745"}'),
-            (24,1087,N'D261201-HCM-KEEP',N'keep',N'Community',N'Điều phối',N'Nối tiếp việc đang làm',N'Nhóm duy trì lịch sinh hoạt khi bước sang học kỳ mới. Chủ nhiệm cùng thành viên xem lại những việc còn dang dở và chọn đầu mối cho từng việc.',N'Lập lịch sinh hoạt đầu kỳ',N'Mang theo một đề xuất và thời gian bạn có thể tham gia. Nhóm rà soát lịch trùng, thống nhất nhịp gặp và cách báo vắng.',N'Chốt lịch và đầu mối liên hệ cho tháng đầu',N'S105',N'Cam tiếp nối',N'{"background":"#FFEFD4","secondary":"#FFFFFF","accent":"#C85506","ink":"#AA3F08"}'),
-            (25,1088,N'D261201-HCM-VICE',N'vice',N'Community',N'Bàn giao',N'Trao tay cuốn sổ điều hành',N'Các thành viên luân phiên phụ trách để người kế nhiệm hiểu công việc hằng tuần. Phó chủ nhiệm tổng hợp danh sách liên hệ, lịch họp và các mốc báo cáo.',N'Buổi bàn giao cho ban điều hành mới',N'Đi qua từng đầu việc trong sổ bàn giao. Người nhận thử điều phối một cuộc họp ngắn và ghi lại điều còn cần hỗ trợ.',N'Hoàn thiện danh sách công việc có người nhận',N'S105',N'Xanh kế nhiệm',N'{"background":"#DDFFFF","secondary":"#FFFFFF","accent":"#147474","ink":"#075656"}'),
-            (26,1089,N'D261201-HCM-PAUSE',N'pause',N'Community',N'Tổng kết',N'Khép lại một học kỳ',N'Nhóm cùng kiểm kê dụng cụ và lưu lại thành quả trước kỳ nghỉ. Các bạn muốn nối lại hoạt động sau kỳ thi có thể để lại đề xuất trong sổ chung.',N'Xếp lại góc sinh hoạt',N'Chia nhóm kiểm tra thiết bị, phân loại tài liệu và chọn ảnh đưa vào nhật ký. Cuối buổi cả nhóm đối chiếu biên bản với người giữ kho.',N'Ghi nhận tình trạng từng món đồ trước kỳ nghỉ',N'S105',N'Tím lưu niệm',N'{"background":"#F0E6FF","secondary":"#FFFFFF","accent":"#855AB2","ink":"#60408A"}'),
-            (27,1091,N'BB',N'bb',N'Research',N'Robot',N'Cho từng bánh xe biết rẽ',N'Bit Bot Team làm robot nhỏ từ bộ linh kiện dùng chung. Có bạn thiết kế thân xe, có bạn thử cảm biến và có bạn ghi kết quả từng lần chạy.',N'Robot đi theo vạch',N'Ghép cảm biến vào xe mẫu rồi thử đường thẳng và hai khúc cua. Mỗi đội điều chỉnh một thông số và so sánh quãng đường đi được.',N'Cho xe đi hết một đoạn đường thử',N'S202',N'Cam bánh răng',N'{"background":"#FFE3CE","secondary":"#FFFFFF","accent":"#D34B13","ink":"#893500"}'),
-            (28,1092,N'6AP',N'six',N'CultureSports',N'Chiến thuật',N'Đọc bàn đấu, đổi đội hình',N'Nhóm chơi Đấu Trường Chân Lý cùng xem lại từng vòng đấu và thảo luận khi nào nên đổi hướng. Buổi gặp mở cho cả những bạn mới làm quen với cách giữ vàng.',N'Đọc đội hình qua ba vòng đấu',N'Xem lại một trận đấu đã ghi hình, dừng ở ba mốc và bình chọn cách dùng tài nguyên. Mỗi nhóm giải thích lựa chọn trước khi xem tiếp.',N'So sánh hai phương án xoay đội hình',N'S202',N'Tím chiến thuật',N'{"background":"#EEDFFF","secondary":"#FFFFFF","accent":"#7A42DF","ink":"#482E82"}'),
-            (29,1003,N'YUGIOHCLUB',N'duel',N'CultureSports',N'Thẻ bài',N'Gặp nhau sau lượt rút bài',N'CLB dành bàn chơi cho người mới và có bộ bài cho mượn. Thành viên giải thích thứ tự lượt, cách đọc hiệu ứng và phép lịch sự khi trao đổi thẻ.',N'Buổi đấu bài cho tân binh',N'Mượn một bộ bài đã chuẩn bị sẵn, chơi thử hai lượt có hướng dẫn rồi đổi đối thủ. Không cần mua hay trao đổi thẻ để tham gia.',N'Tự điều khiển một lượt đấu đúng thứ tự',N'S105',N'Vàng lá bài',N'{"background":"#FFF6DA","secondary":"#FFFFFF","accent":"#AE7921","ink":"#865909"}'),
-            (30,1,N'FPT-TECH',N'tech',N'Research',N'Điện tử',N'Làm thử từ linh kiện nhỏ',N'Nhóm công nghệ cùng làm mô hình phục vụ cuộc sống sinh viên. Từng bàn có một bộ linh kiện điện áp thấp để người mới thử lắp và ghi kết quả.',N'Đèn bàn biết trời tối',N'Làm quen cảm biến ánh sáng trên bộ thực hành có sẵn. Thử đặt cảm biến ở ba vị trí và quan sát lúc đèn thay đổi.',N'Giải thích bằng số đo khi nào đèn bật',N'S202',N'Xanh bo mạch',N'{"background":"#DEFFF2","secondary":"#FFFFFF","accent":"#08705A","ink":"#006359"}'),
-            (31,2,N'FPT-AI',N'ai',N'Research',N'Dữ liệu',N'Để dữ liệu kể chuyện',N'CLB AI & Data dành mỗi buổi cho một câu hỏi nhỏ có thể trả lời bằng dữ liệu. Nhóm dùng bộ số liệu đã ẩn danh và cùng giải thích những điểm bất thường.',N'Đọc nhịp thư viện qua biểu đồ',N'Dùng bảng lượt vào thư viện giả lập để vẽ biểu đồ theo giờ. Trao đổi vì sao ngày thi và ngày thường có thể cho kết quả khác nhau.',N'Chọn được biểu đồ phù hợp và nêu một giới hạn',N'S202',N'Chàm dữ liệu',N'{"background":"#E8EEFF","secondary":"#FFFFFF","accent":"#4B53B6","ink":"#25256F"}'),
-            (32,3,N'FPT-VOL',N'green',N'Community',N'Môi trường',N'Đổi chai cũ lấy mầm xanh',N'Cóc Xanh tìm cách dùng lại những đồ thường bị bỏ đi trong trường. Thành viên nhận chăm cây theo ca và ghi lại ngày tưới để người tiếp theo dễ theo dõi.',N'Vườn nhỏ từ chai cũ',N'Mang một chai nhựa đã rửa sạch hoặc nhận chậu chuẩn bị sẵn. Cùng trồng cây, gắn thẻ tên và chọn ca chăm sóc tuần tới.',N'Hoàn thành chậu cây và lịch tưới theo nhóm',N'SAN',N'Xanh mầm non',N'{"background":"#F1FFE4","secondary":"#FFFFFF","accent":"#318241","ink":"#2A521E"}'),
-            (33,1002,N'CLBTEST1',N'test',N'Academic',N'Kiểm thử',N'Thử như người dùng lần đầu',N'Test Club luyện cách quan sát giao diện và mô tả vấn đề để bạn cùng nhóm có thể làm lại. Mỗi buổi dùng một bản mẫu riêng và dữ liệu giả lập.',N'Viết báo lỗi dễ tái hiện',N'Thử một mẫu đăng ký sự kiện có sẵn. Đổi phiếu với bạn bên cạnh và kiểm tra xem họ có tìm lại đúng lỗi từ các bước đã ghi hay không.',N'Viết một báo lỗi có kết quả mong đợi và thực tế',N'S202',N'San hô kiểm thử',N'{"background":"#FFE9EF","secondary":"#FFFFFF","accent":"#CF3757","ink":"#92273D"}');
-
-            IF (SELECT COUNT(*) FROM #catalog c JOIN Clubs b ON b.Id=c.cid AND b.Code=c.code WHERE b.IsActive=1 AND b.DeletedAtUtc IS NULL AND b.CampusCode=IIF(c.cid IN(1,2,3,1002,1003,1091,1092),'HAN','HCM'))<>33 THROW 51000,'Launch: unexpected club campus or status',1;
-            UPDATE b SET CampusCode='HCM',ConcurrencyToken=NEWID() FROM Clubs b JOIN #catalog c ON c.cid=b.Id AND c.code=b.Code WHERE b.CampusCode='HAN';
-            IF @@ROWCOUNT<>7 THROW 51000,'Launch: move count mismatch',1;
-            UPDATE a SET CampusCode='HCM',ConcurrencyToken=NEWID(),Version=NEWID() FROM ClubCreationApplications a JOIN #catalog c ON c.cid=a.CreatedClubId WHERE a.CampusCode='HAN' AND c.cid IN(1,2,3,1002,1003,1091,1092);
-            -- Leave historical roster provenance, manager assignments, original membership IDs and authentication untouched.
-            UPDATE b SET Description=c.intro,Tagline=c.motto,MajorEvents=c.title,ExpectedLocation=v.Name,
-            MembershipRequirements=COALESCE(NULLIF(b.MembershipRequirements,''),CONCAT(N'Bạn có thể tham gia buổi “',c.title,N'” để làm quen trước khi gửi đơn. Không yêu cầu kinh nghiệm.')),
-            Rules=COALESCE(NULLIF(b.Rules,''),N'Báo trước nếu vắng, trả dụng cụ sau buổi sinh hoạt và xin phép trước khi đăng ảnh có mặt người khác.'),
-            TagSelectionJson=(SELECT JSON_QUERY(CONCAT('["',c.pillar,'"]')) experience,JSON_QUERY(CONCAT('["',c.tag,'"]')) custom FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
-            LogoUrl=COALESCE(NULLIF(b.LogoUrl,''),@cdn+c.slug+'-avatar.webp'),CoverImageUrl=@cdn+c.slug+'.webp',ConcurrencyToken=NEWID()
-            FROM Clubs b JOIN #catalog c ON b.Id=c.cid JOIN LaunchCheck26_Activity.dbo.CampusVenue v ON v.CampusCode='HCM' AND v.Code=c.room;
-            IF @@ROWCOUNT<>33 THROW 51000,'Launch: missing venue or profile',1;
-            UPDATE c SET captain=COALESCE((SELECT a.ManagerUserId FROM ClubManagerAssignments a JOIN #h h ON h.uid=a.ManagerUserId WHERE a.ClubId=c.cid AND a.IsActive=1),
-            (SELECT TOP 1 m.UserId FROM ClubMemberships m JOIN #h h ON h.uid=m.UserId WHERE m.ClubId=c.cid AND m.Status='Approved' AND m.IsDeleted=0 ORDER BY m.Id),
-            (SELECT TOP 1 h.uid FROM #h h WHERE h.actor='CLUB_MEMBER' AND NOT EXISTS(SELECT 1 FROM ClubMemberships m WHERE m.ClubId=c.cid AND m.UserId=h.uid) ORDER BY (CAST(RIGHT(h.Username,3) AS int)-c.n+40)%20,h.uid)),
-            reviewer=IIF(n%2=1,@review,@review2) FROM #catalog c;
-            IF EXISTS(SELECT 1 FROM #catalog WHERE captain IS NULL) THROW 51000,'Launch: no HCM coordinator',1;
-            DECLARE @founded datetimeoffset=DATEADD(day,-18,@now);
-            INSERT ClubMemberships(ClubId,UserId,FullName,Role,Status,RequestMessage,Reason,RequestedAtUtc,ReviewedAtUtc,ReviewedByUserId,AcceptedClubRules,CommittedToParticipate,Email,ConcurrencyToken,ConsentedAtUtc,SemesterId,Source,RosterCampusCode,RosterRevisionId,RosterVersion,AdditionalInfoJson)
-            SELECT c.cid,h.uid,h.FullName,'MEMBER','Approved',CONCAT(N'Mình muốn hỗ trợ buổi “',c.title,N'” và đón các bạn mới.'),c.motto,DATEADD(day,-1,@founded),@founded,c.reviewer,1,1,h.Email,NEWID(),DATEADD(day,-1,@founded),@period,'APPLICATION','HCM',h.RevisionId,h.rosterVersion,'{"source":"HCM_LAUNCH"}'
-            FROM #catalog c JOIN #h h ON h.uid=c.captain WHERE NOT EXISTS(SELECT 1 FROM ClubMemberships m WHERE m.UserId=h.uid AND m.ClubId=c.cid AND m.Status='Approved' AND m.IsDeleted=0);
-            -- No login or club leadership changes. Host is specific to the published activity.
-
-            USE LaunchCheck26_Admin;
-            INSERT RawFundingAccount(ClubId,CampusCode,SemesterId,Granted,Available,Reserved,Spent,Version) SELECT cid,'HCM',@period,1000,1000,0,0,NEWID() FROM #catalog;
-            INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
-            SELECT NEWID(),cid,'HCM',@period,CONCAT('HCM:FALL26:OPEN:',cid),'GRANT',1000,1000,0,0,reviewer,DATEADD(day,1,@founded),CONCAT(N'Quỹ điểm trải nghiệm cho nhóm ',tag,N' học kỳ Fall.') FROM #catalog;
-            -- One card theme per club. A no-cost welcome theme for approved members.
-            SELECT *,NEWID() defid,NEWID() rewardid INTO #gifts FROM #catalog;
-            INSERT ClubCosmeticDefinitions(Id,ClubId,Kind,Label,DefinitionJson,CreatedAt) SELECT defid,cid,'COLOR',gift,palette,@founded FROM #gifts;
-            INSERT ClubRewards(Id,ClubId,Label,Description,Kind,Price,GrantIdsJson,Status,Version,CreatedBy,CreatedAt,OpensAt,ClosesAt)
-            SELECT rewardid,cid,gift,CONCAT(N'Bảng màu thẻ thành viên lấy cảm hứng từ buổi “',title,N'”. Bạn có thể chọn lại màu trong hồ sơ sau khi nhận.'),'COLOR',0,CONCAT('["',defid,'"]'),'PUBLISHED',NEWID(),captain,@founded,@founded,@end FROM #gifts;
-            INSERT ClubRewardAudits (Id,RewardId,ActorId,Action,Reason,SnapshotJson,CreatedAt)
-            SELECT NEWID(),g.rewardid,g.captain,'PUBLISH',N'Quà chào thành viên mới',(SELECT r.Id id,r.ClubId clubId,r.Label label,r.Status status,r.Kind kind,r.Price price,r.Version version,r.GrantIdsJson grantIdsJson FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),@founded FROM #gifts g JOIN ClubRewards r ON r.Id=g.rewardid;
-
-
-
-            USE LaunchCheck26_Activity;
-            DECLARE @day datetimeoffset=TODATETIMEOFFSET(CONVERT(datetime2,CONVERT(date,SWITCHOFFSET(@now,'+07:00'))),'+07:00');
-            IF DATEADD(hour,20,DATEADD(day,6,@day))>@end THROW 51000,'Launch: plan no longer fits active semester',1;
-            CREATE TABLE #plan(i int PRIMARY KEY,cid int, title nvarchar(200),descr nvarchar(1600),goal nvarchar(300),art varchar(40),room varchar(15),starts datetimeoffset,ends datetimeoffset,phase varchar(18),staff int,reviewer int,venue int,place nvarchar(200),capacity int, app int,act int,sid int,bid int,aid uniqueidentifier,ver uniqueidentifier,rid uniqueidentifier,sv uniqueidentifier,attributes nvarchar(max),tags nvarchar(max),actions nvarchar(max),payload nvarchar(max),snap nvarchar(max));
-            -- Different two-hour slots across six days, all Vietnam time. Day one starts tomorrow.
-            INSERT #plan(i,cid,title,descr,goal,art,room,starts,phase,staff,reviewer)
-            SELECT n,cid,title,details,goal,CASE slug WHEN 'csg' THEN 'khung' WHEN 'bec' THEN 'prototype' WHEN 'kf' THEN 'ux' ELSE slug END,room,
-            CASE WHEN slug='kf' THEN DATEADD(hour,17,@day) ELSE DATEADD(hour,24*(1+(n-1)/6)+8+(n-1)%6*2,@day) END,
-            IIF(slug='kf','LIVE','UPCOMING'),captain,reviewer FROM #catalog;
-            INSERT #plan(i,cid,title,descr,goal,art,room,starts,phase,staff,reviewer)
-            SELECT 34,cid,N'Nghịch sáng – Thử đèn màu trong phòng chụp',N'Các cặp đổi vai người mẫu và người cầm máy. Mỗi nhóm thử một ảnh với đèn xanh, một ảnh với đèn đỏ rồi cùng chọn tấm thể hiện đúng cảm xúc nhất.',N'Tạo hai chân dung với hướng sáng khác nhau','light','S201',DATEADD(hour,-32,@day),'PAST',captain,reviewer FROM #catalog WHERE slug='csg'
-            UNION ALL SELECT 35,cid,N'Chợ phiên thử giá',N'Các nhóm mang mẫu sản phẩm giấy, lập bảng chi phí và thử hỏi khách ở hai mức giá. Ban tổ chức cần máy chiếu để so sánh kết quả.',N'Đề xuất giá bán dựa trên số liệu thu được','bec','A101',DATEADD(hour,6*24+14,@day),'SUBMITTED',captain,reviewer FROM #catalog WHERE slug='bec'
-            UNION ALL SELECT 36,cid,N'Góc sửa bản mẫu',N'Nhóm thiết kế nhận góp ý trực tiếp trên bản phác thảo và chọn một màn hình để làm lại ngay tại buổi gặp.',N'Hoàn thiện một phiên bản đã sửa','kf','S202',DATEADD(hour,6*24+16,@day),'SUBMITTED',captain,reviewer FROM #catalog WHERE slug='kf';
-            UPDATE p SET ends=DATEADD(hour,IIF(phase='LIVE',4,2),starts),venue=v.Id,place=v.Name,capacity=IIF(v.Capacity<20,12,18),aid=NEWID(),ver=NEWID(),rid=NEWID(),sv=NEWID() FROM #plan p JOIN CampusVenue v ON v.Code=p.room AND v.CampusCode='HCM';
-            UPDATE #plan SET starts=SWITCHOFFSET(starts,'+00:00'),ends=SWITCHOFFSET(ends,'+00:00');
-            IF EXISTS(SELECT 1 FROM #plan a JOIN #plan b ON b.i>a.i AND a.starts<b.ends AND b.starts<a.ends AND (a.venue=b.venue OR a.staff=b.staff)) THROW 51000,'Launch: schedule collision',1;
-            IF EXISTS(SELECT 1 FROM #plan WHERE starts>=@end OR venue IS NULL OR (phase='LIVE' AND @now NOT BETWEEN starts AND ends)) THROW 51000,'Launch: check-in window or venue invalid',1;
-            UPDATE p SET attributes=(SELECT 'T1' tier,'Participant' role,'Campus' scale,'None' result,JSON_QUERY((SELECT c.pillar pillar,1 weight FOR JSON PATH)) pillarWeights FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
-            tags=(SELECT c.pillar activityType,JSON_QUERY(CONCAT('["',c.tag,'"]')) custom FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
-            actions=(SELECT a.id clientId,a.nm name,a.points basePoints,a.contributionRole,'ACTIVITY' scaleSource,a.qty expectedPeople,1 expectedOccurrencesPerPerson,1 maxAwardsPerPerson,a.qty maxAwardCount,a.method verificationMethod,'FULL_ONLY' completionMode,'ADDITIVE' stackingRule,CAST(1 AS bit) hasPeopleLimit FROM (VALUES('checkin',N'Điểm danh',5,'Participant',p.capacity,'ATTENDANCE'),('host',N'Điều phối buổi sinh hoạt',10,'Leader',1,'WORK_REVIEW'))a(id,nm,points,contributionRole,qty,method) FOR JSON PATH)
-            FROM #plan p JOIN #catalog c ON p.cid=c.cid;
-            UPDATE p SET payload=(SELECT p.cid clubId,@period period,p.title title,p.descr description,p.goal objective,p.place location,p.starts startTimeUtc,p.ends endTimeUtc,'Campus' scale,
-            CAST(1 AS bit) independentActionsConfirmed,JSON_QUERY(p.actions) actions,CAST(0 AS bit) isInternal,JSON_QUERY(p.tags) tagSelection,p.capacity*5+10 rawBudget,@policy policyVersion,JSON_QUERY(p.attributes) fundingAttributes,CAST(1 AS bit) fixedActionXp,CAST(0 AS bit) includeStaff,JSON_QUERY(CONCAT('["',STRING_ESCAPE(p.goal,'json'),'"]')) objectives,
-            JSON_QUERY((SELECT p.staff userId,'host' actionClientId,'HOST' assignmentKind,h.FullName displayName FOR JSON PATH)) staffing,JSON_QUERY(CONCAT('[',p.venue,']')) venueIds,c.pillar activityType FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
-            FROM #plan p JOIN #catalog c ON p.cid=c.cid JOIN #h h ON h.uid=p.staff;
-            DECLARE @draft datetimeoffset=DATEADD(day,-11,@now),@submitted datetimeoffset=DATEADD(day,-10,@now),@approved datetimeoffset=DATEADD(day,-9,@now),@publish datetimeoffset=DATEADD(day,-8,@now),@opened datetimeoffset=DATEADD(day,-7,@now);
-            INSERT ActivityApplication(ClubId,CampusCode,SemesterId,Version,Revision,Status,ContentJson,CreatedBy,CreatedAt,UpdatedAt)
-            SELECT cid,'HCM',@period,IIF(phase='SUBMITTED',2,3),1,IIF(phase='SUBMITTED','SUBMITTED','APPROVED'),payload,staff,@draft,IIF(phase='SUBMITTED',@submitted,@approved) FROM #plan;
-            UPDATE p SET app=a.Id FROM #plan p JOIN ActivityApplication a ON a.ClubId=p.cid AND JSON_VALUE(a.ContentJson,'$.title')=p.title;
-            INSERT ActivityApplicationHistory(ApplicationId,Version,Revision,Status,ContentJson,ActorId,Reason,CreatedAt)
-            SELECT p.app,h.v,1,h.status,p.payload,IIF(h.v=3,p.reviewer,p.staff),IIF(h.v=3,N'Đã đối chiếu nội dung, lịch phòng và quỹ điểm.',NULL),h.t
-            FROM #plan p CROSS JOIN (VALUES(1,'DRAFT',@draft),(2,'SUBMITTED',@submitted),(3,'APPROVED',@approved)) h(v,status,t) WHERE h.v<3 OR p.phase<>'SUBMITTED';
-            INSERT Activities(ClubId,ClubName,Title,Description,StartTimeUtc,EndTimeUtc,MeetingDaysCsv,Location,Status,CreatedByUserId,CreatedAtUtc,UpdatedAtUtc,Capacity,CoverImageUrl,EffortTier,Eligibility,PillarWeightsJson,PolicyVersion,PublicationStatus,RegisteredCount,RegistrationClosesAt,RegistrationOpensAt,Scale,SemesterId,Version,DiscoveryVisibility,IsInternal,TagSelectionJson,FundingReservationId,RawBudget)
-            SELECT cid,b.Name,p.title,descr,starts,ends,'',place,IIF(phase='PAST','Completed','Scheduled'),staff,@approved,IIF(phase='PAST',ends,@publish),p.capacity,@cdn+art+'.webp','T1','CAMPUS_PUBLIC',JSON_QUERY(attributes,'$.pillarWeights'),@policy,'PUBLISHED',0,DATEADD(minute,-15,starts),@opened,'Campus',@period,ver,'CAMPUS_PUBLIC',0,tags,rid,p.capacity*5+10 FROM #plan p JOIN LaunchCheck26_Club.dbo.Clubs b ON b.Id=p.cid WHERE phase<>'SUBMITTED';
-            UPDATE p SET act=a.Id FROM #plan p JOIN Activities a ON a.Version=p.ver;
-            UPDATE p SET snap=(SELECT p.act activityId,p.cid clubId,0 sessionId,@period semesterId,p.title title,p.starts startTimeUtc,p.ends endTimeUtc,p.ver activityVersion,'00000000-0000-0000-0000-000000000000' sessionVersion,'SCHEDULED' status,CAST(0 AS bit) manualConfirmationEnabled,JSON_QUERY(p.attributes) attributes,JSON_QUERY(@policyjson) policy,p.rid fundingReservationId,CAST(1 AS bit) usesFixedActionXp FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM #plan p WHERE act IS NOT NULL;
-            UPDATE a SET ScoringSnapshotJson=p.snap FROM Activities a JOIN #plan p ON p.act=a.Id;
-            INSERT ActivityExecution(ActivityId,ApplicationId,Version,PublicationVersion,IsPublished) SELECT act,app,2,2,1 FROM #plan WHERE act IS NOT NULL;
-            INSERT ActivityExecutionAudit(ActivityId,Version,Action,ActorId,SnapshotJson,CreatedAt) SELECT act,1,'GATE1_RAW_RESERVED',reviewer,(SELECT app applicationId,1 revision,rid fundingReservationId,capacity*5+10 rawBudget,0 awardedXp FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),@approved FROM #plan WHERE act IS NOT NULL;
-            INSERT ActivityExecutionAudit(ActivityId,Version,Action,ActorId,SnapshotJson,CreatedAt) SELECT act,2,'PUBLICATION',staff,'{"isPublished":true,"expectedVersion":1}',@publish FROM #plan WHERE act IS NOT NULL;
-            INSERT ActivityActionRule(ActivityId,ClientId,DefinitionJson) SELECT p.act,JSON_VALUE(j.value,'$.clientId'),j.value FROM #plan p CROSS APPLY OPENJSON(p.actions) j WHERE p.act IS NOT NULL;
-            INSERT ActivityStaffAssignment(Id,ActivityId,ActionRuleId,UserId,DisplayName,AssignmentKind,Status,CreatedBy,CreatedAt) SELECT NEWID(),act,r.Id,staff,h.FullName,'HOST','ASSIGNED',staff,@approved FROM #plan p JOIN ActivityActionRule r ON r.ActivityId=p.act AND r.ClientId='host' JOIN #h h ON h.uid=p.staff;
-            INSERT Sessions(ActivityId,SeriesId,SemesterId,StartTimeUtc,EndTimeUtc,Timezone,Location,Mode,Status,OpensAt,ClosesAt,ManualConfirmationEnabled,ScoringSnapshotJson,Version,CreatedAtUtc,UpdatedAtUtc,CreatedByUserId)
-            SELECT act,aid,@period,starts,ends,'Asia/Ho_Chi_Minh',place,'ONSITE',IIF(phase='PAST','CLOSED','SCHEDULED'),starts,ends,1,snap,sv,@publish,IIF(phase='PAST',ends,@publish),staff FROM #plan WHERE act IS NOT NULL;
-            UPDATE p SET sid=s.Id FROM #plan p JOIN Sessions s ON s.ActivityId=p.act;
-            INSERT SessionAudits(ActivityId,SessionId,Action,ActorId,Reason,Version,CreatedAtUtc,SnapshotJson) SELECT act,sid,'CREATE',staff,NULL,sv,@publish,snap FROM #plan WHERE act IS NOT NULL;
-            INSERT ActivityBooking(SessionId,CampusCode,RequestedVenueId,ConfirmedVenueId,OriginalLocation,StartsAtUtc,EndsAtUtc,Status,RequestedByUserId,ProcessedByUserId,RequestedAtUtc,CutoffAtUtc,ProcessedAtUtc,Version,ActivityId,ApplicationClubName,ApplicationId,ApplicationRevision,ApplicationTitle)
-            SELECT sid,'HCM',venue,IIF(act IS NULL,NULL,venue),place,starts,ends,IIF(act IS NULL,'PENDING','CONFIRMED'),staff,IIF(act IS NULL,NULL,reviewer),@submitted,
-            TODATETIMEOFFSET(DATEADD(hour,17,CONVERT(datetime2,DATEADD(day,-3-DATEDIFF(day,'19000101',CONVERT(date,SWITCHOFFSET(starts,'+07:00')))%7,CONVERT(date,SWITCHOFFSET(starts,'+07:00'))))),'+07:00'),IIF(act IS NULL,NULL,@approved),NEWID(),act,b.Name,app,1,p.title
-            FROM #plan p JOIN LaunchCheck26_Club.dbo.Clubs b ON p.cid=b.Id;
-            UPDATE p SET bid=b.Id FROM #plan p JOIN ActivityBooking b ON b.ApplicationId=p.app;
-            INSERT ActivityBookingEquipment(BookingId,EquipmentId,RequestedQuantity,ConfirmedQuantity) SELECT bid,e.Id,1,IIF(act IS NULL,NULL,1) FROM #plan p JOIN CampusEquipment e ON e.CampusCode='HCM' AND e.Code=CASE WHEN art IN ('khung','light') THEN 'LED' WHEN room='A101' THEN 'MIC' ELSE 'PJ' END WHERE room IN('S201','S202','A101','S105');
-
-            -- Keep registration and attendance at different stages.
-            INSERT ActivityParticipants(ActivityId,UserId,FullName,AttendanceStatus,RegisteredAtUtc,Version)
-            SELECT p.act,s.uid,s.FullName,'Registered',DATEADD(minute,p.i*7+RIGHT(s.Username,3),@opened),NEWID()
-            FROM #plan p CROSS APPLY (SELECT TOP (CASE WHEN p.phase='LIVE' THEN 7 WHEN p.phase='PAST' THEN 6 ELSE 2+p.i%4 END) h.uid,h.FullName,h.Username FROM #h h WHERE h.actor='CLUB_MEMBER' AND h.uid<>p.staff AND h.Username<>'fulldemo.student080'
-            ORDER BY CASE WHEN p.phase='LIVE' AND h.Username IN('fulldemo.student073','fulldemo.student074','fulldemo.student075') THEN 0 WHEN p.phase='PAST' AND h.Username IN ('fulldemo.student063','fulldemo.student064','fulldemo.student065','fulldemo.student066') THEN 0 ELSE 1 END,(CAST(RIGHT(h.Username,3) AS int)+19-(p.i*3)%19)%19,h.uid)s WHERE p.act IS NOT NULL;
-            UPDATE a SET RegisteredCount=(SELECT COUNT(*) FROM ActivityParticipants ap WHERE ap.ActivityId=a.Id) FROM Activities a;
-            INSERT ActivityAttendances(ActivityId,SessionId,UserId,FullName,AttendanceDate,Status,CheckedInAtUtc,CheckedInByUserId,CreatedAtUtc,RecognitionStatus,VerificationMethod,VerificationStatus,Version)
-            SELECT p.act,p.sid,r.UserId,r.FullName,CONVERT(date,SWITCHOFFSET(p.starts,'+07:00')),'Present',DATEADD(minute,r.rn,p.starts),r.UserId,DATEADD(minute,r.rn,p.starts),'PENDING','ROTATING_QR','VERIFIED',NEWID()
-            FROM #plan p CROSS APPLY (SELECT x.*,ROW_NUMBER() OVER(ORDER BY x.UserId) rn FROM ActivityParticipants x WHERE x.ActivityId=p.act)r WHERE p.phase='PAST' AND r.rn<=5;
-            UPDATE x SET AttendanceStatus='Attended' FROM ActivityParticipants x JOIN ActivityAttendances a ON a.ActivityId=x.ActivityId AND a.UserId=x.UserId;
-            UPDATE x SET AttendanceStatus='Absent' FROM ActivityParticipants x JOIN #plan p ON p.act=x.ActivityId AND p.phase='PAST' WHERE x.AttendanceStatus='Registered';
-            -- Hold attendance recognition for independent closing review. The normal service releases fixed action points on approval.
-            SELECT NEWID() eid,a.Id attendance,a.UserId,a.CheckedInAtUtc stamp,p.act,p.sid,p.sv,p.snap INTO #held FROM ActivityAttendances a JOIN #plan p ON p.act=a.ActivityId;
-            INSERT OutboxMessages(Id,OccurredAtUtc,EventType,EventTypeName,Payload,Status,RetryCount,ConcurrencyToken)
-            SELECT eid,stamp,'experience.attendance.verified','AttendanceVerifiedEvent',(SELECT h.eid eventId,h.stamp occurredAtUtc,h.UserId userId,h.attendance attendanceId,'ROTATING_QR' verificationMethod,JSON_QUERY(JSON_MODIFY(JSON_MODIFY(h.snap,'$.sessionId',h.sid),'$.sessionVersion',CONVERT(varchar(36),h.sv))) source FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),'AwaitingClosingReport',0,NEWID() FROM #held h;
-            INSERT ActivityHeldXp(EventId,ActivityId) SELECT eid,act FROM #held;
-            INSERT SessionAudits(ActivityId,Action,ActorId,Version,CreatedAtUtc,SnapshotJson) SELECT act,'COMPLETE',staff,ver,ends,'{}' FROM #plan WHERE phase='PAST';
-            INSERT ActivityClosingReport(ActivityId,Version,Status,Summary,Improvements,SubmittedBy,SubmittedAtUtc)
-            SELECT act,NEWID(),'SUBMITTED',N'Năm trong sáu bạn đã đến và thử chụp chân dung dưới hai nguồn sáng. Mỗi cặp chọn một tấm để góp ý về hướng đèn và độ tương phản.',N'Chia lịch dùng đèn thành các lượt mười phút để nhóm sau không phải chờ.',staff,DATEADD(hour,3,ends) FROM #plan WHERE phase='PAST';
-            INSERT SessionAudits(ActivityId,Action,ActorId,Version,CreatedAtUtc,SnapshotJson)
-            SELECT p.act,'CLOSING_REPORT_SUBMIT',p.staff,r.Version,r.SubmittedAtUtc,(SELECT r.Version version,r.Status status,r.Summary summary,r.Improvements improvements,r.SubmittedAtUtc submittedAtUtc,JSON_QUERY((SELECT p.goal [text],CAST(1 AS bit) achieved FOR JSON PATH)) objectives FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
-            FROM ActivityClosingReport r JOIN #plan p ON r.ActivityId=p.act;
-            USE LaunchCheck26_Admin;
-            INSERT RawFundingReservation(Id,ClubId,CampusCode,SemesterId,SourceKey,SourceVersion,ActivityId,PolicyVersion,Budget,Spent,Status,Version,ReservedBy,ReservedAt)
-            SELECT rid,cid,'HCM',@period,CONCAT('APPLICATION:',app),CONCAT('2:',CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varchar(max),payload COLLATE Latin1_General_100_BIN2_UTF8)),2)),act,@policy,capacity*5+10,0,'RESERVED',NEWID(),reviewer,@approved FROM #plan WHERE act IS NOT NULL;
-            INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,ReservationId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
-            SELECT NEWID(),ClubId,'HCM',@period,Id,CONCAT('reserve:',LOWER(REPLACE(CONVERT(varchar(36),Id),'-',''))),'RESERVE',0,-Budget,Budget,0,ReservedBy,ReservedAt,N'Giữ điểm theo số chỗ và một vị trí điều phối.' FROM RawFundingReservation;
-            UPDATE a SET Reserved=s.qty,Available=a.Granted-s.qty,Version=NEWID() FROM RawFundingAccount a JOIN (SELECT ClubId,SUM(Budget) qty FROM RawFundingReservation GROUP BY ClubId)s ON s.ClubId=a.ClubId;
-
-
-            USE LaunchCheck26_Admin;
-            CREATE TABLE #missions (pillar varchar(25), label nvarchar(120),descr nvarchar(550),gift nvarchar(80),palette nvarchar(180),qid uniqueidentifier DEFAULT NEWID(),giftid uniqueidentifier DEFAULT NEWID(),defid uniqueidentifier DEFAULT NEWID());
-            INSERT #missions(pillar,label,descr,gift,palette) VALUES
-            ('Research',N'Từ câu hỏi tới bản thử',N'Tham gia một buổi thực hành về dữ liệu, phần cứng hoặc robot. Hoàn thành khi có một đóng góp được xác minh trong nhóm hoạt động này.',N'Đêm phòng máy','{"background":"#141C34","secondary":"#293B64","accent":"#73ECD9","ink":"#FAFCFF"}'),
-            ('CultureSports',N'Thử một sân chơi mới',N'Chọn một buổi tập thể thao, âm nhạc hoặc nghệ thuật. Tham gia và chờ xác minh đóng góp để nhận màu thẻ của học kỳ.',N'Nắng trên sân','{"background":"#FFF1D9","secondary":"#FFDAA4","accent":"#B9491D","ink":"#492719"}'),
-            ('Community',N'Một ca cùng cộng đồng',N'Đăng ký một hoạt động cộng đồng và hoàn thành phần việc đã nhận. Một đóng góp được xác minh là đủ để hoàn thành nhiệm vụ.',N'Vòm cây tháng mười hai','{"background":"#ECF9EB","secondary":"#D8F1D7","accent":"#177753","ink":"#153D2B"}');
-            INSERT Quests(Id,Title,Description,Category,Kind,Scope,RewardXp,TargetParticipants,SemesterCode,CampusCode,Icon,DeadlineUtc,Status,CreatedByUserId,CreatedByName,CreatedAtUtc,UpdatedAtUtc,CriteriaSnapshotJson,CriteriaVersion,Version)
-            SELECT m.qid,m.label,m.descr,m.pillar,N'Cá nhân',N'Sinh viên TP.HCM',0,20,@period,'HCM','sparkles',@end,'published',@review,h.FullName,@opened,@opened,
-            (SELECT m.pillar targetPillar,JSON_QUERY(CONCAT('[',(SELECT STRING_AGG(CONVERT(varchar(12),p.act),',') FROM #plan p JOIN #catalog c ON p.cid=c.cid WHERE c.pillar=m.pillar AND p.phase='UPCOMING'),']')) eligibleActivityIds,@policy policyVersion,1 minimumVerifiedContributions,0 minimumAllocatedPoints,'LOW_AXIS_QUEST_V1' ruleVersion FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),NEWID(),NEWID() FROM #missions m JOIN #h h ON h.uid=@review;
-            INSERT ClubCosmeticDefinitions(Id,ClubId,Kind,Label,DefinitionJson,CreatedAt) SELECT defid,0,'COLOR',gift,palette,@opened FROM #missions;
-            INSERT ClubRewards(Id,ClubId,Label,Description,Kind,Price,GrantIdsJson,Status,Version,CreatedBy,CreatedAt,OpensAt,ClosesAt)
-            SELECT giftid,0,gift,CONCAT(N'Màu thẻ dành cho sinh viên hoàn thành nhiệm vụ “',label,N'”.'),'COLOR',0,CONCAT('["',defid,'"]'),'PUBLISHED',NEWID(),@review,@opened,@opened,@end FROM #missions;
-            INSERT CampusRewards(Id,CampusCode,SemesterId,[Condition],QuestId,Stock) SELECT giftid,'HCM',@period,'QUEST_COMPLETED',qid,20 FROM #missions;
-            IF (SELECT COUNT(*) FROM CampusRewards c JOIN Quests q ON q.Id=c.QuestId AND q.CampusCode=c.CampusCode AND q.SemesterCode=c.SemesterId JOIN ClubRewards r ON c.Id=r.Id AND r.ClubId=0 WHERE JSON_VALUE(q.CriteriaSnapshotJson,'$.eligibleActivityIds[0]') IS NOT NULL AND JSON_VALUE(q.CriteriaSnapshotJson,'$.policyVersion')=CONVERT(varchar(36),@policy))<>3 THROW 51000,'Launch: quest linkage',1;
-
-            IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE CampusCode='HCM')<>33 THROW 51000,'Launch: club count mismatch',1;
-            IF EXISTS(SELECT Id,Code,Name,IsActive,IsRecruiting,DeletedAtUtc FROM #beforeClubs EXCEPT SELECT Id,Code,Name,IsActive,IsRecruiting,DeletedAtUtc FROM LaunchCheck26_Club.dbo.Clubs) OR EXISTS(SELECT * FROM #beforeAssignments EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.ClubManagerAssignments) OR EXISTS(SELECT * FROM #beforeMembers EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.ClubMemberships) THROW 51000,'Launch: original rows changed',1;
-            IF EXISTS(SELECT * FROM #beforeClubs WHERE Id NOT IN (SELECT cid FROM #catalog) EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.Clubs) THROW 51000,'Launch: out of scope club change',1;
-            IF EXISTS(SELECT 1 FROM RawFundingAccount WHERE Available<0 OR Granted<>Available+Reserved+Spent) OR (SELECT COUNT(*) FROM RawFundingReservation)<>34 THROW 51000,'Launch: funding mismatch',1;
-            IF (SELECT COUNT(*) FROM ClubRewards r JOIN ClubCosmeticDefinitions c ON c.Id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(r.GrantIdsJson,'$[0]')) AND c.ClubId=r.ClubId WHERE r.Status='PUBLISHED' AND r.ClubId>0 AND ISJSON(c.DefinitionJson)=1)<>33 THROW 51000,'Launch: reward mismatch',1;
-            USE LaunchCheck26_Activity;
-            IF (SELECT COUNT(*) FROM ActivityExecution e JOIN ActivityApplication q ON q.Id=e.ApplicationId JOIN Activities a ON a.Id=e.ActivityId AND q.ClubId=a.ClubId JOIN Sessions s ON s.ActivityId=a.Id JOIN ActivityBooking b ON b.ActivityId=a.Id AND b.ApplicationId=q.Id AND b.SessionId=s.Id AND b.ApplicationRevision=q.Revision AND b.Status='CONFIRMED' JOIN LaunchCheck26_Admin.dbo.RawFundingReservation f ON f.Id=a.FundingReservationId AND f.ActivityId=a.Id WHERE q.CampusCode='HCM' AND q.Status='APPROVED' AND e.IsPublished=1 AND a.PublicationStatus='PUBLISHED' AND b.StartsAtUtc=s.StartTimeUtc AND b.EndsAtUtc=s.EndTimeUtc AND JSON_VALUE(s.ScoringSnapshotJson,'$.policy.approvalStatus')='APPROVED' AND JSON_VALUE(s.ScoringSnapshotJson,'$.activityId')=a.Id AND JSON_VALUE(q.ContentJson,'$.venueIds[0]')=b.ConfirmedVenueId AND a.RegisteredCount=(SELECT COUNT(*) FROM ActivityParticipants ap WHERE ap.ActivityId=a.Id))<>34 THROW 51000,'Launch: approval, funding, session or booking mismatch',1;
-            IF (SELECT COUNT(*) FROM ActivityBooking b JOIN ActivityApplication q ON q.Id=b.ApplicationId AND q.Status='SUBMITTED' WHERE b.ActivityId IS NULL AND b.Status='PENDING')<>2 THROW 51000,'Launch: pending links',1;
-            IF EXISTS(SELECT 1 FROM #catalog c WHERE (SELECT COUNT(*) FROM Activities a WHERE a.ClubId=c.cid) NOT BETWEEN 1 AND 2) OR EXISTS(SELECT 1 FROM Activities WHERE CoverImageUrl IS NULL OR Title LIKE '%?%') THROW 51000,'Launch: club coverage or encoding mismatch',1;
-            IF EXISTS(SELECT 1 FROM ActivityParticipants p LEFT JOIN #h h ON h.uid=p.UserId WHERE h.uid IS NULL) OR (SELECT COUNT(*) FROM ActivityAttendances a JOIN ActivityParticipants p ON p.ActivityId=a.ActivityId AND p.UserId=a.UserId JOIN Sessions s ON s.Id=a.SessionId AND s.ActivityId=a.ActivityId WHERE a.CheckedInAtUtc BETWEEN s.OpensAt AND s.ClosesAt)<>5 THROW 51000,'Launch: invalid registration or attendance',1;
-            SELECT (SELECT (SELECT COUNT(*) FROM #catalog) clubs,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM Sessions) sessions,(SELECT COUNT(*) FROM ActivityApplication) applications,(SELECT COUNT(*) FROM ActivityBooking) bookings,(SELECT COUNT(*) FROM ActivityParticipants) registrations,(SELECT COUNT(*) FROM ActivityAttendances) attendance,(SELECT COUNT(*) FROM ActivityHeldXp) held,(SELECT COUNT(*) FROM ActivityClosingReport) closingReports,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ClubRewards) gifts,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.ClubMemberships) members,(SELECT COUNT(*) FROM #beforeMembers) originalMembers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT c.code club,h.Username coordinator,p.app application,p.act activity,p.bid booking,p.sid session,p.phase stage,p.starts startsUtc,p.ends endsUtc,p.title title,p.room venue,c.gift gift,p.art poster,JSON_QUERY((SELECT h2.Username loginId,x.AttendanceStatus attendance FROM ActivityParticipants x JOIN #h h2 ON h2.uid=x.UserId WHERE x.ActivityId=p.act FOR JSON PATH)) participants FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM #plan p JOIN #catalog c ON c.cid=p.cid JOIN #h h ON h.uid=p.staff ORDER BY p.i;
-
-
-
-            IF EXISTS(SELECT * FROM #login EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.Users) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.Users EXCEPT SELECT * FROM #login) OR EXISTS(SELECT * FROM #roles EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles EXCEPT SELECT * FROM #roles) THROW 51000,'Launch: login or role change',1;
-            IF EXISTS(SELECT * FROM #access EXCEPT SELECT x.* FROM LaunchCheck26_Admin.dbo.SemesterRoster r JOIN LaunchCheck26_Admin.dbo.SemesterRosterRow x ON x.RevisionId=r.RevisionId WHERE r.SemesterId=@sem) THROW 51000,'Launch: login roster change',1;
-            SELECT (SELECT COUNT(*) unchangedLogins, SUM(IIF(Email=Username+'@fpt.edu.vn' AND CampusCode='HCM' AND Username LIKE 'fulldemo.%',1,0)) emailConvention FROM #login FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            ROLLBACK;
-            """)
-
+            import hashlib, hmac, re, datetime, urllib.parse, urllib.request, urllib.error, pathlib, concurrent.futures
+            from pathlib import Path
+            from datetime import timezone
+            def setting(key):
+                return media['Media__R2__'+key]
+            origin=setting('PublicOrigin').rstrip('/')
+            host=urllib.parse.urlsplit(setting('Endpoint')).netloc
+            bucket=setting('Bucket')
+            if not re.fullmatch('[a-z0-9]+(?:\\.[a-z]+)?\\.r2\\.cloudflarestorage\\.com',host) or origin!='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev' or not re.fullmatch('[a-zA-Z0-9.-]+',bucket): raise SystemExit('Unexpected media configuration')
+            folder=Path('/tmp/hcm-launch-'+os.environ['RUN_KEY'])/'ops'/'hcm-launch-261223'
+            manifest={
+             "fvc.webp": "651b4c9bd2c0c334229bb722c1e6f2186a7779d1064b9f0beefd90acfe1b6afd",
+             "fvc-avatar.webp": "288eb032dd01c26920915a17dae8fb4c87393a96062e1b91eac7a35e83c5af91",
+             "ffc.webp": "e8f922450d1a44f2fd35c316170e9b466d3a649323a913341fe1b19d8fb833a4",
+             "ffc-avatar.webp": "e43e739c1b00818e7b662d83ca6ce40594c68ed3b32b4feb82687d99f900ad90",
+             "fbc.webp": "f806a92fc5cd72847630454cb989a3ccfee56a5d1bb3b7680663f47e0adcafd1",
+             "fbc-avatar.webp": "31eb740fea8ab116d0e38df60435da84c9e8dd395a6d56683a7e4ff83b739f73",
+             "fvb.webp": "12db7ff374504aa7003a12aefe54ec40c07d6fad73391560f50bd7c622e1d131",
+             "fvb-avatar.webp": "6a8cf06dc14720b9a59d69c5e9098406851b98d6c7bc1709e7f369d86ca4778b",
+             "fti.webp": "ebae243690dc8a7f4ea88834937a7d2ae18b9015cffb457774ef3502a562d8eb",
+             "fti-avatar.webp": "4a1d225b09496b2f997d8bf2fbecf0ec009f82e80afb48a33d27948884dd41dc",
+             "fbk.webp": "7c4f82de4ec41c98d91bbea8db562da217af738356acb581bb340fb70c6cd06c",
+             "fbk-avatar.webp": "f06f5ac9766b3f7f1eb0f784d59f16873f2118abe16fb2212a5e3fe60c0c0276",
+             "fshp.webp": "2cbc080a1edb7f267abdeef4a493665673052be4b80893d549ca6d12f9950594",
+             "fshp-avatar.webp": "ff1ad5a83ae9072af9996c73df05fb055383d7d12aad8a11a4e60bfbd3d9553f",
+             "fsty.webp": "eb239c11f6ceda00055f1d6f6ee5e829577d4adca339135847327efd63775c2c",
+             "fsty-avatar.webp": "8459c2cf8335feb439aba47423fc84f66fe53688fa3c2cdd92caa05a3787b987",
+             "mec.webp": "9ee4e6b0084487511f82ad3b43c4f15bdb42072b07b4459ddb36ecd942b21266",
+             "mec-avatar.webp": "1f9bdb7fd23310c907e7e1155c44e74accea648b6759185730362deea00be99d",
+             "fac.webp": "45a79764fa110b6b23b3f94bcf30d95d0f935b9fa6c3b88419747a669b6c4ba2",
+             "fac-avatar.webp": "0dfc818657da64ddcb4e3e131456bd63d658260219f6ffc9ec39d8a49d8c7daa",
+             "udc.webp": "c602daf046e6507bc6e279268a1dfbb658aa2b3859528028fc3f5ed020a61bec",
+             "udc-avatar.webp": "71459d85d18d2906126d9c3ffe4526f6649e2c4f3438332545d4a923cc751dda",
+             "fia.webp": "109e4fb214266acb31d9486d9537aadf31420d09c420676731ab51dd7bbc8bbb",
+             "fia-avatar.webp": "b756869145038936d0c51f1d04f1148259b7a1c7bfadac515c963d4ffb4c888a",
+             "hnf.webp": "76d01b431968ada2a474f2413dec30be04895a4fc71cc95c13e5d4917013c55e",
+             "hnf-avatar.webp": "5a3dca9b7c3d644e35a4d5f63ee9d34678e7a19436bfc1eda8c2982a3919b160",
+             "fev.webp": "252e615cde105c8c5eefeddf04fbc99f9ca652d533ab85046234cc8748dbc634",
+             "fev-avatar.webp": "e055673793c34c1aa831d749e8b1d4f7919d0c5a7e3281bf86aabf5c6c99aa1b",
+             "csg.webp": "0b6444ec2a3cc1ff475f033e4b916aa9ded17315c7d10ac59f2b461d8348e613",
+             "csg-avatar.webp": "2014008b7ba5f08d2b449ce52dfdd84cb4e6a098a8363e9f17376ef50569cf43",
+             "jsc.webp": "09bcd6e4773730a2f6c36a50126fdd0f6492d91eaefdf7274b66acc0dfb98f1a",
+             "jsc-avatar.webp": "b9df16e138a3492805247ba1d06bb474a5007a55fef926d0f711b93a9b2aa56d",
+             "bec.webp": "379588c36f2423d01487947af4d2d765f16db4b1dc2e1a2bbd7b38006f8c8e50",
+             "bec-avatar.webp": "f5526a1d02ca0e79920206260250e869cfc4ab62ba46b9c0adb3f3461afcb9f7",
+             "skil.webp": "5a24d28d552c364ebded2ef117db8a7170c82d40656af893a4f9a34a56058830",
+             "skil-avatar.webp": "5d32630cfaba8dc82a4ffeb2080d47204c62b74dd639169b2d3add53b24e157c",
+             "fps.webp": "4f05178e79982f29698d825652f3fa699eab142af5ebcb2250c850ee93c44d01",
+             "fps-avatar.webp": "1953cf260615007e49cff85d2f58026d5aa5cfbb1b57d62042971fc531bcefe9",
+             "fcc.webp": "e68ccd96f91866cc3139ac71a7d762ef1dc5fe929ebd5fbe5937fadad20aac1f",
+             "fcc-avatar.webp": "98e836605a807e6d592ec061ea9c6be56ed57de803b2e6b5e3f11f7ceb0d7472",
+             "fbg.webp": "f2b724198b65824e00e960e1c4511435a977da4b55177514efa048de330e9189",
+             "fbg-avatar.webp": "ddbf62bf840c59196be07930ab53119a4d5bfdc2726b57ea406d4f3f7f092a00",
+             "siti.webp": "53f5cf67da60092835466e36c7498a2153033403ce6ae615b667a57060e03d37",
+             "siti-avatar.webp": "600cadfe52ad3fcd7b12908616d09c92b8cd75c6bb4ab2f89f7a0bde86469a9a",
+             "kf.webp": "88601e2657fb8ef596e97ff9eef8f4bfccfb09e84d832dbe97023087003ba6c0",
+             "kf-avatar.webp": "c184a902d7f194910ab58310c81a53ab707eb23e8b4815908082a103b0bc9d9b",
+             "keep.webp": "b23a3ac48fc2e7b5289e286511f11abd122b163c5aad871554b8190180d91790",
+             "keep-avatar.webp": "80302f20cf8d48d52a0bb7dee0dd430af4eb0f0a6d32b302d3df78ec5a3c2644",
+             "vice.webp": "c7fe8c56370c0df76c768ba892ca1d53264f4a0283f68fa260252e52f6549095",
+             "vice-avatar.webp": "a8062146700ff631bd08f4d79953c4f12fd59245a81b8af931e95dce9b4be4ba",
+             "pause.webp": "7e8afbf6fea63787642a5601f1c318a9bed33548e600939e4cc9ae789ba9cebd",
+             "pause-avatar.webp": "26f38c003f0f3606cd4edd2a250eacd25b9f2ab39d6593f59bf1a21c29e7ed46",
+             "bb.webp": "d09b8c48b9109800de5f907f30539f6b0aa2eba2734471f0cbb873809fefbfe9",
+             "bb-avatar.webp": "fabcc035ba310417e9f086d8301de271567ba86f359d20f84e1ab76cd67da40e",
+             "six.webp": "c52b8d7415c94a86ad60b73ebc5d8d692d698922764eb7f49b612606c511253a",
+             "six-avatar.webp": "9fe9f3b01007115d0a56f306d3cafc5a65de3cda6244cd7336302e487acdd34c",
+             "duel.webp": "568f0b51fc75f78c5659ed12ff09f340ad23441244f722ff4a4f565d5c7f76dd",
+             "duel-avatar.webp": "cb035c15dfd5085cfd6ba32101a3aa9064294c93fbd93c938946f124f3a2acff",
+             "tech.webp": "354f985b9a325bc867223f5339c9f558f7459d55f325203ab8346e670480ba43",
+             "tech-avatar.webp": "e1df12c592fd20999a2da281d524913618bffaecd75bd460b1be8e0c595ca578",
+             "ai.webp": "ca35441a18371df0742dbfb7dade47b35bdb64a2f1a7c7a7809edb975d1ddba1",
+             "ai-avatar.webp": "323a1cd449763c0f461b55e66bae95732ba1a0ee3d2216ea4b7fc843fcc8865e",
+             "green.webp": "a770836ff99d5109fc210d30e2f62f6a6fbe4402c23668217d4ff552bd066753",
+             "green-avatar.webp": "cefc881dbe05a695b2d9acf146fe24daef397db5a64c2b716a22354194605a21",
+             "test.webp": "add7f659633739ebdd340a445e987274a686d2501ae9ca0152071582ac87c9b6",
+             "test-avatar.webp": "1978d0d8768a2c55df5ec861d72767f7c55c01b35fa2fa8e8a07a5fb486e34b4",
+             "khung.webp": "181f1400eb759c92dbb4a011ad653a4ea57da2f4c6d9f0cf51e1b592ac9fafe1",
+             "light.webp": "396a7f71396b23fe01205596c1e9c0e43e6cb591a83c728db9795e64b07a8f49",
+             "prototype.webp": "0dcd80259a3a252a3bc6fe976be313bb129eb1efdf55c5e054d76a9a4def4c6e",
+             "ux.webp": "a7cc4bda909998d911f6cfb5181b1a99e84705fdfb80a8d514a43487d76f5f08"
+            }
+            def sha(x):return hashlib.sha256(x).hexdigest()
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,req,fp,code,msg,hdrs,newurl):return None
+            def up(name):
+                obj='campus/hcm/launch-261223/'+name
+                f=folder/name
+                body=f.read_bytes()
+                digest=sha(body)
+                if digest!=manifest[name] or body[8:12]!=b'WEBP':return 'invalid'
+                uri='/'+bucket+'/'+obj
+                ts=datetime.datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+                scope=ts[:8]+'/auto/s3/aws4_request'
+                headers={'host':host,'content-type':'image/webp','if-none-match':'*','x-amz-content-sha256':digest,'x-amz-date':ts}
+                signed=';'.join(sorted(headers))
+                canonical='PUT\n'+uri+'\n\n'+''.join(k+':'+headers[k]+'\n' for k in sorted(headers))+'\n'+signed+'\n'+digest
+                sign='AWS4-HMAC-SHA256\n'+ts+'\n'+scope+'\n'+sha(canonical.encode())
+                key=('AWS4'+setting('SecretAccessKey')).encode()
+                for value in scope.split('/'):key=hmac.digest(key,value.encode(),'sha256')
+                headers['Authorization']='AWS4-HMAC-SHA256 Credential='+setting('AccessKeyId')+'/'+scope+', SignedHeaders='+signed+', Signature='+hmac.new(key,sign.encode(),'sha256').hexdigest()
+                opener=urllib.request.build_opener(NoRedirect)
+                try:
+                    with opener.open(urllib.request.Request('https://'+host+uri,data=body,headers=headers,method='PUT'),timeout=15) as response:
+                        if response.status!=200:return 'put status '+str(response.status)
+                except urllib.error.HTTPError as err:
+                    if err.code!=412:return 'put '+str(err.code)
+                for wait in (0,2,5):
+                    time.sleep(wait)
+                    try:
+                        with opener.open(origin+'/'+obj,timeout=12) as response:
+                            if response.status==200 and sha(response.read())==digest:return 'ok'
+                    except urllib.error.HTTPError as err:
+                        if err.code not in (404,429):return 'get '+str(err.code)
+                return 'public read failed'
+            def checked(name):
+                try:return up(name)
+                except Exception as e:return type(e).__name__
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool: results=dict(zip(manifest,pool.map(checked,manifest)))
+            print(json.dumps(dict(assets=len(manifest),status=dict(collections.Counter(results.values())),failures=[k for k,v in results.items() if v!='ok'][:8])))
+            if any(v!='ok' for v in results.values()):raise SystemExit(1)
+            for name in manifest:(folder/name).unlink()
+            for parent in [folder,folder.parent,folder.parent.parent]:
+                try:parent.rmdir()
+                except OSError:pass
 
             PY
