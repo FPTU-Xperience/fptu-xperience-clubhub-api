@@ -1,10 +1,10 @@
-name: Apply HCM Stage 1 consolidation
+name: Verify HCM active data and reference student's recommendations
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Apply verified production campus merge once
+        description: Verify HCM identity, roster and recommendation read
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Validate and consolidate account and club scope
+      - name: Read public catalog data and recommendation service
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -48,159 +48,55 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
+            def selected_container(service):
+                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
+                             '--filter', f'label=com.docker.compose.service={service}')
+                ids = result.stdout.split()
+                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
+
+            def inspect(container):
+                if not container:
+                    return {}
+                result = run('docker', 'inspect', container)
+                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
+
+            def environment(info):
+                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
+
+            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
             query=r'''
             USE ClubReportHub_Auth;
             SET NOCOUNT ON;
-            SET QUOTED_IDENTIFIER ON;
-            SET XACT_ABORT ON;
-            SET LOCK_TIMEOUT 8000;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-            BEGIN TRANSACTION;
-            SELECT u.Id,u.CampusCode,u.Email,u.Username,u.GoogleSubject,u.PasswordHash,u.SecurityVersion INTO #users
-            FROM dbo.Users u WITH(UPDLOCK,HOLDLOCK) WHERE u.CampusCode IN('HAN','DAN','CAN','QNH');
-            SELECT c.Id,c.Code,c.CampusCode INTO #clubs FROM ClubReportHub_Club.dbo.Clubs c WITH(UPDLOCK,HOLDLOCK) WHERE c.CampusCode IN('HAN','DAN','CAN','QNH','GLOBAL');
-            IF (SELECT COUNT(*) FROM #users)<>627 OR (SELECT COUNT(*) FROM #clubs)<>55 OR NOT EXISTS(SELECT 1 FROM #users WHERE Email=N'cuongnkce161131@fpt.edu.vn')
-            THROW 51000,'Campus: source inventory changed',1;
-            SELECT COUNT_BIG(*) n INTO #membersBefore FROM ClubReportHub_Club.dbo.ClubMemberships;
-            SELECT COUNT_BIG(*) n INTO #managersBefore FROM ClubReportHub_Club.dbo.ClubManagerAssignments;
-            SELECT COUNT_BIG(*) n INTO #rolesBefore FROM dbo.UserRoles;
-            SELECT r.Id,r.SemesterId,r.RevisionId,r.CampusCode,NEWID() nextRev,NEWID() nextVersion INTO #heads
-            FROM ClubReportHub_Admin.dbo.SemesterRoster r
-            JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=r.SemesterId AND s.IsActive=1
-            WHERE r.CampusCode IN('HCM','HAN','DAN','CAN','QNH');
-            IF (SELECT COUNT(*) FROM #heads WHERE CampusCode='HCM')<>1 OR
-             EXISTS(SELECT 1 FROM #heads GROUP BY SemesterId HAVING SUM(CASE WHEN CampusCode='HCM' THEN 1 ELSE 0 END)<>1)
-            THROW 51000,'Campus: expected one active HCM roster',1;
-            SELECT rr.UserId,rr.Email,rr.StudentCode,rr.Active,rr.RevisionId prev,rr.CampusCode
-            INTO #roster FROM #heads h JOIN ClubReportHub_Admin.dbo.SemesterRosterRow rr ON rr.RevisionId=h.RevisionId;
-            IF (SELECT COUNT(*) FROM #roster)<>130 OR EXISTS(SELECT UserId FROM #roster GROUP BY UserId HAVING COUNT(*)>1)
-             OR EXISTS(SELECT StudentCode FROM #roster GROUP BY StudentCode HAVING COUNT(*)>1)
-             OR EXISTS(SELECT 1 FROM #roster rr LEFT JOIN Users u ON u.Id=rr.UserId WHERE u.Id IS NULL OR u.Email<>rr.Email OR u.CampusCode<>rr.CampusCode)
-            THROW 51000,'Campus: roster users, email or student-code conflict',1;
-            DECLARE @rev uniqueidentifier=(SELECT nextRev FROM #heads WHERE CampusCode='HCM');
-            DECLARE @version uniqueidentifier=(SELECT nextVersion FROM #heads WHERE CampusCode='HCM');
-            INSERT ClubReportHub_Admin.dbo.SemesterRosterRevision(Id,RosterId,Version,SourceRevisionId,Source,ActorId,ImportedAt)
-            SELECT nextRev,Id,nextVersion,RevisionId,'STAGE1_HCM',0,SYSUTCDATETIME() FROM #heads;
-            INSERT ClubReportHub_Admin.dbo.SemesterRosterRow(RevisionId,UserId,Email,StudentCode,CampusCode,Active)
-            SELECT @rev,UserId,Email,StudentCode,'HCM',Active FROM #roster;
-            UPDATE ro SET ro.RevisionId=h.nextRev,ro.Version=h.nextVersion
-            FROM ClubReportHub_Admin.dbo.SemesterRoster ro JOIN #heads h ON h.Id=ro.Id AND h.RevisionId=ro.RevisionId;
-            IF @@ROWCOUNT<>(SELECT COUNT(*) FROM #heads) THROW 51000,'Campus: roster changed while merging',1;
-            -- No booking or currently funded activity may be pointed at a room from a different campus.
-            IF EXISTS(SELECT 1 FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode IN('HAN','DAN','CAN','QNH'))
-             OR EXISTS(SELECT 1 FROM ClubReportHub_Admin.dbo.RawFundingAccount WHERE CampusCode IN('HAN','DAN','CAN','QNH'))
-            THROW 51000,'Campus: existing booking or funding needs explicit mapping',1;
-            UPDATE m SET RosterCampusCode='HCM',RosterRevisionId=@rev,RosterVersion=@version,ConcurrencyToken=NEWID()
-            FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #roster rr ON rr.UserId=m.UserId AND m.RosterRevisionId=rr.prev
-            WHERE m.IsDeleted=0;
-            DECLARE @membershipRefs int=@@ROWCOUNT;
-            UPDATE a SET CampusCode='HCM',ConcurrencyToken=NEWID(),Version=NEWID()
-            FROM ClubReportHub_Club.dbo.ClubCreationApplications a LEFT JOIN #clubs c ON c.Id=a.CreatedClubId
-            WHERE a.CampusCode IN('HAN','DAN','CAN','QNH') OR (c.Id IS NOT NULL AND a.CampusCode='GLOBAL');
-            DECLARE @formation int=@@ROWCOUNT;
-            UPDATE a SET CampusCode='HCM',UpdatedAt=SYSUTCDATETIME()
-            FROM ClubReportHub_Activity.dbo.ActivityApplication a
-            WHERE a.CampusCode IN('HAN','DAN','CAN','QNH');
-            UPDATE a SET OrganizerCampusCode='HCM',Version=NEWID()
-            FROM ClubReportHub_Activity.dbo.Activities a
-            WHERE a.OrganizerCampusCode IN('HAN','DAN','CAN','QNH');
-            UPDATE c SET CampusCode='HCM',ConcurrencyToken=NEWID(),
-            ExpectedLocation=CASE WHEN c.ExpectedLocation LIKE N'%Hà Nội%' OR c.ExpectedLocation LIKE N'%Đà Nẵng%' OR c.ExpectedLocation LIKE N'%Hòa Lạc%' THEN N'Địa điểm tại TP.HCM sẽ được công bố theo từng buổi' ELSE c.ExpectedLocation END
-            FROM ClubReportHub_Club.dbo.Clubs c JOIN #clubs x ON x.Id=c.Id;
-            IF @@ROWCOUNT<>55 THROW 51000,'Campus: wrong club count',1;
-            UPDATE u SET CampusCode='HCM',SecurityVersion=u.SecurityVersion+1 FROM Users u JOIN #users old ON u.Id=old.Id;
-            IF @@ROWCOUNT<>627 THROW 51000,'Campus: wrong account count',1;
-            UPDATE t SET RevokedAtUtc=SYSUTCDATETIME(),RevokedByIp=NULL FROM RefreshTokens t JOIN #users u ON u.Id=t.UserId WHERE t.RevokedAtUtc IS NULL;
-            DECLARE @revoked int=@@ROWCOUNT;
-            -- Campus facilities are site-specific. Turn off booking on source campuses and keep their room records for historical references.
-            UPDATE ClubReportHub_Activity.dbo.CampusVenue SET IsBookable=0 WHERE CampusCode IN('HAN','DAN','CAN','QNH') AND IsBookable=1;
-            DECLARE @oldRooms int=@@ROWCOUNT;
-            UPDATE ClubReportHub_Activity.dbo.CampusEquipment SET IsBookable=0 WHERE CampusCode IN('HAN','DAN','CAN','QNH') AND IsBookable=1;
-            IF EXISTS(SELECT 1 FROM Users WHERE CampusCode<>'HCM') OR EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM')
-             OR EXISTS(SELECT Id,Email,Username,GoogleSubject,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion+1 FROM #users
-                       EXCEPT SELECT Id,Email,Username,GoogleSubject,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion FROM Users)
-             OR (SELECT COUNT_BIG(*) FROM UserRoles)<>(SELECT n FROM #rolesBefore)
-             OR (SELECT COUNT_BIG(*) FROM ClubReportHub_Club.dbo.ClubMemberships)<>(SELECT n FROM #membersBefore)
-             OR (SELECT COUNT_BIG(*) FROM ClubReportHub_Club.dbo.ClubManagerAssignments)<>(SELECT n FROM #managersBefore)
-             OR (SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN Users u ON u.Id=rr.UserId AND u.CampusCode=rr.CampusCode AND u.Email=rr.Email WHERE rr.RevisionId=@rev)<>130
-            THROW 51000,'Campus: post-move invariants failed',1;
-            CREATE TABLE #profiles(Id int PRIMARY KEY,Code nvarchar(30) NOT NULL,Name nvarchar(200) NOT NULL,Topic nvarchar(40),Tagline nvarchar(160),Description nvarchar(1000),Pillar varchar(24));
-            INSERT #profiles VALUES
-            (1004,N'FU-SWO',N'CLB Street Workout',N'Street workout',N'Hẹn nhau ở xà đơn',N'Nhóm hướng dẫn cách khởi động cổ tay, bám xà và tăng sức bền theo từng hiệp. Người mới bắt đầu với động tác có người hỗ trợ.',N'CultureSports'),
-            (1005,N'FU-ISKT',N'CLB iSkate',N'Trượt ván',N'Giữ thăng bằng trước khi tăng tốc',N'Các buổi tập đi từ tư thế đứng đến đẩy ván, phanh và rẽ. Mọi người tập trên mặt sân phẳng, có mũ bảo hộ và người quan sát.',N'CultureSports'),
-            (1006,N'FU-VVIN',N'CLB Vovinam',N'Vovinam',N'Chắc thế tấn, đều nhịp quyền',N'Người mới học nghi thức, tư thế đứng tấn và một bài quyền ngắn. Mỗi buổi có thời gian sửa động tác theo cặp.',N'CultureSports'),
-            (1007,N'FU-FOOT',N'Đội tuyển bóng đá',N'Bóng đá',N'Chơi theo đội hình',N'Các cầu thủ chia nhóm tập kiểm soát bóng, chuyền ngắn và phối hợp khi mất bóng. Sau buổi tập, cả đội xem lại những tình huống đáng nhớ.',N'CultureSports'),
-            (1008,N'FU-VOL',N'CLB Bóng chuyền',N'Bóng chuyền',N'Một đường chuyền tốt mở cả pha bóng',N'Nhóm tập đệm, chuyền cao tay và gọi bóng. Người mới luân phiên vị trí trong các trận ngắn để quen nhịp đồng đội.',N'CultureSports'),
-            (1009,N'FU-BADM',N'CLB Cầu lông',N'Cầu lông',N'Đủ nhịp chân, đúng điểm rơi',N'Buổi sinh hoạt có bài bước chân, phát cầu và đánh đôi. Bạn có thể ghép cặp theo trình độ để luyện phản xạ và di chuyển.',N'CultureSports'),
-            (1010,N'FU-GYM',N'CLB Gym',N'Tập thể lực',N'Tập đều và nâng dần',N'Nhóm làm quen với kỹ thuật squat, đẩy và kéo ở mức tạ phù hợp. Thành viên hỗ trợ nhau chỉnh tư thế và xây lịch tập vừa sức.',N'CultureSports'),
-            (1011,N'FPTU-FC',N'CLB Bóng đá Đại học FPT (FPTU.FC)',N'Bóng đá',N'Từ buổi tập tới trận đấu',N'Thành viên chia đội chơi theo vị trí, thống nhất cách phối hợp và ghi lại các bài tập cần cải thiện. Nhóm mở buổi làm quen cho người mới.',N'CultureSports'),
-            (1012,N'FU-TAEK',N'CLB Taekwondo',N'Taekwondo',N'Kiểm soát cú đá',N'Buổi tập bắt đầu với giãn cơ, tập đá đích và giữ thăng bằng. Thành viên dùng bảo hộ khi luyện theo cặp.',N'CultureSports'),
-            (1013,N'FU-NUNCH',N'CLB Côn nhị khúc',N'Côn nhị khúc',N'Đều tay qua từng chuyển động',N'Nhóm luyện nhịp cầm và chuyển tay bằng dụng cụ mút tại chỗ có khoảng cách an toàn. Mục tiêu là độ chính xác khi biểu diễn.',N'CultureSports'),
-            (1014,N'FU-TTEN',N'CLB Bóng bàn',N'Bóng bàn',N'Đọc xoáy và trả bóng',N'Thành viên luyện phát bóng, giao bóng ngắn và trả bóng theo cặp. Buổi giao lưu ghép bàn theo trình độ.',N'CultureSports'),
-            (1015,N'FU-MUAY',N'CLB Muay Thái',N'Muay Thái',N'Giữ nhịp và khoảng cách',N'Nhóm tập thăng bằng, bước chân và phối hợp với đích đấm dưới hướng dẫn. Người mới dùng bảo hộ và tập ở mức vừa sức.',N'CultureSports'),
-            (1022,N'FU-HEBE',N'CLB Văn hóa nghệ thuật (Hebe)',N'Văn hóa nghệ thuật',N'Kể chuyện bằng tiết mục',N'Hebe kết nối người viết kịch bản, người biểu diễn và nhóm hậu đài. Từng tổ cùng dựng một phân cảnh rồi góp ý về chuyển động, ánh sáng và nhạc.',N'CultureSports'),
-            (1023,N'FU-MELD',N'CLB Melody',N'Âm nhạc',N'Nghe nhau trước khi vào nhịp',N'Melody mở buổi chơi nhạc cho người hát và người chơi nhạc cụ. Cả nhóm chia bè, thử cách phối bài và thu một bản tập ngắn.',N'CultureSports'),
-            (1024,N'FU-GUIT',N'CLB Guitar',N'Guitar',N'Bắt đầu bằng vòng hợp âm',N'Nhóm tập đệm hát theo vòng hợp âm đơn giản, giữ nhịp cùng nhau rồi thử chơi một ca khúc hoàn chỉnh ở cuối buổi.',N'CultureSports'),
-            (1025,N'FU-HIPH',N'CLB Hiphop',N'Hip hop',N'Tìm phong cách qua một vòng freestyle',N'Thành viên khởi động, thử bước cơ bản và tập nối động tác theo nhịp nhạc. Người mới có thể quan sát rồi vào vòng tập chung.',N'CultureSports'),
-            (1026,N'FU-YOSA',N'CLB Yosakoi',N'Yosakoi',N'Đều nhịp naruko',N'Nhóm tập đội hình và tiếng gõ naruko theo từng đoạn nhạc. Người mới bắt đầu với động tác tay và nhịp chân trước khi ghép đội.',N'CultureSports'),
-            (1027,N'FU-FTIC',N'CLB Nhạc cụ truyền thống (FTIC)',N'Nhạc cụ truyền thống',N'Nghe tiếng đàn trong buổi tập chung',N'Thành viên thử gảy đàn, gõ nhịp và tìm hiểu cách từng nhạc cụ hòa vào bài. Người mới có thể bắt đầu bằng một đoạn nhạc ngắn.',N'CultureSports'),
-            (1028,N'FU-CINE',N'CLB Điện ảnh',N'Điện ảnh',N'Một cảnh phim, nhiều cách kể',N'Nhóm xem một trích đoạn, phân tích bố cục và quay lại một cảnh bằng cách chọn góc máy khác nhau. Các nhóm thay nhau làm đạo diễn và dựng phim.',N'CultureSports'),
-            (1029,N'FU-SOLE',N'Soleil Crew - CLB nhảy hiện đại',N'Nhảy hiện đại',N'Ghép chuyển động thành đội hình',N'Soleil Crew tập một đoạn vũ đạo, quay lại để xem độ đồng đều rồi chỉnh vị trí khi đổi đội hình. Người mới có thể tập chậm cùng nhóm nhỏ.',N'CultureSports'),
-            (1040,N'FU-JSCL',N'CLB Kỹ sư phần mềm Nhật Bản (JS Club)',N'Kỹ thuật phần mềm',N'Viết mã cùng một người bạn',N'JS Club chia cặp làm một tính năng nhỏ, đọc mã của nhau và trao đổi về cách làm việc trong các dự án phần mềm tại Nhật.',N'Research'),
-            (1041,N'FU-AICL',N'CLB AI',N'Trí tuệ nhân tạo',N'Thử mô hình trên câu hỏi nhỏ',N'Nhóm chọn dữ liệu công khai, dựng một mô hình đơn giản và so kết quả với cách làm cơ bản. Mỗi tổ ghi lại điểm mô hình còn hay sai.',N'Research'),
-            (1045,N'FU-DESG',N'CLB Design',N'Thiết kế',N'Từ bản phác đến bố cục',N'Các thành viên dựng bản nháp poster, thử kiểu chữ và trao đổi xem thứ tự nội dung đã dễ đọc chưa. Cuối buổi mỗi người chỉnh lại một chi tiết.',N'CultureSports'),
-            (1046,N'FU-PHOT',N'CLB Photography',N'Nhiếp ảnh',N'Kể chuyện bằng ba khung hình',N'Nhóm thử ánh sáng, bố cục và khoảng cách chụp. Mỗi người chọn ba ảnh có liên kết để cùng xem và góp ý ở cuối buổi.',N'CultureSports'),
-            (1051,N'FU-CHIN',N'CLB Tiếng Trung',N'Tiếng Trung',N'Luyện nói từ tình huống hằng ngày',N'Thành viên tập phát âm, ghép cặp đặt món hoặc hỏi đường và ghi lại từ mới sau mỗi lượt. Người mới có thể dùng thẻ gợi ý mẫu câu.',N'Academic'),
-            (1052,N'FU-MAYM',N'Mây Mưa Club - CLB yêu thích Nhật Bản',N'Văn hóa Nhật',N'Một góc Nhật Bản trong buổi sinh hoạt',N'Mây Mưa tổ chức trò chơi tìm hiểu văn hóa Nhật và buổi làm đồ thủ công. Các thành viên chia nhóm chuẩn bị vật liệu và hướng dẫn người mới.',N'Academic'),
-            (1053,N'FU-ENGC',N'CLB Tiếng Anh',N'Tiếng Anh',N'Tự tin mở lời trong nhóm nhỏ',N'Nhóm luyện tiếng Anh qua trò chơi đặt câu hỏi và kể chuyện ngắn. Thành viên góp ý cách diễn đạt sau lượt nói.',N'Academic'),
-            (1054,N'FU-DANG',N'CLB Dango (anime, manga, tokusatsu...)',N'Anime và manga',N'Từ trang truyện đến bàn vẽ',N'Dango cùng đọc, trao đổi về bố cục truyện và làm một trang minh họa của riêng mình. Người thích cosplay có thể chia sẻ bản phác trang phục.',N'Academic'),
-            (1057,N'FU-BUSN',N'CLB Business',N'Kinh doanh',N'Thử một giả thuyết trước khi bán',N'Thành viên chọn một vấn đề trong trường, thử phỏng vấn và ước tính chi phí để trình bày phương án. Nhóm cùng xem phản hồi có khớp với dự đoán.',N'Academic'),
-            (1058,N'FU-FSIC',N'CLB Chứng khoán (FSIC)',N'Phân tích doanh nghiệp',N'Đọc số liệu trước khi đặt giả định',N'FSIC thảo luận báo cáo doanh nghiệp với dữ liệu công khai và tập giải thích một chỉ số cho người mới. Nhóm dùng bài tập mô phỏng để so sánh các giả định.',N'Academic'),
-            (1061,N'FU-NOSH',N'CLB No Shy',N'Thuyết trình',N'Mở lời trong một phút',N'Nhóm luyện giới thiệu ngắn, đặt câu hỏi và nói trước hai hoặc ba bạn. Mọi người góp ý một điểm dễ hiểu và một đoạn cần nói rõ hơn.',N'Academic'),
-            (1062,N'FU-BOOK',N'CLB Sách',N'Đọc sách',N'Mang một trang sách để cùng đọc',N'Thành viên chọn một đoạn đã đọc, kể lý do giữ lại và nghe cách người khác hiểu chi tiết đó. Buổi gặp có góc đổi sách cuối giờ.',N'Academic'),
-            (1063,N'FU-DEBT',N'FU Debate Club - CLB Tranh biện',N'Tranh biện',N'Đặt luận điểm lên bàn',N'Mỗi đội đọc đề, chuẩn bị luận điểm và thử phản biện bằng dẫn chứng. Sau phần trình bày, cả nhóm đối chiếu điểm mạnh của hai bên.',N'Academic'),
-            (1064,N'FU-PSYC',N'CLB Tâm lý học',N'Tâm lý học',N'Tập lắng nghe và đặt câu hỏi',N'CLB đọc các bài phổ thông về tâm lý học và trao đổi về ví dụ trong đời sống sinh viên. Mỗi buổi có bài tập quan sát hoặc thảo luận nhóm.',N'Academic'),
-            (1066,N'FU-ESPT',N'CLB Esports',N'Thể thao điện tử',N'Xem lại tình huống cùng đội',N'Nhóm lập đội, thay phiên gọi chiến thuật và xem lại một đoạn trận đấu để tìm chỗ phối hợp tốt hơn.',N'CultureSports'),
-            (1067,N'FU-GOCL',N'CLB Cờ vây',N'Cờ vây',N'Giữ đất qua từng nước',N'Người mới tập luật bắt quân trên bàn 9×9. Người đã chơi có thể mang một thế cờ ngang sức để cùng phân tích sau ván.',N'CultureSports'),
-            (1068,N'FU-CHES',N'CLB Cờ (Chess)',N'Cờ vua',N'Tính trước nước tiếp theo',N'Thành viên giải thế cờ, chơi ván nhanh và cùng nhìn lại nước rẽ quan trọng. Người mới được ghép cặp để luyện cách khai cuộc.',N'CultureSports'),
-            (1071,N'FU-IGO',N'CLB Tình nguyện vì cộng đồng iGo',N'Tình nguyện',N'Chia việc gọn cho một buổi hỗ trợ',N'Nhóm chuẩn bị vật liệu, chia ca và cùng nhau tổng kết sau mỗi chương trình cộng đồng. Người mới có thể tham gia một phần việc có người hướng dẫn.',N'Community'),
-            (1072,N'FU-QVC',N'Quỹ Vỏ Chai',N'Tái chế',N'Thu gom vỏ chai để tái sử dụng',N'Quỹ Vỏ Chai hướng dẫn phân loại, rửa sạch và ghi nhận lượng vật liệu thu gom. Một phần có thể dùng cho các buổi thực hành tái chế.',N'Community'),
-            (1073,N'FU-STUA',N'Hội Sinh viên',N'Hoạt động sinh viên',N'Cùng chuẩn bị cho một ngày hội',N'Hội Sinh viên tập hợp người phụ trách gian hàng, hướng dẫn khách và hỗ trợ hậu cần. Các đội dùng một bảng phân công chung để phối hợp.',N'Community'),
-            (1075,N'FU-UNIC',N'Unicamp',N'Trại sinh viên',N'Hợp tác qua thử thách đồng đội',N'Unicamp chuẩn bị trò chơi theo trạm, phân công hướng dẫn và tập điều phối nhóm. Hoạt động kết thúc bằng phần chia sẻ của từng đội.',N'CultureSports'),
-            (1076,N'FU-COLR',N'Color Team',N'Mỹ thuật ứng dụng',N'Dùng màu để kể chuyện',N'Color Team thử các bảng màu rồi ghép chữ, ảnh và mảng hình thành một bản thiết kế. Thành viên góp ý về độ tương phản và nhịp nhìn.',N'CultureSports'),
-            (1084,N'D261201-HAN-KEEP',N'[DEMO 01/12] Giữ chủ nhiệm',N'Điều hành CLB',N'Duy trì nhóm điều hành qua học kỳ',N'Hồ sơ demo dùng để thử tình huống ban chủ nhiệm tiếp tục giữ chức khi sang học kỳ mới. Nhóm thực hành lập lịch và phân công đầu kỳ.',N'CultureSports'),
-            (1085,N'D261201-HAN-VICE',N'[DEMO 01/12] Phó kế nhiệm',N'Bàn giao CLB',N'Chuẩn bị người kế nhiệm',N'Hồ sơ demo tập trung vào việc phó chủ nhiệm tiếp quản. Nhóm thực hành bàn giao tài liệu, lịch sinh hoạt và đầu mối liên hệ.',N'CultureSports'),
-            (1086,N'D261201-HAN-PAUSE',N'[DEMO 01/12] Chờ chuyển kỳ tạm dừng',N'Chuyển học kỳ',N'Tổng kết trước khi mở lại sinh hoạt',N'Hồ sơ demo dùng để thử tình huống CLB tạm dừng khi chuyển kỳ. Nhóm rà các việc chưa hoàn thành và ghi điều kiện để hoạt động tiếp.',N'CultureSports'),
-            (1090,N'QA08HNCLB',N'[QA08] CLB Mẫu - Hồ sơ thành lập',N'Hồ sơ thành lập',N'Duyệt một hồ sơ thành lập mẫu',N'CLB dùng để thử quy trình nhập thông tin giới thiệu, chuẩn bị nội quy và theo dõi đề nghị thành lập trên ClubHub.',N'Academic'),
-            (1020,N'DN-FBC',N'FU Basketball Club',N'Bóng rổ',N'Chuyền và đổi chỗ sau khi lên bóng',N'Nhóm tập dẫn bóng, phối hợp hai người và xoay vị trí trong các trận ngắn. Thành viên mới có thể tập cùng nhóm theo tốc độ phù hợp.',N'CultureSports'),
-            (1021,N'DN-FVC',N'FVC - FU Vovinam Club',N'Vovinam',N'Đều nhịp trong bài quyền',N'Nhóm học động tác cơ bản dưới hướng dẫn, tập từng đoạn và ghép nhịp ở cuối buổi. Người mới luyện thế tấn và cách giữ khoảng cách.',N'CultureSports'),
-            (1037,N'DN-DFP',N'FU-Dancing Club (DfP - Dance for Passion)',N'Nhảy hiện đại',N'Tập theo nhịp rồi ghép đội hình',N'DfP chia từng đoạn vũ đạo để tập chậm, sau đó ghép đội hình và ghi hình để cùng xem lại. Bạn mới có thể bắt đầu với một đoạn ngắn.',N'CultureSports'),
-            (1038,N'DN-NYS',N'NYS Club - CLB Nghệ thuật',N'Nghệ thuật',N'Mở một góc trưng bày nhỏ',N'Nhóm thử vẽ, cắt dán và sắp đặt các bản phác theo chủ đề. Mỗi buổi có thời gian để thành viên xem tác phẩm và trao đổi ý tưởng.',N'CultureSports'),
-            (1044,N'DN-DEVR',N'FU-Dever - CLB Lập trình',N'Lập trình',N'Viết một tính năng theo cặp',N'Nhóm dựng dự án nhỏ từ vấn đề trong trường, chia nhiệm vụ và đọc mã của nhau. Người mới có thể cùng làm một phần với bạn đã có kinh nghiệm.',N'Research'),
-            (1049,N'DN-FUM',N'FUM - FPT University Media',N'Truyền thông',N'Làm một câu chuyện từ hiện trường',N'Nhóm tìm câu chuyện, lên câu hỏi phỏng vấn, chụp ảnh và biên tập nội dung. Các vai trò phụ trách hình ảnh và bài viết luân phiên theo buổi.',N'CultureSports'),
-            (1050,N'DN-EVO',N'EVo - CLB Tổ chức sự kiện',N'Tổ chức sự kiện',N'Tổng duyệt trước giờ mở cửa',N'EVo tập điều phối đón khách, âm thanh và thời gian chạy chương trình. Mỗi tổ ghi lại một vướng mắc và cách xử lý sau buổi tổng duyệt.',N'CultureSports'),
-            (1056,N'DN-EFLM',N'Eflame - Câu lạc bộ Tiếng Anh',N'Tiếng Anh',N'Nói tiếng Anh qua tình huống quen thuộc',N'Eflame ghép nhóm kể chuyện, hỏi đáp và góp ý cách diễn đạt. Người mới được chuẩn bị trước với câu hỏi và từ gợi ý.',N'Academic'),
-            (1039,N'F-CODE',N'F-Code',N'Lập trình',N'Giải bài nhỏ rồi cùng đọc mã',N'F-Code mở buổi thực hành giải thuật và phát triển phần mềm. Thành viên thử nhiều cách giải, chạy thử cùng dữ liệu và giải thích lựa chọn của mình.',N'Research');
-            IF (SELECT COUNT(*) FROM #profiles p JOIN #clubs c ON p.Id=c.Id AND p.Code=c.Code)<>55
-            THROW 51000,'Campus: content target mismatch',1;
-            UPDATE c SET c.Name=p.Name,c.Tagline=p.Tagline,c.Description=p.Description,
-             c.MembershipRequirements=COALESCE(NULLIF(c.MembershipRequirements,''),N'Bạn có thể đến buổi làm quen và trao đổi với người phụ trách trước khi gửi đơn.'),
-             c.Rules=COALESCE(NULLIF(c.Rules,''),N'Báo trước nếu vắng, trả dụng cụ sau buổi và xin phép trước khi đăng ảnh có mặt người khác.'),
-             c.TagSelectionJson=(SELECT JSON_QUERY(CONCAT('["',p.Pillar,'"]')) experience,JSON_QUERY(CONCAT('["',STRING_ESCAPE(p.Topic,'json'),'"]')) custom FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
-            FROM ClubReportHub_Club.dbo.Clubs c JOIN #profiles p ON p.Id=c.Id AND p.Code=c.Code;
-            IF @@ROWCOUNT<>55 THROW 51000,'Campus: incomplete club content',1;
-
-            DECLARE @movedUsers int=(SELECT COUNT(*) FROM #users), @movedClubs int=(SELECT COUNT(*) FROM #clubs), @activeRoster int=(SELECT COUNT(*) FROM #roster);
-            COMMIT TRANSACTION;
-            SELECT (SELECT @movedUsers movedUsers,@movedClubs movedClubs,@activeRoster activeRosterRows,@revoked revoked,@membershipRefs membershipRefs,@formation formationApps,@oldRooms disabledOtherRooms,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-
+            DECLARE @email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn';
+            SELECT (SELECT u.Id accountId,u.CampusCode campus,IIF(u.GoogleSubject IS NOT NULL,1,0) linkedGoogle,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=rr.RevisionId AND ro.CampusCode=u.CampusCode JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId AND s.IsActive=1 WHERE rr.UserId=u.Id AND rr.Email=u.Email AND rr.Active=1) activeRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Users u WHERE u.Email=@email;
+            SELECT (SELECT (SELECT COUNT(*) FROM Users WHERE CampusCode='HCM') hcmAccounts,(SELECT COUNT(*) FROM Users WHERE CampusCode<>'HCM') outsideAccounts,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM') hcmClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM') outsideClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE LEN(TRIM(COALESCE(CoverImageUrl,'')))=0 OR LEN(TRIM(COALESCE(LogoUrl,'')))=0) missingClubMedia,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode='HCM') hcmBookings FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT JSON_QUERY((SELECT Id id, Code code,IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL OR NULLIF(TRIM(LogoUrl),'') IS NULL,0,1) hasMedia FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubs FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith(('Msg ','Campus:','The UPDATE statement','The INSERT statement','Invalid column','Invalid object','Violation of')):print(json.dumps(dict(error=line[:130])))
             if result.returncode:raise SystemExit(1)
+            data={}
+            for line in result.stdout.splitlines():
+                if line.strip().startswith('{'):
+                    row=json.loads(line)
+                    if 'clubs' in row:data.update(row)
+                    else:
+                        if 'accountId' in row:data.update(row)
+                        print(json.dumps(row))
+            service_id=selected_container("recommendation-service")
+            probe='''
+            import os,json
+            from urllib.request import Request,urlopen
+            data=##DATA##
+            headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}
+            url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['accountId'])+'?semesterId=FALL2026&type=clubs'
+            with urlopen(Request(url,headers=headers),timeout=10) as r:
+                payload=json.load(r)
+                clubs={x['id']:x for x in data['clubs']}
+                items=payload.get('items',[])[:6]
+                print(json.dumps(dict(http=r.status,status=payload.get('status'),available=payload.get('available'),firstSix=[clubs.get(x['id'],{}).get('code') for x in items],outside=sum(x['id'] not in clubs for x in items),missingMedia=sum(not clubs.get(x['id'],{}).get('hasMedia') for x in items))))
+            '''
+            r=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace('##DATA##',json.dumps(data)))
+            for line in r.stdout.splitlines():
+                if line.startswith('{'): print(json.dumps(json.loads(line)))
+            if r.returncode:raise SystemExit(1)
             PY
