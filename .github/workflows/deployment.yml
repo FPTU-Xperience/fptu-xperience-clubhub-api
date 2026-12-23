@@ -93,7 +93,7 @@ jobs:
              OR EXISTS(SELECT 1 FROM ClubViceAppointment a JOIN #appointments p ON p.id=a.Id JOIN #except x ON x.Id=a.ClubId)
             THROW 51000,'Seed: verify vice assignments failed',1;
             SELECT (SELECT @user userId,86 approvedVice,@until expiresAt,JSON_QUERY((SELECT Id id,Code code FROM #except FOR JSON PATH)) kept FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            ROLLBACK TRANSACTION;
+            COMMIT TRANSACTION;
             SELECT (SELECT @@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             '''
