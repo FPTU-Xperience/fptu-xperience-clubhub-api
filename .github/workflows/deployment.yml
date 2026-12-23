@@ -51,69 +51,25 @@ jobs:
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
             USE ClubReportHub_Activity;
-            SET XACT_ABORT ON;
-            SET QUOTED_IDENTIFIER ON;
-            SET ANSI_NULLS ON;
-            SET ANSI_PADDING ON;
-            SET ANSI_WARNINGS ON;
-            SET CONCAT_NULL_YIELDS_NULL ON;
-            SET ARITHABORT ON;
-            SET NUMERIC_ROUNDABORT OFF;
             SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 8000;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-            BEGIN TRANSACTION;
-            CREATE TABLE #prior(id int PRIMARY KEY,title nvarchar(200),cover nvarchar(1000));
-            INSERT #prior VALUES
-            (2230,N'Nhập môn Vovinam cho người mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fvc.webp'),
-            (2231,N'Hẹn nhau trên sân năm người',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ffc.webp'),
-            (2232,N'Ba đấu ba sau giờ học',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbc.webp'),
-            (2233,N'Giữ nhịp ba chạm',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fvb.webp'),
-            (2234,N'Một vòng dây đàn',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fti.webp'),
-            (2235,N'Tám nhịp đầu tiên',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbk.webp'),
-            (2236,N'Sân khấu mộc của F#',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fshp.webp'),
-            (2237,N'Bước chân theo bass',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fsty.webp'),
-            (2238,N'Kể chuyện trong sáu mươi giây',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/mec.webp'),
-            (2239,N'Bưu thiếp từ một góc trường',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fac.webp'),
-            (2240,N'Chuyển đội hình trong 16 nhịp',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/udc.webp'),
-            (2241,N'Bình tĩnh trước email lạ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fia.webp'),
-            (2242,N'Một buổi ráp máy cùng HNF',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/hnf.webp'),
-            (2243,N'Tổng duyệt trước giờ G',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fev.webp'),
-            (2244,N'Ba khung hình kể một chuyện',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/khung.webp'),
-            (2246,N'Gian hàng mùa lễ hội Nhật',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/jsc.webp'),
-            (2247,N'Prototype Jam – Mượn thiết bị trong trường',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/prototype.webp'),
-            (2248,N'Nói sao để đồng đội hiểu',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/skil.webp'),
-            (2249,N'Một phút mở lời',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fps.webp'),
-            (2250,N'Giải mã thế cờ tàn',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fcc.webp'),
-            (2251,N'Bàn chơi cho người mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbg.webp'),
-            (2252,N'Gói vở gửi em',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/siti.webp'),
-            (2253,N'UX Clinic – Tìm phòng trống',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ux.webp'),
-            (2254,N'Lập lịch sinh hoạt đầu kỳ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/keep.webp'),
-            (2255,N'Buổi bàn giao cho ban điều hành mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/vice.webp'),
-            (2256,N'Xếp lại góc sinh hoạt',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/pause.webp'),
-            (2257,N'Robot đi theo vạch',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/bb.webp'),
-            (2258,N'Đọc đội hình qua ba vòng đấu',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/six.webp'),
-            (2229,N'Buổi đấu bài cho tân binh',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/duel.webp'),
-            (2225,N'Đèn bàn biết trời tối',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/tech.webp'),
-            (2226,N'Đọc nhịp thư viện qua biểu đồ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ai.webp'),
-            (2227,N'Vườn nhỏ từ chai cũ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/green.webp'),
-            (2228,N'Viết báo lỗi dễ tái hiện',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/test.webp'),
-            (2245,N'Nghịch sáng – Thử đèn màu trong phòng chụp',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/light.webp');
-            DECLARE @prefix nvarchar(300)=N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/activity-261223/';
-            IF (SELECT COUNT(*) FROM Activities a JOIN #prior p ON p.id=a.Id AND p.title=a.Title AND p.cover=a.CoverImageUrl JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM')<>34
-            OR EXISTS(SELECT 1 FROM ActivityResource r JOIN #prior p ON p.id=r.ActivityId WHERE r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL)
-            THROW 51000,'Seed: old activity cover, title or gallery changed',1;
-            UPDATE a SET a.CoverImageUrl=CONCAT(@prefix,'original-',a.Id,'-cover.webp'),a.Version=NEWID(),a.UpdatedAtUtc=SYSUTCDATETIME()
-            FROM Activities a JOIN #prior p ON p.id=a.Id;
-            IF @@ROWCOUNT<>34 THROW 51000,'Seed: wrong old-activity count',1;
-            INSERT ActivityResource(Id,ActivityId,Kind,Title,Visibility,Url,Provider,Position,Version,UploadedByUserId,CreatedAtUtc,UpdatedAtUtc,FileName,MimeType)
-            SELECT NEWID(),a.Id,'MEDIA',x.title,'PUBLIC',CONCAT(@prefix,'original-',a.Id,x.suffix,'.webp'),'EXTERNAL',x.pos,NEWID(),a.CreatedByUserId,SYSUTCDATETIME(),SYSUTCDATETIME(),CONCAT('original-',a.Id,x.suffix,'.webp'),'image/webp'
-            FROM Activities a JOIN #prior p ON p.id=a.Id CROSS JOIN (VALUES(0,'-scene',N'Không gian và cách tổ chức'),(1,'-detail',N'Thao tác và dụng cụ minh họa'))x(pos,suffix,title);
-            IF @@ROWCOUNT<>68 THROW 51000,'Seed: incomplete old galleries',1;
-            IF EXISTS(SELECT 1 FROM Activities a JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM' WHERE a.CoverImageUrl IS NULL OR a.CoverImageUrl=c.CoverImageUrl OR (SELECT COUNT(*) FROM ActivityResource r WHERE r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL) NOT BETWEEN 2 AND 3)
-            THROW 51000,'Seed: a club activity still shares its club cover or lacks gallery images',1;
-            COMMIT TRANSACTION;
-            SELECT (SELECT COUNT(*) activities,(SELECT COUNT(*) FROM ActivityResource WHERE Kind='MEDIA' AND DetachedAtUtc IS NULL) galleryImages,@@TRANCOUNT transactions FROM Activities FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @now datetimeoffset=SYSUTCDATETIME();
+            WITH counts AS (
+             SELECT c.Id,c.Code,COUNT(a.Id) n
+             FROM ClubReportHub_Club.dbo.Clubs c LEFT JOIN Activities a ON a.ClubId=c.Id
+             WHERE c.CampusCode='HCM' GROUP BY c.Id,c.Code
+            )
+            SELECT (SELECT MIN(n) minPerClub,MAX(n) maxPerClub,COUNT(*) clubCount,SUM(n) activityCount FROM counts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            WITH phases AS (
+             SELECT a.Id,CASE WHEN a.Status='Completed' OR a.EndTimeUtc<=@now THEN 'COMPLETED' WHEN a.StartTimeUtc>@now THEN 'UPCOMING' ELSE 'LIVE' END phase
+             FROM Activities a WHERE a.CoverImageUrl LIKE '%/activity-261223/%' AND a.CoverImageUrl NOT LIKE '%/original-%'
+            )
+            SELECT (SELECT p.phase,COUNT(*) activities,SUM(IIF(c.Enabled=1,1,0)) contests,SUM(IIF(r.Status='SUBMITTED',1,0)) submittedReports,
+             SUM(IIF(b.Status='CONFIRMED',1,0)) confirmedBookings
+             FROM phases p LEFT JOIN ActivityContests c ON c.ActivityId=p.Id LEFT JOIN ActivityClosingReport r ON r.ActivityId=p.Id
+             LEFT JOIN ActivityBooking b ON b.ActivityId=p.Id GROUP BY p.phase FOR JSON PATH,ROOT('newPhases'));
+            SELECT (SELECT COUNT(*) seededMedia,COUNT(DISTINCT ActivityId) activities FROM ActivityResource WHERE Kind='MEDIA' AND DetachedAtUtc IS NULL AND Url LIKE '%/activity-261223/%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) activeVice FROM ClubReportHub_Club.dbo.ClubViceAppointment a JOIN ClubReportHub_Club.dbo.ClubMemberships m ON m.Id=a.MembershipId AND m.ClubId=a.ClubId AND m.UserId=a.UserId JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.UserId WHERE u.Email=N'cuongnkce161131@fpt.edu.vn' AND a.Status='APPROVED' AND m.Status='Approved' AND m.IsDeleted=0 AND a.[From]<=@now AND a.Until>@now FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) matchingPriorMedia FROM Activities a WHERE a.CoverImageUrl LIKE '%/activity-261223/original-%' AND (SELECT COUNT(*) FROM ActivityResource r WHERE r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL)=2 FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
