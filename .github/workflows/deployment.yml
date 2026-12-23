@@ -103,10 +103,10 @@ jobs:
                         IF (SELECT COUNT(*) FROM #scope)<>100 OR (SELECT COUNT(*) FROM #scope WHERE scope='student')<>87 OR
             (SELECT COUNT(*) FROM #scope WHERE scope='manager')<>5 OR (SELECT COUNT(*) FROM #scope WHERE scope='officer')<>8
             THROW 51000,'Roster: membership changed',1;
-            CREATE TABLE #new(num varchar(3) PRIMARY KEY,h nvarchar(140) COLLATE Latin1_General_100_BIN2 UNIQUE NOT NULL);
+            CREATE TABLE #new(num nvarchar(8) PRIMARY KEY,h nvarchar(140) COLLATE Latin1_General_100_BIN2 UNIQUE NOT NULL);
             INSERT #new(num,h) VALUES ##VALUES##;
             IF (SELECT COUNT(*) FROM #new)<>87 OR EXISTS(SELECT num FROM #scope WHERE scope='student' EXCEPT SELECT num FROM #new)
-             OR EXISTS(SELECT 1 FROM #new WHERE LEN(h)<>84 OR LEFT(h,7)<>'AQAAAAI')
+             OR EXISTS(SELECT 1 FROM #new WHERE DATALENGTH(num)<>6 OR DATALENGTH(h)<>168 OR LEN(h)<>84 OR LEFT(h,7)<>'AQAAAAI')
             THROW 51000,'Roster: invalid hash set',1;
             IF EXISTS(SELECT 1 FROM #original o JOIN #scope s ON s.Id=o.Id JOIN #new n ON n.num=s.num WHERE o.PasswordHash COLLATE Latin1_General_100_BIN2=n.h)
             THROW 51000,'Roster: replay blocked',1;
@@ -123,8 +123,10 @@ jobs:
             THROW 51000,'Roster: verification failed',1;
             COMMIT TRANSACTION;
             SELECT (SELECT @changed changed,@revoked revoked,(SELECT COUNT(*) FROM #original)-@changed untouched,(SELECT COUNT(DISTINCT u.PasswordHash COLLATE Latin1_General_100_BIN2) FROM dbo.Users u JOIN #scope s ON s.Id=u.Id WHERE s.scope='student') uniqueHashes,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            """.replace('##VALUES##',','.join(values)))
+
+            """.replace('##VALUES##',',\n'.join(values)))
             key.unlink()
             folder.rmdir()
             print(json.dumps(dict(temporaryKeyRemoved=True)))
+
             PY
