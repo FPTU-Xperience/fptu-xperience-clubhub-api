@@ -62,7 +62,7 @@ jobs:
             SELECT (SELECT s.SemesterCode semester,h.CampusCode campus,COUNT(*) duplicateStudentCodes FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRoster z ON z.SemesterId=h.SemesterId AND z.CampusCode>h.CampusCode JOIN ClubReportHub_Admin.dbo.SemesterRosterRow a ON a.RevisionId=h.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRosterRow b ON b.RevisionId=z.RevisionId AND b.StudentCode=a.StudentCode AND b.UserId<>a.UserId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=h.SemesterId GROUP BY s.SemesterCode,h.CampusCode FOR JSON PATH,ROOT('rosterConflicts'));
 
             SELECT (SELECT s.SemesterCode semester,r.CampusCode campus,COUNT(*) rows FROM ClubReportHub_Admin.dbo.SemesterRosterRow r JOIN ClubReportHub_Admin.dbo.SemesterRosterRevision v ON v.Id=r.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.Id=v.RosterId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId GROUP BY s.SemesterCode,r.CampusCode FOR JSON PATH,ROOT('history'));
-            SELECT (SELECT 'ActivityApplication' entity,CampusCode campus,COUNT(*) rows FROM ClubReportHub_Activity.dbo.ActivityApplication GROUP BY CampusCode UNION ALL SELECT 'ActivityBooking',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking GROUP BY CampusCode UNION ALL SELECT 'Venue',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue GROUP BY CampusCode UNION ALL SELECT 'CreationApplication',CampusCode,COUNT(*) FROM ClubReportHub_Club.dbo.ClubCreationApplications GROUP BY CampusCode UNION ALL SELECT 'FundingAccount',CampusCode,COUNT(*) FROM ClubReportHub_Admin.dbo.RawFundingAccount GROUP BY CampusCode FOR JSON PATH,ROOT('locations'));
+            SELECT (SELECT * FROM (SELECT 'ActivityApplication' entity,CampusCode campus,COUNT(*) rows FROM ClubReportHub_Activity.dbo.ActivityApplication GROUP BY CampusCode UNION ALL SELECT 'ActivityBooking',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking GROUP BY CampusCode UNION ALL SELECT 'Venue',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue GROUP BY CampusCode UNION ALL SELECT 'CreationApplication',CampusCode,COUNT(*) FROM ClubReportHub_Club.dbo.ClubCreationApplications GROUP BY CampusCode UNION ALL SELECT 'FundingAccount',CampusCode,COUNT(*) FROM ClubReportHub_Admin.dbo.RawFundingAccount GROUP BY CampusCode) locations FOR JSON PATH,ROOT('locations'));
 
             BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
             RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH CHECKSUM;
@@ -95,6 +95,7 @@ jobs:
             BACKUP DATABASE [ClubReportHub_Report] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
             RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH CHECKSUM;
             SELECT (SELECT 'Report' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
