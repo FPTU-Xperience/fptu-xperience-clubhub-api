@@ -87,6 +87,27 @@ jobs:
             import os,json
             from urllib.request import Request,urlopen
             data=##DATA##
+            from pymongo import MongoClient
+            from datetime import datetime,timezone
+            from recommendation_engine.engine import recommend
+            from recommendation_engine.validation import ValidationError,candidate
+            from urllib.error import HTTPError
+            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
+                store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
+                row=store.find_one({'userId':data['accountId'],'semesterId':'FALL2026'}) or {}
+                feed=row.get('feed') or {}
+                status=dict(now=datetime.now(timezone.utc).isoformat(),asOf=feed.get('asOf'),dirty=row.get('dirty'),needsFeed=row.get('needsFeed'),lastError=row.get('lastError'),expiry=str(row.get('resultExpiresAt')),feedCampus=(feed.get("students") or [{}])[0].get('campusCode'),candidates=len(feed.get('clubs',[])))
+                try:
+                    if feed: status['calc']=recommend(feed)['results'][0]['status']
+                except ValidationError as error:
+                    status['reason']=str(error)
+                    status['badIds']=[]
+                    for group,kind in [('clubs','club'),('activities','activity')]:
+                        for item in feed.get(group,[]):
+                            try: candidate(item,kind)
+                            except ValidationError: status['badIds'].append((kind,item['id']))
+                except Exception as error: status['reason']=type(error).__name__
+                print(json.dumps(status))
             headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}
             url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['accountId'])+'?semesterId=FALL2026&type=clubs'
             with urlopen(Request(url,headers=headers),timeout=10) as r:
