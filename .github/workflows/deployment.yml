@@ -1,10 +1,10 @@
-name: Verify HCM active data and reference student's recommendations
+name: Publish Stage 1 club posters
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Verify HCM identity, roster and recommendation read
+        description: Upload verified Stage 1 posters and avatars
         type: boolean
         default: false
 
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-deployment
+  group: hcm-stage1-media-upload
   cancel-in-progress: false
 
 jobs:
@@ -22,9 +22,25 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read public catalog data and recommendation service
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/hcm-stage1-261223
+      - name: Stage WebP assets
+        if: inputs.inventory_demo
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          source: ops/hcm-stage1-261223/*.webp
+          target: /tmp/hcm-stage1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload approved Stage 1 media
         uses: appleboy/ssh-action@v1.0.3
         env:
+          RUN_KEY: "${{ github.run_id }}-${{ github.run_attempt }}"
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -33,7 +49,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: INVENTORY_DEMO,RUN_KEY
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -63,40 +79,145 @@ jobs:
             def environment(info):
                 return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
 
-            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
-            query=r'''
-            USE ClubReportHub_Auth;
-            SET NOCOUNT ON;
-            DECLARE @email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn';
-            SELECT (SELECT u.Id accountId,u.CampusCode campus,IIF(u.GoogleSubject IS NOT NULL,1,0) linkedGoogle,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=rr.RevisionId AND ro.CampusCode=u.CampusCode JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId AND s.IsActive=1 WHERE rr.UserId=u.Id AND rr.Email=u.Email AND rr.Active=1) activeRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Users u WHERE u.Email=@email;
-            SELECT (SELECT (SELECT COUNT(*) FROM Users WHERE CampusCode='HCM') hcmAccounts,(SELECT COUNT(*) FROM Users WHERE CampusCode<>'HCM') outsideAccounts,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM') hcmClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM') outsideClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE LEN(TRIM(COALESCE(CoverImageUrl,'')))=0 OR LEN(TRIM(COALESCE(LogoUrl,'')))=0) missingClubMedia,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode='HCM') hcmBookings FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT JSON_QUERY((SELECT Id id, Code code,IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL OR NULLIF(TRIM(LogoUrl),'') IS NULL,0,1) hasMedia FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubs FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            '''
-            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            if result.returncode:raise SystemExit(1)
-            data={}
-            for line in result.stdout.splitlines():
-                if line.strip().startswith('{'):
-                    row=json.loads(line)
-                    if 'clubs' in row:data.update(row)
-                    else:
-                        if 'accountId' in row:data.update(row)
-                        print(json.dumps(row))
-            service_id=selected_container("recommendation-service")
-            probe='''
-            import os,json
-            from urllib.request import Request,urlopen
-            data=##DATA##
-            headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}
-            url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['accountId'])+'?semesterId=FALL2026&type=clubs'
-            with urlopen(Request(url,headers=headers),timeout=10) as r:
-                payload=json.load(r)
-                clubs={x['id']:x for x in data['clubs']}
-                items=payload.get('items',[])[:6]
-                print(json.dumps(dict(http=r.status,status=payload.get('status'),available=payload.get('available'),firstSix=[clubs.get(x['id'],{}).get('code') for x in items],outside=sum(x['id'] not in clubs for x in items),missingMedia=sum(not clubs.get(x['id'],{}).get('hasMedia') for x in items))))
-            '''
-            r=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace('##DATA##',json.dumps(data)))
-            for line in r.stdout.splitlines():
-                if line.startswith('{'): print(json.dumps(json.loads(line)))
-            if r.returncode:raise SystemExit(1)
+            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
+            media=environment(inspect('clubreporthub-auth'))
+            import hashlib, hmac, re, datetime, urllib.parse, urllib.request, urllib.error, pathlib, concurrent.futures
+            from pathlib import Path
+            from datetime import timezone
+            def setting(key):
+                return media['Media__R2__'+key]
+            origin=setting('PublicOrigin').rstrip('/')
+            host=urllib.parse.urlsplit(setting('Endpoint')).netloc
+            bucket=setting('Bucket')
+            if not re.fullmatch('[a-z0-9]+(?:\\.[a-z]+)?\\.r2\\.cloudflarestorage\\.com',host) or origin!='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev' or not re.fullmatch('[a-zA-Z0-9.-]+',bucket): raise SystemExit('Unexpected media configuration')
+            folder=Path('/tmp/hcm-stage1-'+os.environ['RUN_KEY'])/'ops'/'hcm-stage1-261223'
+            manifest={
+             "fu-swo.webp": "30796f009afc5b788fdb2a6a8cc0739dab0a61f006dfd931cd429e260e6b577b",
+             "fu-swo-avatar.webp": "bda48fa902e2d9cd40c8943e832713b2f451ae63cd02ad5e87f56ba76fb0ccf4",
+             "fu-iskt.webp": "562b69da8e9f6d1b7698b681e9a450982a83cd90d6a7493438ba67df41384b96",
+             "fu-iskt-avatar.webp": "6d873273626ec30b1946cb10626218eb923b16b1f8cdf52824b4e87b458a2f3c",
+             "fu-vvin.webp": "1e612504563b0ee8a6de5160302c844ff5910f88d3539c13b28958f144fc0c4c",
+             "fu-vvin-avatar.webp": "4300ac3e63baa0462dd6859add4d16f11f3990457895a71d9b1b310c6ee02ffe",
+             "fu-foot.webp": "74d940628ef90f91bfb8d197cb2764cd9b431a6d959695c2360bc7937e0a0038",
+             "fu-foot-avatar.webp": "17de541121c89f864786d1a5b908dccda833d077b68b973c50dbe7e69bd9a4fa",
+             "fu-vol.webp": "b7e2afdf85873625b6af36b89dcb6d9d801d74f416ee5e61bddf8ece25d84dd0",
+             "fu-vol-avatar.webp": "6b726ea6e500468b79f4e76fbd6aa6ce9fa5526390daea99bebb839ca9c1cb4d",
+             "fu-badm.webp": "787324b5a66b7a8386c4d40373b2f4d55e845de4bbabed27b7d10a201bae4ffb",
+             "fu-badm-avatar.webp": "a5a61cd979c074c0a15711ec0df8f190a66e29d51022f62281f55b38587601c0",
+             "fu-gym.webp": "b22fbece14bc9634b1c6afabff7ef0d3fcac8a536af780328013fcec4495e433",
+             "fu-gym-avatar.webp": "ac00e3ec6265e71faf40c3174457bada44b3bc64e7031ec60096d5e1ffcbeda5",
+             "fu-taek.webp": "ef8a91993213d0de86f7f526c1e34a84962b03268ca46e74f832e89c5a2f8c64",
+             "fu-taek-avatar.webp": "0121ae9415862e52bf8864b281d103f21006805c6fa5ab3fcbc29cfa1e9257df",
+             "fu-nunch.webp": "8575eb80bc0a6e1bc4e939958c5b78610dd776ee73bf3373131fff0e7e31f9b4",
+             "fu-nunch-avatar.webp": "9caefff66cd9595c42efbe85435eb63c8fcd931be2140c94ac7cd7c061eaa2a0",
+             "fu-tten.webp": "fd0e3c59e23ac084d3f047f241c9b9dbb4e1dc72271f27bf33d529e5018ab0a9",
+             "fu-tten-avatar.webp": "7d4f6d49735e76e171f74a967bcc2ccb1bc76bcede81d710dffcb58dde19cbe1",
+             "fu-muay.webp": "3d9e6bb7d4fd45f905ad3320e9d85b07f08ea9fdec769e8c45f4e770502b0c01",
+             "fu-muay-avatar.webp": "e295b52821f4dcb96711540022dcb993c6f3fab6d0979bc130e7adb2be37b5d8",
+             "fu-hebe.webp": "44aa4930360e72a101395403f6fe388c0133c4c5f62ad234db9f007fd645b812",
+             "fu-hebe-avatar.webp": "d75227ff96a5ebc5945ebc0ce18fb3b8a97f5052d9faa5558e775a7c144511ae",
+             "fu-meld.webp": "d5144dcc9e9fda636bc5750c9dbaebc4f5eaf95bd6430135ee178003bd4876f4",
+             "fu-meld-avatar.webp": "aab03abbb4f112689d09fc12e95c979c071e2a35c2912ee22ab3f9e9a38b1c6c",
+             "fu-guit.webp": "cce47cf6c47151ff3239ed7d945aa524d1cbcc98ae3cd26f82e3958f0ca1bd2d",
+             "fu-guit-avatar.webp": "2bb32d4d8a6307b630682683be00fd8bc05ae6f07a3111b2805a478a9e7cb674",
+             "fu-hiph.webp": "75accaca0d86944a88a9567c3302e18f2457fa39984e78e726af64c8cfbace11",
+             "fu-hiph-avatar.webp": "0dd9dd295b2ae1b6d5e7a8fcd45b101493c019a8d28425383438a8679ef8e409",
+             "fu-yosa.webp": "bd5a974d877852fb45add9bd87edc22bf12b5e803f9822a75be1d9be56fa0f20",
+             "fu-yosa-avatar.webp": "11f010f7a837811e6ae32df55224df3816acdd3aedcdf1f1f101e11c9eb29e46",
+             "fu-ftic.webp": "a060e57d156f863441ac3e16e9ff49a2616e5a5c1c9c54d2d162129726881e59",
+             "fu-ftic-avatar.webp": "68932ca52941d5ca437e68a8f501fda710422a07744a57777d9b46fd9bc7c6be",
+             "fu-sole.webp": "656f3ac1a3a0afc5977cb3a330edb32ead419f0c5a453d8f13b501fb92b5ed5c",
+             "fu-sole-avatar.webp": "2ef0ccfee2e954adea76d39f24721788af1751c1d381a94e278597a595e90127",
+             "fu-jscl.webp": "47583b1bbf351b37b8c1ddc96f97815a142c2bd1b21d15797f062021d9fd17ab",
+             "fu-jscl-avatar.webp": "8e5c4756c462c6ce3572fdd7636424070be62f3de65a1a6b1b298479e52ddde3",
+             "fu-phot.webp": "e7cede2264e8d18d12e05a11c07cc606a51292df2543e1436e48ac4024c7cb2b",
+             "fu-phot-avatar.webp": "b2f462f19f157e9c097b25de2c0e2b7ac6445e1de619bb5409f0b2291c00df3e",
+             "fu-chin.webp": "422a10d51628a28459ebb603b97e80b1b9ad341e137bf256bd62d4bc52cf9fba",
+             "fu-chin-avatar.webp": "3a7af7764f1666631760f259ff719eacbc6c25f89a3927a54e20cc132a7baae6",
+             "fu-maym.webp": "c70cad6730fb9bed5dd0b4786a7f734a20605a7ff3d964d257bbb4ac6a5fc968",
+             "fu-maym-avatar.webp": "b99693e1c605f4a00c5badcc4acd6ffb640bf4f115fa0fedd95be68c8bc2e9c4",
+             "fu-engc.webp": "b97d2df2fef58164b3baf10ef5dc58ba65c5b2e26d9a627f79f06841982b746e",
+             "fu-engc-avatar.webp": "15edf9e6320de9e7add970b4a678b70c43902b934c141da837da628b6e0d1c96",
+             "fu-dang.webp": "2d4b9f63e7fe08bad444b67bb759c88ec1c459263a2810869336124e51680096",
+             "fu-dang-avatar.webp": "0496a78b0415b3e8c018ca3bd9c687d795156d2a6ee4bca51d13afc057aef93c",
+             "fu-fsic.webp": "23cd8c15f5ff640cd3677cb6d67ae3e21fc7eef0056839aedccdd7ca022edce4",
+             "fu-fsic-avatar.webp": "dfebea4db7f2fcc66fe53a2a124609fd0d10b07b89b64ebb990c24cc2cb2dd32",
+             "fu-nosh.webp": "9818164db6708ba527f7bd2ea048b2f13aff052036eb31c0ff1b125b9180f37e",
+             "fu-nosh-avatar.webp": "47d8c37a3e5f471a7645a9fc0ffe8c2d9f5254da409da3ecba17fff37c4e90ab",
+             "fu-debt.webp": "a3feef20d38f8ba1403d3d7ea4cb217880eca9a9a2fa3c8da1f18bbbe420f0ea",
+             "fu-debt-avatar.webp": "3efbef8f83c15748cac093270be55d4a76a0b7074e6067d6dd2194ec538be8e8",
+             "fu-psyc.webp": "65656c5e24dcae340e726569e996d2d5c64a13709317496cda320e02cad749af",
+             "fu-psyc-avatar.webp": "5813b6be58778ba430fe9ce7b3b1aff06d61db8c5a31dcd2f43ae970e77af9a9",
+             "fu-espt.webp": "682fec3efebcf30cae38e17a4e84eeab48b3e8615ba53c57f83c2458cd1fbd05",
+             "fu-espt-avatar.webp": "d7a2a3f8ee1c4bb03c9e76133d8e6c2856d4c811e5e7b4e6dfc569ba32830bf3",
+             "fu-gocl.webp": "c45e81defb592f38abeb8127611fff0a7fa00419bfe97f1bce0c944bafe2eb31",
+             "fu-gocl-avatar.webp": "a01960d8aa38aa2b463adf60c92ea1bbe320865b8f0cebf5f010965c2a13d3b4",
+             "fu-ches.webp": "f7f219560c89fcc3a21f10e9d6f92ae1570e21f45491115e50020a839e63ba0d",
+             "fu-ches-avatar.webp": "32997fa1eb60f40549138b6e78d99e3af6ec87557e86d83037c10c1e0ae8a942",
+             "fu-qvc.webp": "912523e2f9d009d4ea4e5821f4323876e2c7ab2bf75b7bb5a42e585f002b249e",
+             "fu-qvc-avatar.webp": "e522ebc3240a67c4727bb3ee120fea5c2af8f7898a8b63b528327676dedabea3",
+             "fu-stua.webp": "3900a9221460860d9f38db38fee4aae22dd0ecddd1913aaf60b590eaedf70a5b",
+             "fu-stua-avatar.webp": "b34fd0fab34dfdf93d42f9b4b9fb069b669292f5b52d774232a95c1ed2ac759c",
+             "fu-unic.webp": "0177359c24019ef32953f572bdd8f9b605da36873065ca5ba3f0b86895fcfc53",
+             "fu-unic-avatar.webp": "0024862cd10dbccd28323605211e4e275803e5229925a709715b6847167e866c",
+             "d261201-han-keep.webp": "4556d60b37d3fa83620cd84409edf8824597a01db85b760736375162ee075b0e",
+             "d261201-han-keep-avatar.webp": "73a1540d8bce353630af04b6b0b9bbf097be55d989de11570f0f8248882ba513",
+             "d261201-han-vice.webp": "6b6df5aeed30decfa773cd8ef66ff3150f1c39d753a61beed84677d9052a149a",
+             "d261201-han-vice-avatar.webp": "fc04ce435223dd75e799593a4d3466ff37e2b7b2a1c849473faa800048f65599",
+             "d261201-han-pause.webp": "0794e08f6ff18024543f8ae94be149d8cb60c3f71ffe817b6dbd368a339a2dcf",
+             "d261201-han-pause-avatar.webp": "09dd785b4960d5da04202968bd0420242f94f4f6aaaa10d254df7d79cdba250b",
+             "qa08hnclb.webp": "1b0c8dbc297ce82332b1e950c8afe185da4d1bc8671fd907528eb1dc0fd0c7fd",
+             "qa08hnclb-avatar.webp": "06628534fec4e6b7794426fb24584c13a3ed290d95441c520bb1fae18bc5fcbc",
+             "dn-fbc.webp": "c74b34c9935865c5fdccb90a0b764eb34bc0cc1f2a416faf533f14256fbcc9ea",
+             "dn-fbc-avatar.webp": "ed700f0656f1c0f264fe02dc066d523398535b635a44c0739bd23e24aa8a1087",
+             "dn-fvc.webp": "674cc82b0315610964f48524ff6b677217961efa19c3d5f3ba3654b75638ae33",
+             "dn-fvc-avatar.webp": "264ae0c441225a0cea353fcad1826c261176fb36390a83af47c53123d714445b",
+             "dn-nys.webp": "dfad003a6e8ad6db14829ff35f2bdf9be9db275f34ca0f18cd02e62b593e2eed",
+             "dn-nys-avatar.webp": "d97d31ec8354c3c19e6d1ed0c09dd64a29d15fb15466ad7ad931ff64be98f70a",
+             "dn-devr.webp": "3b11279da459ffb426d00950ccce5d9a27c275dead16981d6f36411ed9a3f9d3",
+             "dn-devr-avatar.webp": "a531382d664d695456480c3ee6d6698fe54dce51f24c6b4b5b812b8797a218e5",
+             "dn-fum.webp": "871e0123184cfd1a24868764fabe52728bd0f0fe6d700adac2179dac340997a0",
+             "dn-fum-avatar.webp": "46458146490e8b6dfa10806bfbab1d3d73a11ae4ce4e277ad7706bdc3080e1fe",
+             "dn-evo.webp": "dae16213253bff8cb7242326743f9c342fcfad4781f173885c10f441f3f1f97d",
+             "dn-evo-avatar.webp": "ea7ce6ed7da86696799865d4fafaa07569ec7130429756af682817f478d8f177",
+             "f-code.webp": "16eef008456281edf36a5e02e36ed685d14896086d8a7a89db3612c23ffdd620",
+             "f-code-avatar.webp": "c6c7902d2a57d0bed3d4ebf94e4a6e3d83a0b9c3cc1c60d2da8501a0cca10ce3"
+            }
+            def sha(x):return hashlib.sha256(x).hexdigest()
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,req,fp,code,msg,hdrs,newurl):return None
+            def up(name):
+                obj='campus/hcm/stage1-261223/'+name
+                f=folder/name
+                body=f.read_bytes()
+                digest=sha(body)
+                if digest!=manifest[name] or body[8:12]!=b'WEBP':return 'invalid'
+                uri='/'+bucket+'/'+obj
+                ts=datetime.datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+                scope=ts[:8]+'/auto/s3/aws4_request'
+                headers={'host':host,'content-type':'image/webp','if-none-match':'*','x-amz-content-sha256':digest,'x-amz-date':ts}
+                signed=';'.join(sorted(headers))
+                canonical='PUT\n'+uri+'\n\n'+''.join(k+':'+headers[k]+'\n' for k in sorted(headers))+'\n'+signed+'\n'+digest
+                sign='AWS4-HMAC-SHA256\n'+ts+'\n'+scope+'\n'+sha(canonical.encode())
+                key=('AWS4'+setting('SecretAccessKey')).encode()
+                for value in scope.split('/'):key=hmac.digest(key,value.encode(),'sha256')
+                headers['Authorization']='AWS4-HMAC-SHA256 Credential='+setting('AccessKeyId')+'/'+scope+', SignedHeaders='+signed+', Signature='+hmac.new(key,sign.encode(),'sha256').hexdigest()
+                opener=urllib.request.build_opener(NoRedirect)
+                try:
+                    with opener.open(urllib.request.Request('https://'+host+uri,data=body,headers=headers,method='PUT'),timeout=15) as response:
+                        if response.status!=200:return 'put status '+str(response.status)
+                except urllib.error.HTTPError as err:
+                    if err.code!=412:return 'put '+str(err.code)
+                return 'ok'
+            def checked(name):
+                try:return up(name)
+                except Exception as e:return type(e).__name__
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool: results=dict(zip(manifest,pool.map(checked,manifest)))
+            print(json.dumps(dict(assets=len(manifest),status=dict(collections.Counter(results.values())),failures=[k for k,v in results.items() if v!='ok'][:8])))
+            if any(v!='ok' for v in results.values()):raise SystemExit(1)
+            for name in manifest:(folder/name).unlink()
+            for parent in [folder,folder.parent,folder.parent.parent]:
+                try:parent.rmdir()
+                except OSError:pass
+
             PY
