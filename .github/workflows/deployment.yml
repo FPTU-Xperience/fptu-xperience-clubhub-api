@@ -1,10 +1,10 @@
-name: Attach verified Stage 1 club media
+name: Verify HCM active data and reference student's recommendations
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Set banner and avatar for 45 verified HCM clubs
+        description: Verify HCM identity, roster and recommendation read
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Commit verified media URLs and check all 88 club profiles
+      - name: Read public catalog data and recommendation service
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -48,75 +48,55 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
+            def selected_container(service):
+                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
+                             '--filter', f'label=com.docker.compose.service={service}')
+                ids = result.stdout.split()
+                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
+
+            def inspect(container):
+                if not container:
+                    return {}
+                result = run('docker', 'inspect', container)
+                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
+
+            def environment(info):
+                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
+
+            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
             query=r'''
-            USE ClubReportHub_Club;
-            SET XACT_ABORT ON;
+            USE ClubReportHub_Auth;
             SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 8000;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-            BEGIN TRANSACTION;
-            CREATE TABLE #media(Id int PRIMARY KEY,Code nvarchar(30) NOT NULL,Slug varchar(40) NOT NULL);
-            INSERT #media VALUES
-            (1020,N'DN-FBC','dn-fbc'),
-            (1021,N'DN-FVC','dn-fvc'),
-            (1038,N'DN-NYS','dn-nys'),
-            (1044,N'DN-DEVR','dn-devr'),
-            (1049,N'DN-FUM','dn-fum'),
-            (1050,N'DN-EVO','dn-evo'),
-            (1039,N'F-CODE','f-code'),
-            (1004,N'FU-SWO','fu-swo'),
-            (1005,N'FU-ISKT','fu-iskt'),
-            (1006,N'FU-VVIN','fu-vvin'),
-            (1007,N'FU-FOOT','fu-foot'),
-            (1008,N'FU-VOL','fu-vol'),
-            (1009,N'FU-BADM','fu-badm'),
-            (1010,N'FU-GYM','fu-gym'),
-            (1012,N'FU-TAEK','fu-taek'),
-            (1013,N'FU-NUNCH','fu-nunch'),
-            (1014,N'FU-TTEN','fu-tten'),
-            (1015,N'FU-MUAY','fu-muay'),
-            (1022,N'FU-HEBE','fu-hebe'),
-            (1023,N'FU-MELD','fu-meld'),
-            (1024,N'FU-GUIT','fu-guit'),
-            (1025,N'FU-HIPH','fu-hiph'),
-            (1026,N'FU-YOSA','fu-yosa'),
-            (1027,N'FU-FTIC','fu-ftic'),
-            (1029,N'FU-SOLE','fu-sole'),
-            (1040,N'FU-JSCL','fu-jscl'),
-            (1046,N'FU-PHOT','fu-phot'),
-            (1051,N'FU-CHIN','fu-chin'),
-            (1052,N'FU-MAYM','fu-maym'),
-            (1053,N'FU-ENGC','fu-engc'),
-            (1054,N'FU-DANG','fu-dang'),
-            (1058,N'FU-FSIC','fu-fsic'),
-            (1061,N'FU-NOSH','fu-nosh'),
-            (1063,N'FU-DEBT','fu-debt'),
-            (1064,N'FU-PSYC','fu-psyc'),
-            (1066,N'FU-ESPT','fu-espt'),
-            (1067,N'FU-GOCL','fu-gocl'),
-            (1068,N'FU-CHES','fu-ches'),
-            (1072,N'FU-QVC','fu-qvc'),
-            (1073,N'FU-STUA','fu-stua'),
-            (1075,N'FU-UNIC','fu-unic'),
-            (1084,N'D261201-HAN-KEEP','d261201-han-keep'),
-            (1085,N'D261201-HAN-VICE','d261201-han-vice'),
-            (1086,N'D261201-HAN-PAUSE','d261201-han-pause'),
-            (1090,N'QA08HNCLB','qa08hnclb');
-            DECLARE @base nvarchar(400)=N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/stage1-261223/';
-            UPDATE c SET CoverImageUrl=CONCAT(@base,m.Slug,'.webp'),LogoUrl=CONCAT(@base,m.Slug,'-avatar.webp'),ConcurrencyToken=NEWID()
-            FROM Clubs c JOIN #media m ON c.Id=m.Id AND c.Code=m.Code
-            WHERE c.CampusCode='HCM' AND NULLIF(TRIM(c.CoverImageUrl),'') IS NULL AND NULLIF(TRIM(c.LogoUrl),'') IS NULL;
-            IF @@ROWCOUNT<>45 THROW 51000,'Campus: club images changed during preparation',1;
-            IF (SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM' AND LEN(TRIM(Description))>=65 AND NULLIF(TRIM(LogoUrl),'') IS NOT NULL AND NULLIF(TRIM(CoverImageUrl),'') IS NOT NULL)<>88
-            THROW 51000,'Campus: incomplete directory after media update',1;
-            COMMIT TRANSACTION;
-            SELECT (SELECT COUNT(*) completeClubs,(SELECT COUNT(*) FROM Clubs WHERE CoverImageUrl LIKE '%/hcm/stage1-261223/%') newPosters,@@TRANCOUNT transactions FROM Clubs WHERE CampusCode='HCM' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn';
+            SELECT (SELECT u.Id accountId,u.CampusCode campus,IIF(u.GoogleSubject IS NOT NULL,1,0) linkedGoogle,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=rr.RevisionId AND ro.CampusCode=u.CampusCode JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId AND s.IsActive=1 WHERE rr.UserId=u.Id AND rr.Email=u.Email AND rr.Active=1) activeRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Users u WHERE u.Email=@email;
+            SELECT (SELECT (SELECT COUNT(*) FROM Users WHERE CampusCode='HCM') hcmAccounts,(SELECT COUNT(*) FROM Users WHERE CampusCode<>'HCM') outsideAccounts,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM') hcmClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM') outsideClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE LEN(TRIM(COALESCE(CoverImageUrl,'')))=0 OR LEN(TRIM(COALESCE(LogoUrl,'')))=0) missingClubMedia,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode='HCM') hcmBookings FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT JSON_QUERY((SELECT Id id, Code code,IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL OR NULLIF(TRIM(LogoUrl),'') IS NULL,0,1) hasMedia FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubs FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith('Msg '):print(json.dumps(dict(error=line[:130])))
             if result.returncode:raise SystemExit(1)
+            data={}
+            for line in result.stdout.splitlines():
+                if line.strip().startswith('{'):
+                    row=json.loads(line)
+                    if 'clubs' in row:data.update(row)
+                    else:
+                        if 'accountId' in row:data.update(row)
+                        print(json.dumps(row))
+            service_id=selected_container("recommendation-service")
+            probe='''
+            import os,json
+            from urllib.request import Request,urlopen
+            data=##DATA##
+            headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}
+            url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['accountId'])+'?semesterId=FALL2026&type=clubs'
+            with urlopen(Request(url,headers=headers),timeout=10) as r:
+                payload=json.load(r)
+                clubs={x['id']:x for x in data['clubs']}
+                items=payload.get('items',[])[:6]
+                print(json.dumps(dict(http=r.status,status=payload.get('status'),available=payload.get('available'),firstSix=[clubs.get(x['id'],{}).get('code') for x in items],outside=sum(x['id'] not in clubs for x in items),missingMedia=sum(not clubs.get(x['id'],{}).get('hasMedia') for x in items))))
+            '''
+            r=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace('##DATA##',json.dumps(data)))
+            for line in r.stdout.splitlines():
+                if line.startswith('{'): print(json.dumps(json.loads(line)))
+            if r.returncode:raise SystemExit(1)
             PY
