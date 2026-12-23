@@ -233,16 +233,17 @@ jobs:
             ('HCM','PJ',N'Máy chiếu di động và cáp HDMI',3,1),('HCM','MIC',N'Bộ micro không dây',4,1),('HCM','TRI',N'Chân máy ảnh',6,1),('HCM','LED',N'Đèn LED kèm chân đỡ',4,1);
             INSERT CampusBookingPolicy(CampusCode,CutoffDay,CutoffTime) VALUES('HCM',5,'17:00');
             INSERT ActivityClosingPolicy(CampusCode,ReportDays,UpdatedBy,EffectiveAtUtc) VALUES('HCM',3,@review,DATEADD(day,-35,@now));
-            IF (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR EXISTS(SELECT 1 FROM Activities) OR EXISTS(SELECT 1 FROM LaunchCheck26_Admin.dbo.ExperienceLedgerEffects) THROW 51000,'Launch: baseline mismatch',1;
-            SELECT (SELECT 'HCM' bootstrap,@period semester,(SELECT COUNT(*) FROM #access) preservedRoster,(SELECT COUNT(*) FROM #h) hcmActors,(SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM') venues,(SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM') equipment,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE IsActive=1) clubs,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.PlatformSettings) settings,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ApprovedExperiencePolicies) policies FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-
             INSERT CampusVenue(CampusCode,Code,Name,VenueType,Building,Floor,Capacity,IsBookable) VALUES
             ('HCM','THAM',N'Phòng tập đa năng',N'Phòng tập',N'Khu thể thao','1',36,1),
             ('HCM','BONG',N'Sân bóng đá mini',N'Sân thể thao',N'Khu thể thao','1',30,1),
             ('HCM','RO',N'Sân bóng rổ',N'Sân thể thao',N'Khu thể thao','1',30,1),
             ('HCM','CHUYEN',N'Sân bóng chuyền',N'Sân thể thao',N'Khu thể thao','1',30,1),
             ('HCM','SAN',N'Sân cây xanh nhà S',N'Sân ngoài trời',N'Nhà S','1',40,1);
+
+            IF (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1)<>9 OR (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR EXISTS(SELECT 1 FROM Activities) OR EXISTS(SELECT 1 FROM LaunchCheck26_Admin.dbo.ExperienceLedgerEffects) THROW 51000,'Launch: baseline mismatch',1;
+            SELECT (SELECT 'HCM' bootstrap,@period semester,(SELECT COUNT(*) FROM #access) preservedRoster,(SELECT COUNT(*) FROM #h) hcmActors,(SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM') venues,(SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM') equipment,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE IsActive=1) clubs,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.PlatformSettings) settings,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ApprovedExperiencePolicies) policies FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+
 
             USE LaunchCheck26_Club;
             DECLARE @cdn nvarchar(200)='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/';
@@ -291,7 +292,7 @@ jobs:
             MembershipRequirements=COALESCE(NULLIF(b.MembershipRequirements,''),CONCAT(N'Bạn có thể tham gia buổi “',c.title,N'” để làm quen trước khi gửi đơn. Không yêu cầu kinh nghiệm.')),
             Rules=COALESCE(NULLIF(b.Rules,''),N'Báo trước nếu vắng, trả dụng cụ sau buổi sinh hoạt và xin phép trước khi đăng ảnh có mặt người khác.'),
             TagSelectionJson=(SELECT JSON_QUERY(CONCAT('["',c.pillar,'"]')) experience,JSON_QUERY(CONCAT('["',c.tag,'"]')) custom FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
-            LogoUrl=COALESCE(NULLIF(b.LogoUrl,''),@cdn+c.slug+'-avatar.webp'),CoverImageUrl=COALESCE(NULLIF(b.CoverImageUrl,''),@cdn+c.slug+'.webp'),ConcurrencyToken=NEWID()
+            LogoUrl=COALESCE(NULLIF(b.LogoUrl,''),@cdn+c.slug+'-avatar.webp'),CoverImageUrl=@cdn+c.slug+'.webp',ConcurrencyToken=NEWID()
             FROM Clubs b JOIN #catalog c ON b.Id=c.cid JOIN LaunchCheck26_Activity.dbo.CampusVenue v ON v.CampusCode='HCM' AND v.Code=c.room;
             IF @@ROWCOUNT<>33 THROW 51000,'Launch: missing venue or profile',1;
             UPDATE c SET captain=COALESCE((SELECT a.ManagerUserId FROM ClubManagerAssignments a JOIN #h h ON h.uid=a.ManagerUserId WHERE a.ClubId=c.cid AND a.IsActive=1),
@@ -304,18 +305,19 @@ jobs:
             SELECT c.cid,h.uid,h.FullName,'MEMBER','Approved',CONCAT(N'Mình muốn hỗ trợ buổi “',c.title,N'” và đón các bạn mới.'),c.motto,DATEADD(day,-1,@founded),@founded,c.reviewer,1,1,h.Email,NEWID(),DATEADD(day,-1,@founded),@period,'APPLICATION','HCM',h.RevisionId,h.rosterVersion,'{"source":"HCM_LAUNCH"}'
             FROM #catalog c JOIN #h h ON h.uid=c.captain WHERE NOT EXISTS(SELECT 1 FROM ClubMemberships m WHERE m.UserId=h.uid AND m.ClubId=c.cid AND m.Status='Approved' AND m.IsDeleted=0);
             -- No login or club leadership changes. Host is specific to the published activity.
-            SELECT c.cid,c.captain,c.reviewer,b.Name cname,c.slug,c.n,c.pillar,c.tag FROM #catalog c JOIN Clubs b ON b.Id=c.cid WHERE 1=0;
+
             USE LaunchCheck26_Admin;
             INSERT RawFundingAccount(ClubId,CampusCode,SemesterId,Granted,Available,Reserved,Spent,Version) SELECT cid,'HCM',@period,1000,1000,0,0,NEWID() FROM #catalog;
             INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
             SELECT NEWID(),cid,'HCM',@period,CONCAT('HCM:FALL26:OPEN:',cid),'GRANT',1000,1000,0,0,reviewer,DATEADD(day,1,@founded),CONCAT(N'Quỹ điểm trải nghiệm cho nhóm ',tag,N' học kỳ Fall.') FROM #catalog;
-            -- One card theme per club. Free welcome colors and earned-credit options are both supported.
+            -- One card theme per club. A no-cost welcome theme for approved members.
             SELECT *,NEWID() defid,NEWID() rewardid INTO #gifts FROM #catalog;
             INSERT ClubCosmeticDefinitions(Id,ClubId,Kind,Label,DefinitionJson,CreatedAt) SELECT defid,cid,'COLOR',gift,palette,@founded FROM #gifts;
             INSERT ClubRewards(Id,ClubId,Label,Description,Kind,Price,GrantIdsJson,Status,Version,CreatedBy,CreatedAt,OpensAt,ClosesAt)
             SELECT rewardid,cid,gift,CONCAT(N'Bảng màu thẻ thành viên lấy cảm hứng từ buổi “',title,N'”. Bạn có thể chọn lại màu trong hồ sơ sau khi nhận.'),'COLOR',0,CONCAT('["',defid,'"]'),'PUBLISHED',NEWID(),captain,@founded,@founded,@end FROM #gifts;
             INSERT ClubRewardAudits (Id,RewardId,ActorId,Action,Reason,SnapshotJson,CreatedAt)
             SELECT NEWID(),g.rewardid,g.captain,'PUBLISH',N'Quà chào thành viên mới',(SELECT r.Id id,r.ClubId clubId,r.Label label,r.Status status,r.Kind kind,r.Price price,r.Version version,r.GrantIdsJson grantIdsJson FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),@founded FROM #gifts g JOIN ClubRewards r ON r.Id=g.rewardid;
+
 
 
             USE LaunchCheck26_Activity;
@@ -401,11 +403,26 @@ jobs:
             UPDATE a SET Reserved=s.qty,Available=a.Granted-s.qty,Version=NEWID() FROM RawFundingAccount a JOIN (SELECT ClubId,SUM(Budget) qty FROM RawFundingReservation GROUP BY ClubId)s ON s.ClubId=a.ClubId;
 
 
+            USE LaunchCheck26_Admin;
+            CREATE TABLE #missions (pillar varchar(25), label nvarchar(120),descr nvarchar(550),gift nvarchar(80),palette nvarchar(180),qid uniqueidentifier DEFAULT NEWID(),giftid uniqueidentifier DEFAULT NEWID(),defid uniqueidentifier DEFAULT NEWID());
+            INSERT #missions(pillar,label,descr,gift,palette) VALUES
+            ('Research',N'Từ câu hỏi tới bản thử',N'Tham gia một buổi thực hành về dữ liệu, phần cứng hoặc robot. Hoàn thành khi có một đóng góp được xác minh trong nhóm hoạt động này.',N'Đêm phòng máy','{"background":"#141C34","secondary":"#293B64","accent":"#73ECD9","ink":"#FAFCFF"}'),
+            ('CultureSports',N'Thử một sân chơi mới',N'Chọn một buổi tập thể thao, âm nhạc hoặc nghệ thuật. Tham gia và chờ xác minh đóng góp để nhận màu thẻ của học kỳ.',N'Nắng trên sân','{"background":"#FFF1D9","secondary":"#FFDAA4","accent":"#B9491D","ink":"#492719"}'),
+            ('Community',N'Một ca cùng cộng đồng',N'Đăng ký một hoạt động cộng đồng và hoàn thành phần việc đã nhận. Một đóng góp được xác minh là đủ để hoàn thành nhiệm vụ.',N'Vòm cây tháng mười hai','{"background":"#ECF9EB","secondary":"#D8F1D7","accent":"#177753","ink":"#153D2B"}');
+            INSERT Quests(Id,Title,Description,Category,Kind,Scope,RewardXp,TargetParticipants,SemesterCode,CampusCode,Icon,DeadlineUtc,Status,CreatedByUserId,CreatedByName,CreatedAtUtc,UpdatedAtUtc,CriteriaSnapshotJson,CriteriaVersion,Version)
+            SELECT m.qid,m.label,m.descr,m.pillar,N'Cá nhân',N'Sinh viên TP.HCM',0,20,@period,'HCM','sparkles',@end,'published',@review,h.FullName,@opened,@opened,
+            (SELECT m.pillar targetPillar,JSON_QUERY(CONCAT('[',(SELECT STRING_AGG(CONVERT(varchar(12),p.act),',') FROM #plan p JOIN #catalog c ON p.cid=c.cid WHERE c.pillar=m.pillar AND p.phase='UPCOMING'),']')) eligibleActivityIds,@policy policyVersion,1 minimumVerifiedContributions,0 minimumAllocatedPoints,'LOW_AXIS_QUEST_V1' ruleVersion FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),NEWID(),NEWID() FROM #missions m JOIN #h h ON h.uid=@review;
+            INSERT ClubCosmeticDefinitions(Id,ClubId,Kind,Label,DefinitionJson,CreatedAt) SELECT defid,0,'COLOR',gift,palette,@opened FROM #missions;
+            INSERT ClubRewards(Id,ClubId,Label,Description,Kind,Price,GrantIdsJson,Status,Version,CreatedBy,CreatedAt,OpensAt,ClosesAt)
+            SELECT giftid,0,gift,CONCAT(N'Màu thẻ dành cho sinh viên hoàn thành nhiệm vụ “',label,N'”.'),'COLOR',0,CONCAT('["',defid,'"]'),'PUBLISHED',NEWID(),@review,@opened,@opened,@end FROM #missions;
+            INSERT CampusRewards(Id,CampusCode,SemesterId,[Condition],QuestId,Stock) SELECT giftid,'HCM',@period,'QUEST_COMPLETED',qid,20 FROM #missions;
+            IF (SELECT COUNT(*) FROM CampusRewards c JOIN Quests q ON q.Id=c.QuestId AND q.CampusCode=c.CampusCode AND q.SemesterCode=c.SemesterId JOIN ClubRewards r ON c.Id=r.Id AND r.ClubId=0 WHERE JSON_VALUE(q.CriteriaSnapshotJson,'$.eligibleActivityIds[0]') IS NOT NULL AND JSON_VALUE(q.CriteriaSnapshotJson,'$.policyVersion')=CONVERT(varchar(36),@policy))<>3 THROW 51000,'Launch: quest linkage',1;
+
             IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE CampusCode='HCM')<>33 THROW 51000,'Launch: club count mismatch',1;
             IF EXISTS(SELECT Id,Code,Name,IsActive,IsRecruiting,DeletedAtUtc FROM #beforeClubs EXCEPT SELECT Id,Code,Name,IsActive,IsRecruiting,DeletedAtUtc FROM LaunchCheck26_Club.dbo.Clubs) OR EXISTS(SELECT * FROM #beforeAssignments EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.ClubManagerAssignments) OR EXISTS(SELECT * FROM #beforeMembers EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.ClubMemberships) THROW 51000,'Launch: original rows changed',1;
             IF EXISTS(SELECT * FROM #beforeClubs WHERE Id NOT IN (SELECT cid FROM #catalog) EXCEPT SELECT * FROM LaunchCheck26_Club.dbo.Clubs) THROW 51000,'Launch: out of scope club change',1;
             IF EXISTS(SELECT 1 FROM RawFundingAccount WHERE Available<0 OR Granted<>Available+Reserved+Spent) OR (SELECT COUNT(*) FROM RawFundingReservation)<>34 THROW 51000,'Launch: funding mismatch',1;
-            IF (SELECT COUNT(*) FROM ClubRewards r JOIN ClubCosmeticDefinitions c ON c.Id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(r.GrantIdsJson,'$[0]')) AND c.ClubId=r.ClubId WHERE r.Status='PUBLISHED' AND ISJSON(c.DefinitionJson)=1)<>33 THROW 51000,'Launch: reward mismatch',1;
+            IF (SELECT COUNT(*) FROM ClubRewards r JOIN ClubCosmeticDefinitions c ON c.Id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(r.GrantIdsJson,'$[0]')) AND c.ClubId=r.ClubId WHERE r.Status='PUBLISHED' AND r.ClubId>0 AND ISJSON(c.DefinitionJson)=1)<>33 THROW 51000,'Launch: reward mismatch',1;
             USE LaunchCheck26_Activity;
             IF (SELECT COUNT(*) FROM ActivityExecution e JOIN ActivityApplication q ON q.Id=e.ApplicationId JOIN Activities a ON a.Id=e.ActivityId AND q.ClubId=a.ClubId JOIN Sessions s ON s.ActivityId=a.Id JOIN ActivityBooking b ON b.ActivityId=a.Id AND b.ApplicationId=q.Id AND b.SessionId=s.Id AND b.ApplicationRevision=q.Revision AND b.Status='CONFIRMED' JOIN LaunchCheck26_Admin.dbo.RawFundingReservation f ON f.Id=a.FundingReservationId AND f.ActivityId=a.Id WHERE q.CampusCode='HCM' AND q.Status='APPROVED' AND e.IsPublished=1 AND a.PublicationStatus='PUBLISHED' AND b.StartsAtUtc=s.StartTimeUtc AND b.EndsAtUtc=s.EndTimeUtc AND JSON_VALUE(s.ScoringSnapshotJson,'$.policy.approvalStatus')='APPROVED' AND JSON_VALUE(s.ScoringSnapshotJson,'$.activityId')=a.Id AND JSON_VALUE(q.ContentJson,'$.venueIds[0]')=b.ConfirmedVenueId AND a.RegisteredCount=(SELECT COUNT(*) FROM ActivityParticipants ap WHERE ap.ActivityId=a.Id))<>34 THROW 51000,'Launch: approval, funding, session or booking mismatch',1;
             IF (SELECT COUNT(*) FROM ActivityBooking b JOIN ActivityApplication q ON q.Id=b.ApplicationId AND q.Status='SUBMITTED' WHERE b.ActivityId IS NULL AND b.Status='PENDING')<>2 THROW 51000,'Launch: pending links',1;
@@ -413,6 +430,7 @@ jobs:
             IF EXISTS(SELECT 1 FROM ActivityParticipants p LEFT JOIN #h h ON h.uid=p.UserId WHERE h.uid IS NULL) OR (SELECT COUNT(*) FROM ActivityAttendances a JOIN ActivityParticipants p ON p.ActivityId=a.ActivityId AND p.UserId=a.UserId JOIN Sessions s ON s.Id=a.SessionId AND s.ActivityId=a.ActivityId WHERE a.CheckedInAtUtc BETWEEN s.OpensAt AND s.ClosesAt)<>5 THROW 51000,'Launch: invalid registration or attendance',1;
             SELECT (SELECT (SELECT COUNT(*) FROM #catalog) clubs,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM Sessions) sessions,(SELECT COUNT(*) FROM ActivityApplication) applications,(SELECT COUNT(*) FROM ActivityBooking) bookings,(SELECT COUNT(*) FROM ActivityParticipants) registrations,(SELECT COUNT(*) FROM ActivityAttendances) attendance,(SELECT COUNT(*) FROM ActivityHeldXp) held,(SELECT COUNT(*) FROM ActivityClosingReport) closingReports,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ClubRewards) gifts,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.ClubMemberships) members,(SELECT COUNT(*) FROM #beforeMembers) originalMembers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             SELECT (SELECT c.code club,h.Username coordinator,p.app application,p.act activity,p.bid booking,p.sid session,p.phase stage,p.starts startsUtc,p.ends endsUtc,p.title title,p.room venue,c.gift gift,p.art poster,JSON_QUERY((SELECT h2.Username loginId,x.AttendanceStatus attendance FROM ActivityParticipants x JOIN #h h2 ON h2.uid=x.UserId WHERE x.ActivityId=p.act FOR JSON PATH)) participants FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM #plan p JOIN #catalog c ON c.cid=p.cid JOIN #h h ON h.uid=p.staff ORDER BY p.i;
+
 
 
             IF EXISTS(SELECT * FROM #login EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.Users) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.Users EXCEPT SELECT * FROM #login) OR EXISTS(SELECT * FROM #roles EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles EXCEPT SELECT * FROM #roles) THROW 51000,'Launch: login or role change',1;
