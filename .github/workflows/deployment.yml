@@ -1,10 +1,10 @@
-name: Stage 1 HCM activity scenarios
+name: Publish HCM activity covers and gallery
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Count accounts, clubs, assets and conflicting roster codes
+        description: Upload verified HCM event cover and gallery image sets
         type: boolean
         default: false
 
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-deployment
+  group: hcm-stage1-media-upload
   cancel-in-progress: false
 
 jobs:
@@ -22,9 +22,25 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read the campus inventory
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/hcm-activities-261223
+      - name: Stage WebP assets
+        if: inputs.inventory_demo
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPC_HOST }}
+          username: ${{ secrets.VPC_USERNAME }}
+          key: ${{ secrets.VPC_SSH_KEY }}
+          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          password: ${{ secrets.VPC_PASSWORD }}
+          source: ops/hcm-activities-261223/*.webp
+          target: /tmp/hcm-stage1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload approved Stage 1 media
         uses: appleboy/ssh-action@v1.0.3
         env:
+          RUN_KEY: "${{ github.run_id }}-${{ github.run_attempt }}"
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -33,7 +49,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: INVENTORY_DEMO,RUN_KEY
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -48,24 +64,334 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
+            def selected_container(service):
+                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
+                             '--filter', f'label=com.docker.compose.service={service}')
+                ids = result.stdout.split()
+                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
+
+            def inspect(container):
+                if not container:
+                    return {}
+                result = run('docker', 'inspect', container)
+                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
+
+            def environment(info):
+                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
+
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            query=r'''
-            USE master;
-            SET NOCOUNT ON;
-            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/hcm_activity_261223_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_activity_261223_Activity.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/hcm_activity_261223_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_activity_261223_Admin.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Admin' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/hcm_activity_261223_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_activity_261223_Club.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Club' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            '''
-            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
-            if result.returncode:raise SystemExit(1)
+            media=environment(inspect('clubreporthub-auth'))
+            import hashlib, hmac, re, datetime, urllib.parse, urllib.request, urllib.error, pathlib, concurrent.futures
+            from pathlib import Path
+            from datetime import timezone
+            def setting(key):
+                return media['Media__R2__'+key]
+            origin=setting('PublicOrigin').rstrip('/')
+            host=urllib.parse.urlsplit(setting('Endpoint')).netloc
+            bucket=setting('Bucket')
+            if not re.fullmatch('[a-z0-9]+(?:\\.[a-z]+)?\\.r2\\.cloudflarestorage\\.com',host) or origin!='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev' or not re.fullmatch('[a-zA-Z0-9.-]+',bucket): raise SystemExit('Unexpected media configuration')
+            folder=Path('/tmp/hcm-stage1-'+os.environ['RUN_KEY'])/'ops'/'hcm-activities-261223'
+            manifest={
+             "001-6ap-cover.webp": "d90528962c66f26ad649d64a122bc9dcae8d477b844a4c0c6e55eaf4f50fa577",
+             "001-6ap-scene.webp": "662cc7ac249392da9d0b7eb60e8da8beba36b894e2536addd6cb069d038a0fab",
+             "001-6ap-detail.webp": "ec71890c8565db1a36454aba3a3590ef48a230ba3ce08031ff51febe527af827",
+             "002-bb-cover.webp": "148e5679a319d1d591bdfc8763d51fb80d89a3d98bd2a17e3f7eb4953125ad62",
+             "002-bb-scene.webp": "0ad90f8dbe75a08989e94f8059aefc9161384a010a205fff9238a6e0d440003b",
+             "002-bb-detail.webp": "ea90aefd10495025498500db89f806af002d4da2d50c78877a8c091b0f76be35",
+             "003-clbtest1-cover.webp": "e3395a398316edd493163a8f17fa01fe98a0a7ed4c05bcad7f3483f546ba52ec",
+             "003-clbtest1-scene.webp": "51109e1babcb291f66a23a2f26aadda1e436b9114c2123cbe1262f5416c414e3",
+             "003-clbtest1-detail.webp": "9f247dfe2083d2c60284080cbdfb70d7782d87f805f344ca3fcb55525e0fee5e",
+             "004-d261201-han-keep-cover.webp": "a46571fd7f39c16b43a81a87ef518268fe64b0c6ad2c5b5baa8a4409d391aeb1",
+             "004-d261201-han-keep-scene.webp": "edd830c3e6bc2135d98bca2a96fcce3972a88b09861492c47f95f570b9a808d1",
+             "004-d261201-han-keep-detail.webp": "c7beb594967cf1ef03907a07c96138ccf1572617e07037c8d3b2786c7f7d434d",
+             "005-d261201-han-pause-cover.webp": "fcb986c0f421e213e2f42ae6f6943b33b6f331aee9d0469cd8623d8f5e7326f4",
+             "005-d261201-han-pause-scene.webp": "3ad005228fbe7498c0ffef67e9389e1b13e7b094de3b78319d38be1b9c9d9d6c",
+             "005-d261201-han-pause-detail.webp": "f748bb98d180dedcfff33a23f26dec2cf3a9cc7e2c87940541f2c146085c1a87",
+             "006-d261201-han-vice-cover.webp": "c8823edcff41a90f0475763a71d62ad9e6d1bdecabab9a901c4fff98b0559c01",
+             "006-d261201-han-vice-scene.webp": "f424f80c93f61cd086b231104cd8577acc6cf022a8481d92cce55253e9e37c4f",
+             "006-d261201-han-vice-detail.webp": "083cfd91e8dce3c2c7e40161f4f6ca35c194ce160bda451b6a450b39949bbf0f",
+             "007-d261201-hcm-keep-cover.webp": "87fb8f2bfa7728167f9d2db47391b7913529a8fbbc30071dc1c8daa8ffe8e03c",
+             "007-d261201-hcm-keep-scene.webp": "263d2f063dbb6671a06e4b67d44155ff9c11b569daac7a5401cad79fbefe2423",
+             "007-d261201-hcm-keep-detail.webp": "ce3a3518b3a3ea46b56bdc9218dafa276189003f53ae0aaa562b3a35a8cd5d9d",
+             "008-d261201-hcm-pause-cover.webp": "177bb7c8323186cc4f738ef6881fd43c63bd184881ce105943dbfa0254777db2",
+             "008-d261201-hcm-pause-scene.webp": "21772b8a35f4fce3acfdfc5cf595a90842a297b0f54e7ac737cb214b4fdda08b",
+             "008-d261201-hcm-pause-detail.webp": "516b23c2b921588f7e6c51da824b20658246250d7d59a3ea9cb51ac4bfc66d8c",
+             "009-d261201-hcm-vice-cover.webp": "977d6459718b32ddcd28b461525c0edef2a1ea0c03160d4e2291a1e9ad6416e6",
+             "009-d261201-hcm-vice-scene.webp": "79b6698f1bad36a59e9f80a775bd0ae83cd4007b8533635be43261cc1ea26391",
+             "009-d261201-hcm-vice-detail.webp": "551740a75bbb1f520182f1e66113d268b99130a454434422526edc98ad7735da",
+             "010-dn-devr-cover.webp": "f481b2a66a5417d9c17c377f7d6ce3cc647254b13bc1ad2a663401a6cadc78f3",
+             "010-dn-devr-scene.webp": "d7b81f6130a54432d48b706df26e280df59814c2ec29fed596f95a55c2b5986a",
+             "010-dn-devr-detail.webp": "fd35df5b68b0c04a277ca31669dbaa305abda1622c6ea9e2ca38bc866d51ee5f",
+             "011-dn-dfp-cover.webp": "8e6cd32b3e08c6eed04932ba2f618f0f4da6ecf45d44fc34badd5e6741459a8c",
+             "011-dn-dfp-scene.webp": "8fc1f31d6e9092b1cc6c97c8c0f5a8a490209475e8c6835bb4cdfeebad6f83e4",
+             "011-dn-dfp-detail.webp": "8741336866653a7a2f7c56e8b864e3217e08c92590bec5cebcad4aa4ac984055",
+             "012-dn-eflm-cover.webp": "8e7c9fd54645ca8c27bf972bda84495668c68c377522c0f6d33cfdad19700d2f",
+             "012-dn-eflm-scene.webp": "0198da5e2f4a2df30af255b743d312f1f64a3251fce4267a15125ac5ff7c1529",
+             "012-dn-eflm-detail.webp": "dcb11085a842d44831f0817dd48a206522fb951a5baf7d24a9ed97ade2f7bd74",
+             "013-dn-evo-cover.webp": "5ff5eb6e3bddc7f88eb0895245812e748f37fb745b5de1f19bfa05e3187decfb",
+             "013-dn-evo-scene.webp": "a1c4f1e8bccf4113d987cb022be13b3d44c49d8dcc384df15351e1bfb0bc42dc",
+             "013-dn-evo-detail.webp": "fe4b975c6036120aba182f50d02f5b686665838b9af87c7411e317e97493c646",
+             "014-dn-fbc-cover.webp": "025e3fdaf244ae4823afdbfafa1680a95c63b4b24511f4097bfc8c9df9caffc3",
+             "014-dn-fbc-scene.webp": "32689fd38faea3cd380914a5a912d1c64302e2a8ce77ae45d0b6117df3872965",
+             "014-dn-fbc-detail.webp": "3ad8f65911d2dc3cbc38e0a8250a6c2bff01c1e390a2d87fdd39da48ea92aeab",
+             "015-dn-fum-cover.webp": "d6e4a698306b41b6ceec3d08a9c6abdd116f804e6cc7209f9880d906e6a5ca95",
+             "015-dn-fum-scene.webp": "a9b2a7e96762f1638195ad76a77500c7219c4b7c1223ca4f6466827d2a7645d0",
+             "015-dn-fum-detail.webp": "a5812dbf545de9af82e07a3656a7228ae146281d1d9f41012b812452ebda9054",
+             "016-dn-fvc-cover.webp": "2eb3cdca70c89c8d564adeb76c9e71a41626422baef964bc4764e0e71f42a513",
+             "016-dn-fvc-scene.webp": "c3b172d9a5a080011d76aa0a6e59ca50c8f10dc0face13a619977d31da98c46c",
+             "016-dn-fvc-detail.webp": "743069a1c850187a317958a62d25c77b85cb631f0b919147c47ff1085c59522f",
+             "017-dn-nys-cover.webp": "ab715349b9c65606bc080b6df5571bb5881fe40571f29b63156679ba1c31e13b",
+             "017-dn-nys-scene.webp": "0a02a7cf13a4cb9b95b272bd6561c91b6cc9175f6662305d82e3273e6f59b10e",
+             "017-dn-nys-detail.webp": "e681aff4274dcc242bde0ff14e39e09019073c2aa6c264991cf61839fc5e3bdc",
+             "018-f-code-cover.webp": "9abfb96c53060051b3df0369a580e440bbdd2bb469dacbe01707dad58e62db20",
+             "018-f-code-scene.webp": "bab2542ee4c15d6215e6db093c0c88e85b49865770abdb0171e5f6478e3d7943",
+             "018-f-code-detail.webp": "5632dbda87b579f0e5c50d08ee1ca7f0ab86d8809b08629d5680d9ed96f96ef7",
+             "019-fpt-ai-cover.webp": "986ce021f990f826b76c2e54ab80458b9da8915e38784d32784276d77475a914",
+             "019-fpt-ai-scene.webp": "052955aa493eba5085acbb13459a5b0c32947ec436561208657703903d274a05",
+             "019-fpt-ai-detail.webp": "57000e2813431672d659fba41383c859a7342c7b499aaab95333cb11a4653d49",
+             "020-fpt-tech-cover.webp": "fa1963a239aed38099de53fa3be74f33d43dd8426d556e9ef81a3fd7faa7681c",
+             "020-fpt-tech-scene.webp": "3296977953cd9d13a5e763ef331d8a7c44714419becb030d7c0268cdc71a2a24",
+             "020-fpt-tech-detail.webp": "ce787f54249467c3c62264e9b1432002a8686b2c6db2dbdb4c13c166f1c9b417",
+             "021-fpt-vol-cover.webp": "0a81654e6dc6778996cd8c812c08784f25647fce5ac8ed494ac927e409800050",
+             "021-fpt-vol-scene.webp": "bfc5ea10954eda9a20a8abe2cc15d4a57f6648adec4ea411f5446f103ea18c37",
+             "021-fpt-vol-detail.webp": "1038ad49ab25a2642d95ba841ba4fced401f6e81f730bf594afd39eb5bbb690e",
+             "022-fptu-fc-cover.webp": "3870601542bd63a32559d2c0091c015fa43b2ac5a981fc2de272d964a892131a",
+             "022-fptu-fc-scene.webp": "215cd90278c94197608c5888c86d9e62f608bbdab985bcf5a8dcff901f97eeb8",
+             "022-fptu-fc-detail.webp": "577e1483ddb57a3b39623a048289c1f0a53e6742592251b220ff7f00d0d025ff",
+             "023-fu-aicl-cover.webp": "a9103af4dd6bab7ef93e2added7f133eb9634105c78ce366432109e6d23971a8",
+             "023-fu-aicl-scene.webp": "af07acd9808937e6168941dd53a1263a335000f93db714d6f81f1f4d07e14d74",
+             "023-fu-aicl-detail.webp": "24d779970abe16f2fb5c492d3a5f9c08f03952cbb223e9ec65fac242dccb26d4",
+             "024-fu-badm-cover.webp": "3741e4ea14d1ca28052d77a1e9175f210fdebc49cdb400d5c851401a7f8d421f",
+             "024-fu-badm-scene.webp": "c17da9cee923ee9f75c214e81b19c5d8419c99d4d26d7e67bed1f6dd35a9eabb",
+             "024-fu-badm-detail.webp": "725a4bb4a004ba1e614af45a3e6d99e6e7b1137dc31017b25a459ec6c7e1003e",
+             "025-fu-book-cover.webp": "78fe2b0287a721f21adc29be37749f2744c56f023938209fe438b1de11764bbe",
+             "025-fu-book-scene.webp": "f26130243233069a47b4f811a8f91ae2cc34f36d93d29b81d5002175b055d932",
+             "025-fu-book-detail.webp": "07272dd2145952133ffc23bc255fcabdff935405431281ebe910f8ad3e08f5fe",
+             "026-fu-busn-cover.webp": "1d463c686ad82bbb6f31fc44d7878d04fbe44ed30acb827bb6743fc9f860f326",
+             "026-fu-busn-scene.webp": "7f5ba19c9f7fde9bfce5554e6d7ae33950b81bc740b4f21d8c32008c016681f5",
+             "026-fu-busn-detail.webp": "28b7771a67ddb1c67a65ad9751ecb5d7cf1667d1698121e539536fb3bb7f1dde",
+             "027-fu-ches-cover.webp": "4ee77e5fcf8b375eef732195b718480f7f48f9326a2bb4e5c386464af8d40cfb",
+             "027-fu-ches-scene.webp": "e5137100846b57cda8c4a9dca81b59f636c205753564b59d44b5aeac0eda8f20",
+             "027-fu-ches-detail.webp": "3379ffcf39e5fdfb3b9cddd419d23b3fa8cd16fdb81145b6ff471f828e43976e",
+             "028-fu-chin-cover.webp": "4f90052aeeccfe890a0697c81cee1f091361ffba1f88974167cf2fcbcb61eeae",
+             "028-fu-chin-scene.webp": "99aedad81d407d858401836cbba7ea3691c9b0fba8f518610427e2fed5ef5a9f",
+             "028-fu-chin-detail.webp": "121c1422547f820e9bbe06124c6bb337f78c298c54c228c3609cd445baf1b991",
+             "029-fu-cine-cover.webp": "d8146a361ed37d958fcafdc38c6108d8feaea0fd820596726216ada5f3627962",
+             "029-fu-cine-scene.webp": "291cf5f4774f287fea99591f25824c2be043429f0c9d1f5f6501a21e057f0d95",
+             "029-fu-cine-detail.webp": "13bf51334795ce7a8dac3d5be6d1b7fb89bddce482ac38d77d51f4109dfd3fca",
+             "030-fu-colr-cover.webp": "bfcec83a7396fe17ea643369f04a5cf70a91cdc9a64aa0c0684986dae55b66f2",
+             "030-fu-colr-scene.webp": "7f38704e1d7d17623da5bea162d816264764948fea8f428f5bb591c576bd69b6",
+             "030-fu-colr-detail.webp": "1394f5529e038030dfb1011457419e5ed35d04885f31a5ad872fcdc06f5cf47c",
+             "031-fu-dang-cover.webp": "d803a8303e0e7d7171eb3332cd7904ed1e62fa9cfc12be3d974058ec359837e2",
+             "031-fu-dang-scene.webp": "f96afb57c5c70dee4204764d9179f5fa36512779257eebcd0935891ad44af17e",
+             "031-fu-dang-detail.webp": "7e6eafc9c28bb12a7c4a4e714599947e3995d01fe5161de92abd38d8690ffeb4",
+             "032-fu-debt-cover.webp": "bb46a7361caba4048b318d444f00bc2bc3e9691862faa4bf04b59291a1d28825",
+             "032-fu-debt-scene.webp": "82a598beab830c168ecfc3a34aceb75ed242da9b53fa2dc4dc712ff696a17493",
+             "032-fu-debt-detail.webp": "19baf16b07d20be8e34b5026b41f584ad2c4c2337179322675598697edba1525",
+             "033-fu-desg-cover.webp": "3989a6f345db778638efacc0a933a876d2b670ea1c6a8ed166a1b81804ca56c4",
+             "033-fu-desg-scene.webp": "9bd041c9149eff1cb0eaa8cf4368dcf3fe31803d196c415c9516fd7702d14d00",
+             "033-fu-desg-detail.webp": "8a0bf78cbee9c237c3f93966b0de002ccb902eb2305701677e1664894f11b7c6",
+             "034-fu-engc-cover.webp": "53d139def378247f9297733afee9302a5f4db09117b4a1c6cb8e1cc49d71c3e3",
+             "034-fu-engc-scene.webp": "87610f4321e3e0c15a32433e952ba8fa17565cb92217846fd17910bd65464815",
+             "034-fu-engc-detail.webp": "e363bab493e7a08a1053b8d4eb97072375fa9161003d8f23657635898254ce65",
+             "035-fu-espt-cover.webp": "6bde7d2dbfb6f79794d8190a12cc018199c81741db1ceff7a6d722ff6951204e",
+             "035-fu-espt-scene.webp": "6614dee862dbae1f861c897517b8f777218b9348fe7f79f50b2417ee720259f8",
+             "035-fu-espt-detail.webp": "7a58706f4546744109f9161d374a14b35044b10fe22052e207ab13fc96126d3e",
+             "036-fu-foot-cover.webp": "e1c5ddce0e36b5ecb169e5ac247d37b4592ea91a47a80d718f7ed38cc15e8f11",
+             "036-fu-foot-scene.webp": "5728d9a9bbf68de3bcf2b6493b4ada542bd8044793d5665eeec3a07eb0c46821",
+             "036-fu-foot-detail.webp": "e94845e94a0aad8b3868bc4484a8d709469fdd14ec92ef9c3f7f6016de3fa3b7",
+             "037-fu-fsic-cover.webp": "48a0d93b4b6832b78e7e788adce781ffe3739d9374aa3941ed0744ad0da0915d",
+             "037-fu-fsic-scene.webp": "76ae97989cab395f409055a56b68c17df2a18b7d28b3f629894728a8a7272bfb",
+             "037-fu-fsic-detail.webp": "32fa0e9f115ee607dab792169f8bd5e7702f18ed9bca86dc607a9a22ee111000",
+             "038-fu-ftic-cover.webp": "699ec681dc02eebef752b4a4b866e1f99ec9ada9d5870011f1628716eabf91ef",
+             "038-fu-ftic-scene.webp": "3c10871f9a45f24aa1c437d8e62f85bae82a3d34861df83cc564795e346b5569",
+             "038-fu-ftic-detail.webp": "7d92b008106357b37821f260c8c96d2ef7834466fcc3de98f412b5e84478cda6",
+             "039-fu-gocl-cover.webp": "0dda70f3e4a3b6b39da17d3d4ffc9a3474fb53956d8f0d935a8f2888a8cbb971",
+             "039-fu-gocl-scene.webp": "5debe139cd06785590a4e622e3afb762d6ff815665d29a0aaf91caa7bf2f8cd4",
+             "039-fu-gocl-detail.webp": "3e785afe822d66fabeaa439908493d0b450135b326bd6092b7a2e00dd893daed",
+             "040-fu-guit-cover.webp": "c3273a01554ecbdf521073f3d6d1ac39f44f60b6273c7ae89f0f5e85e7cba337",
+             "040-fu-guit-scene.webp": "b9f5ced85e83c26bbda410ba1ae2976aee79f5e29b99f7d0a5a4e4a5f2e33c35",
+             "040-fu-guit-detail.webp": "7967837d068919bf27aaba26f7e68d4032f0092f5e6e9c69a20e41a556ccc865",
+             "041-fu-gym-cover.webp": "09ac49bfb9b4e0d0da5c0fd3928db76ea1da442c32312bc0929f3d3513935367",
+             "041-fu-gym-scene.webp": "b62f035f24f8208a1ad0fe4d69d2eca9b563370c3f2f32be6a52c22eb2f4db39",
+             "041-fu-gym-detail.webp": "306bed9098e57bab8ff740f3b2a8e238e5b90ee7c475f4f7e63343595e351ad9",
+             "042-fu-hebe-cover.webp": "3fa014b54720fddcdf6ee5302364071a768fe821469fa9d916eb06bc5bbebba3",
+             "042-fu-hebe-scene.webp": "8efde45de1ed50adff6b39bb3837909324ccae640e3c93a4611e6f49ddeba671",
+             "042-fu-hebe-detail.webp": "ac01af3e8f41f436ca28eef6636b30d3f60e01db3c7a9cd0ad4612a9c4ef1c88",
+             "043-fu-hiph-cover.webp": "b963fa1f60d056fdd747b792412e328858575da871c152fcc33120567c4c8bdd",
+             "043-fu-hiph-scene.webp": "596a02b30ab88f51eb61425870827c1b986676bc7056a73c7816d3e2b4d800b3",
+             "043-fu-hiph-detail.webp": "2e12db3a22e2a1c038d483afaf81d8ffe4d71956aa3c9649d54d7babee31470a",
+             "044-fu-igo-cover.webp": "11e6c0a98beed202038f3af108fa6449b71d032f7014c437a3767b521514ca01",
+             "044-fu-igo-scene.webp": "4dc0f7c9c8a0ce56074f20a37f2534bd0e71453da2af86efa0f8c92da6763ec3",
+             "044-fu-igo-detail.webp": "b290f4325015ffaa0c1df93f4082cb65bfd34fed055f7780b987b9852e323118",
+             "045-fu-iskt-cover.webp": "e4f7f24756f243527b31d7199edd72536efcdcbe383c5b492ef1bf11f56112bb",
+             "045-fu-iskt-scene.webp": "bc0fbfe2b975bd7128f0a7750655200a38c11aab7fbaa90a73aca888b9fefe62",
+             "045-fu-iskt-detail.webp": "c896a30fdc25fe3583bd262832cafa694bfaa928fec0b4151241f975ec2f5c00",
+             "046-fu-jscl-cover.webp": "87ab65e1b543182fb8bb0f7ec4607a8c3d305c9fa9bfde3df96cbfafbf37186c",
+             "046-fu-jscl-scene.webp": "6b9c03939550881478216c9d69f127bd57743404f17cf667357b5d19c67e282f",
+             "046-fu-jscl-detail.webp": "dbc7fcacb69d3c5bc6169238f9f19ece739deaa28ecf15c1a525fff507cd672d",
+             "047-fu-maym-cover.webp": "9f56ba5208927907c509b6e677244de4d7232af83ee276f97b7d34630fd98f87",
+             "047-fu-maym-scene.webp": "642fc8b4eadf5ebe0c78f1005dbfc45563f94373a0bcec248796d4a5c3c4d0c9",
+             "047-fu-maym-detail.webp": "20b374e16e5514dde1cff81a132ea8b8e0bd61cb15d5616fcfbc57b45e71b2ad",
+             "048-fu-meld-cover.webp": "7cd8d1ce6b28e2f6070abf097d48f1ab16a9a9ceae38618b59ae109e57416628",
+             "048-fu-meld-scene.webp": "0abfec998e3bc4bc7abacac05f1bfddb2bb813c216547d45c1c66133318f0589",
+             "048-fu-meld-detail.webp": "32c7f9f1435400ef8642b49ecb70ce0ee31a036aa3a44e1b89dce3a8db354fbc",
+             "049-fu-muay-cover.webp": "5424f3aa65e21e6797167e11e3ec6d9b2cca230f75a314bfda0ab2f0ca722b69",
+             "049-fu-muay-scene.webp": "a23dd74f0848f5de453e29308d8b011101713e4a18ec4347d2b81fe6b8c2e5bc",
+             "049-fu-muay-detail.webp": "3db6a3180803e19abeb93b14cac6a7531c33a9a1c0b2dbc063117e439c24123b",
+             "050-fu-nosh-cover.webp": "2aa6516f8944c1279e6d79c18f9d92888a8f64c7a22381b78a9a5ce16fa2bf50",
+             "050-fu-nosh-scene.webp": "e7e1db36cb23eaf277f4dd3a6b26b51445d9f8486fc5d33a1be0062df3481dfb",
+             "050-fu-nosh-detail.webp": "3aabaa149d73487dd3aa8348239bda7df6d3269b4675f87bae3ed0447488fe8e",
+             "051-fu-nunch-cover.webp": "b34cecd0df462728bdc0af91ea5c8197ab8bbe1faea2420de9b3e9dd867e5511",
+             "051-fu-nunch-scene.webp": "13361f734f2b50d4f627fdaced5daa6733dd557167518f752fe5e19f9e6b94e3",
+             "051-fu-nunch-detail.webp": "e412b7f97bbe0cc451d489554547373f924fde840a25eb88fe7fb569bf8f0ee7",
+             "052-fu-phot-cover.webp": "06591cc5c26f8165b9dfee91d1608893a8e92e3de8e827216a8cfcad51aaae5f",
+             "052-fu-phot-scene.webp": "d0406cfd808dcb4dfd219f00ef43adcdd1389812a9622f732105de80c76342e5",
+             "052-fu-phot-detail.webp": "b86379b92b9594a6d39c0fbd5c5d46e8bdddb6d0411f604af8b35b441a8ccde7",
+             "053-fu-psyc-cover.webp": "7f5d69256fad111490cc8f2b6ed6f5c63454ba1c2b583603cefd9ca50c4789fa",
+             "053-fu-psyc-scene.webp": "3fc4bb2310037f0b6dc779fae825c83e4d436c1c6574498f489c2865844112dc",
+             "053-fu-psyc-detail.webp": "879b7c5b8a3ceec76862691fd2666a4953b860526c73e2e50220fec058a2f3ba",
+             "054-fu-qvc-cover.webp": "4792d202a1c9c0ee89763bd4adba409139f7036b0ee72d0f527e34170b5eccb5",
+             "054-fu-qvc-scene.webp": "32d4747e9361c5d2e5237854dc54c57e97d865de7e586201d761604eeedb98fd",
+             "054-fu-qvc-detail.webp": "e18c9565285835c3ddb5e0d6a50ff012da5ff86578c6e97d1f044cb4e8df6e39",
+             "055-fu-sole-cover.webp": "02b1333755be64282c2d7cdfed2522f4429d9d9771e3d52bbc3cd86e02a366b5",
+             "055-fu-sole-scene.webp": "629d5e18a49f1948693fab4ed88841c89e3cfdf9a833da16b985b22e81f5e42e",
+             "055-fu-sole-detail.webp": "b5e1af901254578effc00586c857e24a02444072f41bbfde6bc3f7f4ae519b8d",
+             "056-fu-stua-cover.webp": "724fe830bfa1f16e677866b815edebda615c926d06b25a78da9927fc4a73d7ae",
+             "056-fu-stua-scene.webp": "f17d18a053ab5851a36a7a762d1e9404ef99c23688adb247d32d1124bbed0518",
+             "056-fu-stua-detail.webp": "4c18956241b040020ab58811df1fbc6bd84345241a6c0c5152399502b29469ad",
+             "057-fu-swo-cover.webp": "ae9c666f0641888bd6ec9e99cdd71da72eaf9dee0924edcdec20eb338b112190",
+             "057-fu-swo-scene.webp": "8ce6bda6386d9bd4ffb2a96b594047ee1ee8a6da950cf26eb6a33186e58fcf1b",
+             "057-fu-swo-detail.webp": "0a441d46bf9f9470e1f20da1832724e5a5e4c54099eabc0877b15fc89e663720",
+             "058-fu-taek-cover.webp": "7a85ee2fa7eab1270c740232ccaed363dfded78e40faa5851b4d5dc72607f674",
+             "058-fu-taek-scene.webp": "8185f36a12c901e5f3428deeb1b66a344b182f172f606616fac577b41696a1d3",
+             "058-fu-taek-detail.webp": "908bec12bbaef17ca3b409e394128cae516cd6152f6ba5c9fe51d50c27be2d9d",
+             "059-fu-tten-cover.webp": "73a99fda781fae03b18ee6aeddffde91a0b06f522eb8aa67ce30a0b527684671",
+             "059-fu-tten-scene.webp": "2db00250da96d5fef14f5c1759bb12be9a13693abf624c628aac0b9e1f2ff27a",
+             "059-fu-tten-detail.webp": "00402703263484ebe1db014e267527895777a2eba219a722f0a15704f39d3064",
+             "060-fu-unic-cover.webp": "be519e95ef14c515dc76cddeb10c3f135b7a0a597f910272d4ffb287ba9fdcdb",
+             "060-fu-unic-scene.webp": "4436e7f22b4452695b7a6c2c32ab89a8cb7403b2361b7c5fb5bdddc7184081e2",
+             "060-fu-unic-detail.webp": "6232196977c6f693cd9ce16d57aa9efce85edd78e55c3bc3edfa69c2c3a83fa3",
+             "061-fu-vol-cover.webp": "bca124fa45c64f9330a7983312d7cc6c24680a294eb0e44d2e523c7c01c300e9",
+             "061-fu-vol-scene.webp": "cb3353b8f20fe0a21e958fac5c813005bb8a74a7f94b143e73b40c77d670b82f",
+             "061-fu-vol-detail.webp": "c3919b3bb0d9881cdbc0c3a5f96e8d45a9dcdb617fc5050b8d6b474303a14261",
+             "062-fu-vvin-cover.webp": "dc93246777b4955c053b60dc62a523923cf074bcdae4efcf065edda6bbe4f5d4",
+             "062-fu-vvin-scene.webp": "465d6d7ef05c6353846d038500e40456eb30af3977d51f02bef66db8af81be5f",
+             "062-fu-vvin-detail.webp": "e478846df2ef85a1b74d12ac75148dc45b9a8d6181fa65e8190d5ebbd6bd06d0",
+             "063-fu-yosa-cover.webp": "e1495f1ab8cef8f6f447a3a5c8eefd9ae87b032cb60cb1966cdb34b56126665e",
+             "063-fu-yosa-scene.webp": "e2186d2b630bb1804ebc2f937a52968ecd5ea765864dd146d2e2bfaf6de6e472",
+             "063-fu-yosa-detail.webp": "33d3a2bdb6332234ed0d67b0484c173f9a9711918816c2c3462def9ef7d40fb9",
+             "064-hcm-bec-cover.webp": "d2c4475022831c7cc428d211c334107f16c114e3baddcbc0f2400174ad241157",
+             "064-hcm-bec-scene.webp": "4eeebe716178082a2715b5f38bc544891ea8e1d488ccff5ac102ee292f8b810e",
+             "064-hcm-bec-detail.webp": "dd843e1979660e088d32a9c29f74d914714d61e836b8d9a391d01dcb47cbf458",
+             "065-hcm-csg-cover.webp": "3f8f7ba92ad81dd84f558ca72ebe21884433a792fb54452a9d5650f9fdc70724",
+             "065-hcm-csg-scene.webp": "41ae775c1456dfe8b232f90f5c4e41cee7d78d8787d10b0f2ca28319cd35163b",
+             "065-hcm-csg-detail.webp": "2f80c12110fbefde9f32837c3e9b0a881d1ae9128ac2566990009eb10d73cafe",
+             "066-hcm-fac-cover.webp": "add2667c61ef8aea4eca1eb51ef28aab60a37b9fcf193fe8da45121e1a160aa3",
+             "066-hcm-fac-scene.webp": "f8f23d80bc365ab76c8714ce563d6f34c56f96b0189632d1e38e754037e1191b",
+             "066-hcm-fac-detail.webp": "4cfba95d6db0da936dd202ad5ced0237237161b7f9af0a025315726a36b2f8d2",
+             "067-hcm-fbc-cover.webp": "ad64d2554d2b6e5fd164c14dc3bf0e01f923f77748d1c0b817ea352913f8b5ae",
+             "067-hcm-fbc-scene.webp": "4ec24c12e51141de71ecb5a10b1b072ed44e0da295d5a3ed84cecc4a507e64a6",
+             "067-hcm-fbc-detail.webp": "81844f54cd86cfa484a57da06dd28d72b0ef1cb6eb709842f3f57fc98790455e",
+             "068-hcm-fbg-cover.webp": "b7750367835bbeaa03ecf966938f2bba7a51cb476b72b8076da0b312ab1b2530",
+             "068-hcm-fbg-scene.webp": "8706defdb90f95611fa1f87569f74adfd85c57b092fc0f04e966ed146b320c2b",
+             "068-hcm-fbg-detail.webp": "20146b3cd1d58806f752cc3da5e5ab6105ed22540615f43c0df4760e5a1aa309",
+             "069-hcm-fbk-cover.webp": "cbef17d30c6649080805a2d27e057de04c3617bf37bce8254eee924cb43d6d6b",
+             "069-hcm-fbk-scene.webp": "c21b66f4155d5085f367f4e1563a95b8555b04a3355659a51d8f440cb91dcd51",
+             "069-hcm-fbk-detail.webp": "38a157b29b1b78b6b5fb815cd5c351f929dbe692ee2e1ba88395c91af027c0ea",
+             "070-hcm-fcc-cover.webp": "d213415f846a754c55cd541218165a44c1e78cd7a835768b1d7d2c96598e3837",
+             "070-hcm-fcc-scene.webp": "1ff89e43ef23234d51acfac4c1fdfa2738bf6ad672442dfb3062fab40271fc3e",
+             "070-hcm-fcc-detail.webp": "9988ef9112e4a3eba256ffafdd1d38d421a1c81a93b3324c0bff24e0e7b22ae8",
+             "071-hcm-fev-cover.webp": "fd3b6b8272a7dad4213536740ed846cb789c02429e78683a017e6e54f82b0604",
+             "071-hcm-fev-scene.webp": "d28ed1df432458730d9c21ff4ec5aab3676262e9f725da379c23a6e6b389dee7",
+             "071-hcm-fev-detail.webp": "84271a7637275759f1d91263eb45574e68a6a831e655711c22c4ccc65ac72a60",
+             "072-hcm-ffc-cover.webp": "4656285ea730a61eed065eef4589d600ce36fe9904fb06a8973483a03db7f891",
+             "072-hcm-ffc-scene.webp": "7ff8c0fb73a064d3cd7c3eebc6217e42b2a938fd8500991da83dcefb51fc2316",
+             "072-hcm-ffc-detail.webp": "bcb364695f5d46f8fb7f6687113843e5f91e8c6c4b83111546af62f1bc31dad0",
+             "073-hcm-fia-cover.webp": "c520535955a0ff2d11177892e2e2d2adb8f02835b253dd8c6401033b5ec2b616",
+             "073-hcm-fia-scene.webp": "092869e2151b624f7282a39b0be1774a5d2ce28646ce72438561c22ed6519cc8",
+             "073-hcm-fia-detail.webp": "3c2764479633e19724e0d1be50d3514f93a4550e9b3b2543a92ac65a8590f043",
+             "074-hcm-fps-cover.webp": "4861e212806111f32e283d27f64c38497beb92a880b7b2d5501c6c58b0ac8174",
+             "074-hcm-fps-scene.webp": "7513c9e47fc41718f4251de6435a8b50142968d337ea00cd2d730a6d40081ec1",
+             "074-hcm-fps-detail.webp": "5421ddb3f6d0434bcf72aaf6a54fc802bf15a29d559db85c1e3e1928f07c09a9",
+             "075-hcm-fshp-cover.webp": "7125561f6c8c8ad8e30a7f0d0d1c50999b7695eca6f078cb3efed0b4af5cc0e9",
+             "075-hcm-fshp-scene.webp": "22c776280ecbad66e055c3a40a466bda8c20c79a83b7ea0f243c5644fcdc54c7",
+             "075-hcm-fshp-detail.webp": "4c3871b1030e759d5e74345fe5bb1f4fa1e00bb755659db0a9c93542b702186a",
+             "076-hcm-fsty-cover.webp": "f309ceffaabd3dc71b3e1d239cc70d11ab5cfa7b9c35f8c0ca5dfdf193b44b23",
+             "076-hcm-fsty-scene.webp": "9aa651ea19c4548a91372d82e4d6084cf932d54fc0540c008c6217398922b434",
+             "076-hcm-fsty-detail.webp": "21e77e2f53bc73875d67e573463d3999730cc1f6dc42e0bc43825b5c0ea93474",
+             "077-hcm-fti-cover.webp": "7173e6e053877c611090cb8ba60d6ec5d9ca3d20d3adfe56eae0ba6101555766",
+             "077-hcm-fti-scene.webp": "440cb007a37bcf4b88a4933e3eb614adb43c33d1d95cb004f1289c838fcfcca1",
+             "077-hcm-fti-detail.webp": "a95c5e88ecf39364f80c7a0d974fdddda5021cbbd1fd3420a4c0489e9a6ca3e2",
+             "078-hcm-fvb-cover.webp": "866c26ed27e3ffed9352980d7fb44abef40c8d1754ec183a66ae3f0147519046",
+             "078-hcm-fvb-scene.webp": "3cd52671717b90139f1f3399f6e41f8bf1fc0f2ce4e5b4041b6d6dd6b95d3f93",
+             "078-hcm-fvb-detail.webp": "97af1859f1254b8064bdef366723f4ba61431d40449bad9d9223b7e57246b193",
+             "079-hcm-fvc-cover.webp": "6248b87655715a92e708085543fb3354adee6711bf162b512bedbe6aa2217f1c",
+             "079-hcm-fvc-scene.webp": "a72fb8f693955fa4cf5618e1f453923ff13a23d313cc8faf42ed1b7bc1271e38",
+             "079-hcm-fvc-detail.webp": "90720d0fa5799a1031ee27140d68f723fa5781e1bc4fa23faf18b983d5af37e4",
+             "080-hcm-hnf-cover.webp": "c6a5d0e59bc2e02a6a29fd2f2a7338dc8e0c909c0dc4e6943ee922e969ef5444",
+             "080-hcm-hnf-scene.webp": "354eaaf133ea690fc0940011242b9a8fb79e4e063d8f471a5acc60548ee0313e",
+             "080-hcm-hnf-detail.webp": "4a78f1af53fcf8f8cab0c50e13543125840ef74b9af29df037099841785de362",
+             "081-hcm-jsc-cover.webp": "956676b1c6818c635b6396fe817cd076988b6526207d9f758bb35a587cca8490",
+             "081-hcm-jsc-scene.webp": "e86944ae282a8f13845e4e566a07581f33abf40836af5b2a5007fcf9810ef61b",
+             "081-hcm-jsc-detail.webp": "7926ba44bf9db392115c74d3f34f04a68fd54e0001c67e76257e783468bfe2e4",
+             "082-hcm-mec-cover.webp": "0276837d531666a06eedf02b5c3a00f42972afc3170f5caa7fe3f8ec0771181e",
+             "082-hcm-mec-scene.webp": "d1b0158543a32716e81a24a9a1713176a434926b9836bb81a42c3e9ad44f0b80",
+             "082-hcm-mec-detail.webp": "2992486d70886721b1f48e1b2e902641a96057f471cb2ae81275db49dded5f9c",
+             "083-hcm-siti-cover.webp": "9129c0ec18d82adbcdef18e2471e61258939cb9a4581638af54f034d2690ebff",
+             "083-hcm-siti-scene.webp": "125152353e779fc2f3809fc9f58f25aabf26388a0253e90f41f1b0cd2bca1403",
+             "083-hcm-siti-detail.webp": "e2fb1be6745b0a254668bd7bc7b206150fa64f1c82fa18c3fd77dca122e6bc13",
+             "084-hcm-skil-cover.webp": "4bb53511d0f3962332bce88b3f8be795d3db0080350d944708af43ff4e4d18ae",
+             "084-hcm-skil-scene.webp": "2cfec834960914f8eecf3ac7c714d434e6773280e79fcc0af0174b4100bd2b3d",
+             "084-hcm-skil-detail.webp": "5c71c77e264b8dab4000c48cdf7777c749ce8f7a527219b53bfe992e0e25efb4",
+             "085-hcm-udc-cover.webp": "bce6756e972fce8fe11ae016e96a738f00bef7f33eb1e4302f9bfb218a5678ce",
+             "085-hcm-udc-scene.webp": "9e8bfbbd40815657b96955175d2152f20d6e113913fd6448508c42c9ae6e0dd8",
+             "085-hcm-udc-detail.webp": "b0c835fc903059cb0b64230e7edc1acb2c932005381f80c8f8ff72f95cf1beb4",
+             "086-kf-cover.webp": "857a34902cde3779cf5e7664cccd414a754d601a22e7ca2cac7a88a7e0cc52c1",
+             "086-kf-scene.webp": "9d2eea9c4544f6a8de73255528b18379a8a8e47512c2c8a96ec0789d77e1f297",
+             "086-kf-detail.webp": "0652c5e7ec9169e6f1d01adecf6ffa517ffb579ae3f46342c4e9401ed4a43edb",
+             "087-qa08hnclb-cover.webp": "9d5cc9e03a9878748e18e59b0b081ffa0f5c968f3e660f983b6aa0d17df950d8",
+             "087-qa08hnclb-scene.webp": "afdb7d786ac0eef42b905e0eb2a069f882ed9a4a75a7952f9ab4ffaefd4b32cc",
+             "087-qa08hnclb-detail.webp": "ccdeddd04a32943c806620064baf400ac90215265180946d57592bfb668dc610",
+             "088-yugiohclub-cover.webp": "30fbbc89295a4cb1cd88bf91241762c81a84b1d3bc93aa0e1688c03a4c7f2a0a",
+             "088-yugiohclub-scene.webp": "0ca833f5058d90cbf84d8ece53de27bc465ce722c133bc07b1e9d280ca5ca49b",
+             "088-yugiohclub-detail.webp": "e2875f383c7c68aa96e451396c3b2370bc463cea3c70d096e6cc3cf5a891625f"
+            }
+            def sha(x):return hashlib.sha256(x).hexdigest()
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,req,fp,code,msg,hdrs,newurl):return None
+            def up(name):
+                obj='campus/hcm/activity-261223/'+name
+                f=folder/name
+                body=f.read_bytes()
+                digest=sha(body)
+                if digest!=manifest[name] or body[8:12]!=b'WEBP':return 'invalid'
+                uri='/'+bucket+'/'+obj
+                ts=datetime.datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+                scope=ts[:8]+'/auto/s3/aws4_request'
+                headers={'host':host,'content-type':'image/webp','if-none-match':'*','x-amz-content-sha256':digest,'x-amz-date':ts}
+                signed=';'.join(sorted(headers))
+                canonical='PUT\n'+uri+'\n\n'+''.join(k+':'+headers[k]+'\n' for k in sorted(headers))+'\n'+signed+'\n'+digest
+                sign='AWS4-HMAC-SHA256\n'+ts+'\n'+scope+'\n'+sha(canonical.encode())
+                key=('AWS4'+setting('SecretAccessKey')).encode()
+                for value in scope.split('/'):key=hmac.digest(key,value.encode(),'sha256')
+                headers['Authorization']='AWS4-HMAC-SHA256 Credential='+setting('AccessKeyId')+'/'+scope+', SignedHeaders='+signed+', Signature='+hmac.new(key,sign.encode(),'sha256').hexdigest()
+                opener=urllib.request.build_opener(NoRedirect)
+                try:
+                    with opener.open(urllib.request.Request('https://'+host+uri,data=body,headers=headers,method='PUT'),timeout=15) as response:
+                        if response.status!=200:return 'put status '+str(response.status)
+                except urllib.error.HTTPError as err:
+                    if err.code!=412:return 'put '+str(err.code)
+                return 'ok'
+            def checked(name):
+                try:return up(name)
+                except Exception as e:return type(e).__name__
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool: results=dict(zip(manifest,pool.map(checked,manifest)))
+            print(json.dumps(dict(assets=len(manifest),status=dict(collections.Counter(results.values())),failures=[k for k,v in results.items() if v!='ok'][:8])))
+            if any(v!='ok' for v in results.values()):raise SystemExit(1)
+            for name in manifest:(folder/name).unlink()
+            for parent in [folder,folder.parent,folder.parent.parent]:
+                try:parent.rmdir()
+                except OSError:pass
+
             PY
