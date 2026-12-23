@@ -204,11 +204,27 @@ public sealed class RawFundingWorkflowTests
         });
     }
 
-    [Fact]
-    public async Task GateTwoSettlesEveryCandidateAtomicallyAndReplaysWithoutDuplicateXpOrRawDebits()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GateTwoSettlesEveryCandidateAtomicallyAndReplaysWithoutDuplicateXpOrRawDebits(bool sharedPool)
     {
         await using var f = await Fixture.Create(); using var staff = f.Client(202);
-        var reservation = await f.Reserve(staff, 50);
+        var reservation = await f.Reserve(staff, 50, sharedPool);
+        Assert.Equal(sharedPool ? 0 : 1, reservation.GetProperty("clubId").GetInt32());
+        if (sharedPool)
+        {
+            var clubView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
+            var campusView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/0?semesterId=FA2026");
+            Assert.Equal("CAMPUS_SHARED", clubView.GetProperty("poolScope").GetString());
+            Assert.Equal(0, clubView.GetProperty("reservations").GetArrayLength());
+            Assert.False(clubView.GetProperty("capabilities").GetProperty("canGrant").GetBoolean());
+            Assert.Single(campusView.GetProperty("reservations").EnumerateArray());
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/v1/raw-funding/1/grants", new
+            { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Reject a direct grant to a club in a shared term" }, "blocked-club-grant")).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, $"/api/v1/raw-funding/reservations/{reservation.GetProperty("id").GetGuid()}/settle", new
+            { expectedVersion = await f.Version(reservation.GetProperty("id").GetGuid()), reason = "Closing report is still awaiting approval" }, "unapproved-closing")).StatusCode);
+        }
         await f.Candidates(reservation.GetProperty("id").GetGuid());
         var detail = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/reservations/" + reservation.GetProperty("id").GetGuid());
         Assert.True(detail.GetProperty("canSettle").GetBoolean());
@@ -222,6 +238,7 @@ public sealed class RawFundingWorkflowTests
         await f.Db(async db =>
         {
             var account = await db.Set<RawFundingAccount>().SingleAsync();
+            Assert.Equal(sharedPool ? 0 : 1, account.ClubId);
             Assert.Equal(100, account.Granted); Assert.Equal(60, account.Available); Assert.Equal(0, account.Reserved); Assert.Equal(40, account.Spent);
             Assert.Equal(2, await db.ExperienceLedgerEffects.CountAsync());
             Assert.Equal(40m, (await db.ExperienceLedgerEffects.Select(x => x.Amount).ToArrayAsync()).Sum());
@@ -398,9 +415,21 @@ public sealed class RawFundingWorkflowTests
                 new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256));
             var client = app.GetTestClient(); client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(token)); return client;
         }
-        internal async Task<JsonElement> Reserve(HttpClient staff, decimal budget)
+        internal async Task<JsonElement> Reserve(HttpClient staff, decimal budget, bool sharedPool = false)
         {
-            Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Semester raw-point grant" }, "grant")).StatusCode);
+            if (sharedPool)
+            {
+                await Db(async db =>
+                {
+                    db.Add(new RawFundingAccount { ClubId = 0, CampusCode = Source.CampusCode, SemesterId = Source.SemesterId, Granted = 100, Available = 100 });
+                    db.Add(new RawFundingEntry { ClubId = 0, CampusCode = Source.CampusCode, SemesterId = Source.SemesterId,
+                        Kind = "POOL_TRANSFER_IN", OperationKey = "test-shared-pool", GrantedDelta = 100, AvailableDelta = 100,
+                        Reason = "Opened centralized funding pool", RecordedAt = DateTimeOffset.UtcNow });
+                    await db.SaveChangesAsync();
+                });
+            }
+            else
+                Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Semester raw-point grant" }, "grant")).StatusCode);
             Source = Source with { Budget = budget };
             var response = await Send(staff, "/api/internal/experience/raw-funding/reserve", new ReserveRawFundingRequest(Source.SourceKey, Source.Version), "reserve", true);
             Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync()); return await response.Content.ReadFromJsonAsync<JsonElement>();

@@ -26,6 +26,12 @@ public static class RawFundingEndpoints
     }
 
     private sealed record Scope(string Campus, InternalUserProfile Actor, bool Reviewer, bool OrganizationActive);
+
+    // The opening transfer selects the shared pool without reinterpreting historical grants.
+    private static Task<bool> UsesCampusPool(AdminDbContext db, string campus, string semester, CancellationToken ct) =>
+        db.Set<RawFundingEntry>().AnyAsync(x => x.ClubId == 0 && x.CampusCode == campus && x.SemesterId == semester
+            && x.Kind == "POOL_TRANSFER_IN", ct);
+
     private static async Task<Scope> Access(int clubId, string? campus, HttpContext http, CancellationToken ct)
     {
         var actorId = http.User.GetUserId();
@@ -66,23 +72,27 @@ public static class RawFundingEndpoints
     private static async Task<IResult> Read(int clubId, string semesterId, string? campus, int? page, AdminDbContext db, HttpContext http, CancellationToken ct)
     {
         var scope = await Access(clubId, campus, http, ct); var semester = await Semester(db, semesterId, ct);
-        var account = await db.Set<RawFundingAccount>().AsNoTracking().SingleOrDefaultAsync(x => x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode, ct);
+        var shared = await UsesCampusPool(db, scope.Campus, semester.SemesterCode, ct);
+        var accountClubId = shared ? 0 : clubId;
+        var canReadLedger = accountClubId == clubId;
+        var account = await db.Set<RawFundingAccount>().AsNoTracking().SingleOrDefaultAsync(x => x.ClubId == accountClubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode, ct);
         if (account is not null) await Reconcile(db, account, ct);
         var current = page ?? 1; Require(current is >= 1 and <= 100000, "INVALID_PAGINATION", "Use page 1–100000.", 400);
-        var query = db.Set<RawFundingEntry>().AsNoTracking().Where(x => x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode);
+        var query = db.Set<RawFundingEntry>().AsNoTracking().Where(x => canReadLedger && x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode);
         var total = await query.CountAsync(ct);
         var entries = await query.OrderByDescending(x => x.RecordedAt).ThenBy(x => x.Id).Skip((current - 1) * 20).Take(20).ToListAsync(ct);
-        var reservationQuery = db.Set<RawFundingReservation>().AsNoTracking().Where(x => x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode);
+        var reservationQuery = db.Set<RawFundingReservation>().AsNoTracking().Where(x => canReadLedger && x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode);
         var reservationTotal = await reservationQuery.CountAsync(ct);
         var reservations = await reservationQuery
             .OrderByDescending(x => x.ReservedAt).Skip((current - 1) * 20).Take(20).ToListAsync(ct);
         return Results.Ok(new
         {
-            clubId, scope.Campus, semesterId = semester.SemesterCode, version = account?.Version ?? Guid.Empty,
+            clubId, scope.Campus, semesterId = semester.SemesterCode, version = canReadLedger ? account?.Version ?? Guid.Empty : Guid.Empty,
+            poolScope = shared ? "CAMPUS_SHARED" : clubId == 0 ? "CAMPUS_ACTIVITIES" : "CLUB",
             granted = account?.Granted ?? 0, available = account?.Available ?? 0, reserved = account?.Reserved ?? 0, spent = account?.Spent ?? 0,
             entries = entries.Select(x => new { x.Id, x.Kind, x.GrantedDelta, x.AvailableDelta, x.ReservedDelta, x.SpentDelta, x.ReservationId, x.ContributionId, x.ExperienceEffectId, x.ActorId, x.RecordedAt, x.Reason }),
             reservations = reservations.Select(x => new { x.Id, x.SourceKey, x.SourceVersion, x.ActivityId, x.PolicyVersion, x.Budget, x.Spent, x.Status, x.Version, x.ReservedAt }),
-            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = scope.Reviewer && scope.OrganizationActive && semester.IsActive, canReconcile = scope.Reviewer, canSettle = scope.Reviewer },
+            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = canReadLedger && scope.Reviewer && scope.OrganizationActive && semester.IsActive, canReconcile = canReadLedger && scope.Reviewer, canSettle = canReadLedger && scope.Reviewer },
             basis = "IMMUTABLE_RAW_LEDGER", unit = "RAW_POINTS"
         });
     }
@@ -99,6 +109,8 @@ public static class RawFundingEndpoints
         {
             var current = await Access(clubId, input.Campus, http, ct); var semester = await Semester(db, input.SemesterId, ct);
             Require(current.Reviewer && current.OrganizationActive && semester.IsActive, "RAW_GRANT_DENIED", "Grants require an active organization, active semester and current campus staff.", 403);
+            Require(clubId == 0 || !await UsesCampusPool(db, current.Campus, semester.SemesterCode, ct),
+                "CAMPUS_RAW_POOL_REQUIRED", "Cấp quỹ điểm vào quỹ tổng campus. CTSV phân bổ khi duyệt từng hoạt động.");
             var account = await db.Set<RawFundingAccount>().SingleOrDefaultAsync(x => x.ClubId == clubId && x.CampusCode == current.Campus && x.SemesterId == semester.SemesterCode, ct);
             Require(input.ExpectedVersion == (account?.Version ?? Guid.Empty), "STALE_RAW_ACCOUNT", "Reload the current raw funding balance.");
             if (account is null) { account = new RawFundingAccount { ClubId = clubId, CampusCode = current.Campus, SemesterId = semester.SemesterCode }; db.Add(account); }
@@ -125,7 +137,8 @@ public static class RawFundingEndpoints
         {
             var policy = await VerifiedExperienceService.PolicyAsync(db, proof.PolicyVersion!.Value, proof.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
             Require(policy is { Scope: "PERIOD" }, "RAW_POLICY_REQUIRED", "Use the approved period policy for this exact semester and environment.");
-            var row = await Reserve(db, proof.ClubId, proof.CampusCode, proof.SemesterId, proof.SourceKey, proof.Version, proof.PolicyVersion.Value, proof.Budget!.Value, scope.Actor.Id, ct);
+            var accountClubId = await UsesCampusPool(db, proof.CampusCode, proof.SemesterId, ct) ? 0 : proof.ClubId;
+            var row = await Reserve(db, accountClubId, proof.CampusCode, proof.SemesterId, proof.SourceKey, proof.Version, proof.PolicyVersion.Value, proof.Budget!.Value, scope.Actor.Id, ct);
             return Results.Ok(new RawFundingReceipt(row.Id, row.ClubId, row.CampusCode, row.SemesterId, row.SourceKey, row.SourceVersion, row.PolicyVersion, row.Budget, row.Status));
         }, ct);
     }
@@ -148,8 +161,8 @@ public static class RawFundingEndpoints
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             await db.Entry(row).ReloadAsync(ct);
-            var current = await Access(row.ClubId, row.CampusCode, http, ct);
-            Require(current.Reviewer && current.OrganizationActive && proof.CreatedBy != current.Actor.Id, "INDEPENDENT_REVIEW_REQUIRED", "Current independent review authority and an active organization are required.", 403);
+            var current = await Access(proof.ClubId, row.CampusCode, http, ct);
+            Require(current.Reviewer && current.OrganizationActive && current.Campus == row.CampusCode && proof.CreatedBy != current.Actor.Id, "INDEPENDENT_REVIEW_REQUIRED", "Current independent review authority and an active organization are required.", 403);
             Require(row.Status == "RESERVED" && row.Version == input.ExpectedVersion && row.Budget + input.Amount <= 1_000_000_000,
                 "STALE_RAW_RESERVATION", "Reload the open raw reservation before changing its budget.");
             var account = await Account(db, row.ClubId, row.CampusCode, row.SemesterId, ct);
@@ -293,7 +306,8 @@ public static class RawFundingEndpoints
         {
             await db.Entry(row).ReloadAsync(ct);
             Require(row.Version == input.ExpectedVersion, "STALE_RAW_RESERVATION", "Reload the raw reservation.");
-            var current = await Access(row.ClubId, row.CampusCode, http, ct); Require(current.Reviewer, "RAW_REVIEW_DENIED", "Current review authority is required.", 403);
+            var current = await Access(proof?.ClubId ?? row.ClubId, row.CampusCode, http, ct);
+            Require(current.Reviewer && current.Campus == row.CampusCode, "RAW_REVIEW_DENIED", "Current review authority is required.", 403);
             if (settle)
             {
                 Require(proof is { ClosingApproved: true, ActivityId: not null } && proof.FundingReservationId == id,
