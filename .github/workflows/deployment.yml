@@ -1,14 +1,10 @@
-name: Observe production recommendation service
+name: Campus launch preflight
 
 on:
   workflow_dispatch:
     inputs:
-      start_existing_mongo:
-        description: Start the existing stopped recommendation Mongo container with its named volume
-        type: boolean
-        default: false
       inventory_demo:
-        description: Count rows with known demo seed provenance and their activity dependencies
+        description: Inspect business schema and bootstrap readiness
         type: boolean
         default: false
 
@@ -21,7 +17,7 @@ concurrency:
 
 jobs:
   observe:
-    if: github.ref == 'refs/heads/ops/recommendation-readonly-20261223'
+    if: github.ref == 'refs/heads/ops/launch-data-20261223'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     environment: production
@@ -29,7 +25,6 @@ jobs:
       - name: Read recommendation runtime status and counts
         uses: appleboy/ssh-action@v1.0.3
         env:
-          START_EXISTING_MONGO: ${{ inputs.start_existing_mongo && 'true' || 'false' }}
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -38,7 +33,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: START_EXISTING_MONGO,INVENTORY_DEMO
+          envs: INVENTORY_DEMO
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -68,207 +63,32 @@ jobs:
             def environment(info):
                 return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
 
-            startup_markers = (
-                'permission denied', 'operation not permitted', 'read-only file system',
-                'no space left', 'no such file', 'invalid argument', 'oci runtime',
-                'address already in use', 'sysctl', 'apparmor', 'seccomp',
-                'tcmalloc', 'kernel version', '6.19', 'avx',
-                'illegal instruction', 'fatal assertion', 'wiredtiger', 'chown',
-                'failed to create shim task', '/data/db', 'restart policy',
-            )
-            def classify(message):
-                content = message.lower()
-                return [marker for marker in startup_markers if marker in content]
+            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
+            media=environment(inspect('clubreporthub-auth'))
+            print(json.dumps(dict(r2=all(media.get('Media__R2__'+x) for x in ['Endpoint','Bucket','AccessKeyId','SecretAccessKey']),standard=media.get('Media__R2__PublicOrigin','').rstrip('/')=='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev',disk=shutil.disk_usage('/').free//1048576)))
+            def sql(query):
+                result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input='SET NOCOUNT ON; SET LOCK_TIMEOUT 5000;\n'+query)
+                for line in result.stdout.splitlines():
+                    line=line.strip()
+                    if line.startswith('{'):print(json.dumps(json.loads(line),ensure_ascii=False))
+                    elif line.startswith('Msg '):print(json.dumps(dict(msg=line[:110])))
+                    elif line.startswith(('Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
+                if result.returncode: raise SystemExit(1)
+            sql(r"""
+            DECLARE @s nvarchar(max)='';
+            SELECT @s+=N'USE '+QUOTENAME(name)+N';
+            SELECT (SELECT DB_NAME() db,t.name t, (SELECT SUM(rows) FROM sys.partitions p WHERE p.object_id=t.object_id AND p.index_id<2) n,
+             (SELECT STRING_AGG(CAST(c.name+IIF(c.is_identity=1,''#'',IIF(c.is_nullable=1,''?'',IIF(c.default_object_id>0,''='','''')))+ '':'' + TYPE_NAME(c.user_type_id)+IIF(c.max_length>0,CAST(c.max_length as varchar),'''') AS nvarchar(max)),'' '') WITHIN GROUP(ORDER BY c.column_id) FROM sys.columns c WHERE c.object_id=t.object_id) cols,
+             (SELECT STRING_AGG(OBJECT_NAME(f.referenced_object_id),'','') FROM sys.foreign_keys f WHERE f.parent_object_id=t.object_id) fk
+            FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM sys.tables t WHERE t.is_ms_shipped=0;
+            ' FROM sys.databases WHERE name like 'ClubReportHub[_]%';
+            EXEC(@s);
+            USE ClubReportHub_Auth;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT u.CampusCode campus,r.Name roleName,COUNT(*) total,SUM(IIF(u.Username LIKE 'fulldemo.%',1,0)) test FROM Users u JOIN UserRoles ur ON ur.UserId=u.Id JOIN Roles r ON r.Id=ur.RoleId WHERE u.IsActive=1 AND u.IsLocked=0 GROUP BY u.CampusCode,r.Name)z;
+            USE ClubReportHub_Admin;
+            SELECT (SELECT SemesterCode semester,IsActive active,StartDate startDate,EndDate endDate FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Semesters;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT r.CampusCode campus,s.SemesterCode roster,COUNT(*) total,SUM(IIF(x.Active=1,1,0)) activeCount FROM SemesterRoster r JOIN SemesterRosterRow x ON x.RevisionId=r.RevisionId JOIN Semesters s ON s.Id=r.SemesterId GROUP BY r.CampusCode,s.SemesterCode)z;
 
-            admin_id = 'clubreporthub-admin'
-            service_id = selected_container('recommendation-service')
-            mongo_id = selected_container('recommendation-mongo')
-            admin, service, mongo = map(inspect, (admin_id, service_id, mongo_id))
 
-            has_expected_volume = any(mount.get('Name') == 'fptux-recommendation-mongo'
-                                      and mount.get('Destination') == '/data/db'
-                                      and mount.get('RW') is True for mount in mongo.get('Mounts', []))
-            if os.environ.get('START_EXISTING_MONGO') == 'true':
-                if mongo.get('State', {}).get('Running') and has_expected_volume:
-                    print(json.dumps({'mongoStart': 'already-running'}))
-                elif has_expected_volume and mongo.get('State', {}).get('Status') == 'exited':
-                    attempt = run('docker', 'start', mongo_id)
-                    print(json.dumps({'mongoStart': 'started' if attempt.returncode == 0 else 'failed',
-                                      'exit': attempt.returncode, 'errorMarkers': classify(attempt.stderr)}))
-                    for _ in range(12):
-                        mongo = inspect(mongo_id)
-                        state = mongo.get('State', {})
-                        if state.get('Health', {}).get('Status') == 'healthy' or state.get('Status') == 'exited':
-                            break
-                        time.sleep(5)
-                else:
-                    print(json.dumps({'mongoStart': 'skipped-unexpected-state-or-volume'}))
-            for name, info in (('admin', admin), ('recommendation', service), ('mongo', mongo)):
-                state = info.get('State', {})
-                print(json.dumps({'container': name, 'present': bool(info), 'status': state.get('Status'),
-                                  'healthy': state.get('Health', {}).get('Status'),
-                                  'oom': state.get('OOMKilled'), 'restarts': info.get('RestartCount'),
-                                  'image': info.get('Config', {}).get('Image'),
-                                  'exit': state.get('ExitCode'), 'stateErrorPresent': bool(state.get('Error')),
-                                  'finishedAt': state.get('FinishedAt'),
-                                  'stateErrorMarkers': classify(state.get('Error') or '')}))
-            print(json.dumps({'kernelRelease': platform.release(),
-                              'arch': platform.machine(),
-                              'stableMongoDataVolume': any(mount.get('Name') == 'fptux-recommendation-mongo'
-                                                           and mount.get('Destination') == '/data/db'
-                                                           for mount in mongo.get('Mounts', []))}))
-
-            admin_env = environment(admin)
-            service_env = environment(service)
-            admin_token = admin_env.get('Recommendation__Token', '')
-            service_token = service_env.get('RECOMMENDATION_TOKEN', '')
-            admin_networks = admin.get('NetworkSettings', {}).get('Networks') or {}
-            service_networks = service.get('NetworkSettings', {}).get('Networks') or {}
-            print(json.dumps({
-                'enabled': admin_env.get('Recommendation__Enabled', '').lower() == 'true',
-                'expectedBaseUrl': admin_env.get('Recommendation__BaseUrl') == 'http://recommendation-service:8080/',
-                'tokenPresentOnBoth': min(len(admin_token), len(service_token)) >= 32,
-                'tokenMatches': bool(admin_token) and admin_token == service_token,
-                'sharedApiNetwork': bool(set(admin_networks) & set(service_networks)),
-                'diskAvailableMiB': shutil.disk_usage('/').free // (1024 * 1024),
-            }))
-
-            markers = {
-                'admin': ('Recommendation source reconciliation failed', 'One recommendation feed failed',
-                          'Recommendation request failed', 'Name or service not known', 'Connection refused',
-                          'Connection timed out', 'response status code 401', 'response status code 403'),
-                'recommendation': ('ServerSelectionTimeoutError', 'Authentication failed', 'OperationFailure',
-                                   'Connection refused', 'Worker iteration failed', 'No space left on device',
-                                   'Out of memory', 'cannot allocate memory', 'Broken pipe'),
-                'mongo': ('Authentication failed', 'No space left on device', 'Permission denied',
-                          'InterruptedAtShutdown', 'WiredTiger error', 'WT_PANIC'),
-            }
-            for label, container in (('admin', admin_id), ('recommendation', service_id), ('mongo', mongo_id)):
-                if container:
-                    logs = run('docker', 'logs', '--since', '2h', '--tail', '1800', container)
-                    bounded = (logs.stdout + logs.stderr).lower()
-                    print(json.dumps({'logMarkers': label, 'counts': {
-                        marker: bounded.count(marker.lower()) for marker in markers[label]
-                    }}))
-            if mongo_id:
-                recent = run('docker', 'logs', '--tail', '150', mongo_id)
-                raw = recent.stdout + recent.stderr
-                event_ids = collections.Counter()
-                for line in raw.splitlines():
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if event.get('s') in ('F', 'E') and isinstance(event.get('id'), int):
-                        event_ids[event['id']] += 1
-                image = mongo.get('Image')
-                meta = run('docker', 'image', 'inspect', image) if image else None
-                image_env = environment(json.loads(meta.stdout)[0]) if meta and meta.returncode == 0 else {}
-                mongo_version = image_env.get('MONGO_VERSION')
-                print(json.dumps({'mongoLogLines': len(raw.splitlines()), 'mongoLogStartupMarkers': classify(raw),
-                                  'mongoLogErrorIds': dict(event_ids), 'mongoVersion': mongo_version}))
-
-            if service.get('State', {}).get('Running'):
-                probe = """
-            import json
-            import os
-            from datetime import datetime, timezone
-            from urllib.error import HTTPError
-            from urllib.request import Request, urlopen
-            from pymongo import MongoClient
-
-            def endpoint(path, authenticated=False):
-                headers = {'X-Recommendation-Token': os.environ['RECOMMENDATION_TOKEN']} if authenticated else {}
-                try:
-                    with urlopen(Request('http://127.0.0.1:8080' + path, headers=headers), timeout=8) as response:
-                        data = json.load(response)
-                        state = data.get('status')
-                        print(json.dumps({'probe': path.split('?')[0], 'http': response.status,
-                                          'state': state if state in ('READY','PARTIAL','MISSING','PENDING','STALE','ready','ok') else None}))
-                except HTTPError as error:
-                    print(json.dumps({'probe': path.split('?')[0], 'http': error.code}))
-                except Exception as error:
-                    print(json.dumps({'probe': path.split('?')[0], 'errorType': type(error).__name__}))
-
-            endpoint('/health/ready')
-            endpoint('/internal/recommendations/users/2147483647?semesterId=SMOKE-PROBE&type=clubs', True)
-            try:
-                with MongoClient(os.environ['MONGODB_URI'], serverSelectionTimeoutMS=4000, timeoutMS=6000) as client:
-                    client.admin.command('ping')
-                    collection = client[os.environ.get('MONGODB_DATABASE', 'recommendation')].recommendations
-                    now = datetime.now(timezone.utc)
-                    filters = {
-                        'dirty': {'dirty': True}, 'needsFeed': {'needsFeed': True},
-                        'fresh': {'dirty': False, 'resultExpiresAt': {'$gt': now}},
-                        'expiredResult': {'resultExpiresAt': {'$lte': now}},
-                        'seedSmoke': {'userId': 2147483647, 'semesterId': {'$regex': '^SMOKE-'}},
-                    }
-                    print(json.dumps({'mongoPing': True, 'documentsEstimate': collection.estimated_document_count(),
-                                      'counts': {name: collection.count_documents(query, maxTimeMS=3000)
-                                                 for name, query in filters.items()}}))
-            except Exception as error:
-                print(json.dumps({'mongoProbeErrorType': type(error).__name__}))
-            """
-                import textwrap
-                response = run('docker', 'exec', '-i', service_id, 'python', '-B', '-',
-                               input=textwrap.dedent(probe))
-                for line in response.stdout.splitlines():
-                    try:
-                        print(json.dumps(json.loads(line)))
-                    except json.JSONDecodeError:
-                        continue
-                if response.returncode:
-                    print(json.dumps({'serviceProbeExit': response.returncode}))
-            if os.environ.get('INVENTORY_DEMO') == 'true':
-                inventory = """
-            SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 3000;
-            WITH marker_reports AS (
-                SELECT Id FROM ClubReportHub_Report.dbo.Reports WHERE SeedKey IS NOT NULL
-            ), marked_activities AS (
-                SELECT a.Id, a.SourceReportId, CASE
-                    WHEN LEFT(a.Title, 7) = N'[DEMO] ' AND a.Description = N'Dữ liệu demo cho bộ lọc tag và đặt tài nguyên.'
-                        THEN 'BOOKING_TAG_SEED' ELSE 'REPORT_SEED_KEY' END AS Provenance
-                FROM ClubReportHub_Activity.dbo.Activities a
-                WHERE (LEFT(a.Title, 7) = N'[DEMO] ' AND a.Description = N'Dữ liệu demo cho bộ lọc tag và đặt tài nguyên.')
-                   OR EXISTS (SELECT 1 FROM marker_reports r WHERE r.Id = a.SourceReportId)
-            ), seeded_memberships AS (
-                SELECT m.Id, m.UserId FROM ClubReportHub_Club.dbo.ClubMemberships m
-                WHERE JSON_VALUE(CASE WHEN ISJSON(m.AdditionalInfoJson) = 1 THEN m.AdditionalInfoJson ELSE '{}' END, '$.source') = 'DEMO_DATASET'
-            )
-            SELECT
-                (SELECT COUNT(*) FROM marker_reports) AS reportsWithSeedKey,
-                (SELECT COUNT(*) FROM seeded_memberships) AS membershipsWithDemoDataset,
-                (SELECT COUNT(DISTINCT UserId) FROM seeded_memberships) AS usersLinkedToSeededMemberships,
-                (SELECT COUNT(*) FROM marked_activities) AS activitiesWithSeedEvidence,
-                (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Sessions s
-                    JOIN marked_activities a ON a.Id = s.ActivityId) AS sessionsLinkedToMarkedActivities,
-                (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p
-                    JOIN marked_activities a ON a.Id = p.ActivityId
-                    WHERE NOT EXISTS (SELECT 1 FROM seeded_memberships m WHERE m.UserId = p.UserId)) AS participantsWithoutDemoMembershipMarker,
-                JSON_QUERY((
-                    SELECT a.Id AS activityId, a.SourceReportId AS sourceReportId, a.Provenance AS provenance,
-                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Sessions s WHERE s.ActivityId = a.Id) AS sessions,
-                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p WHERE p.ActivityId = a.Id) AS participants,
-                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p WHERE p.ActivityId = a.Id
-                            AND NOT EXISTS (SELECT 1 FROM seeded_memberships m WHERE m.UserId = p.UserId)) AS participantsWithoutDemoMarker
-                    FROM marked_activities a
-                    ORDER BY a.Id
-                    FOR JSON PATH
-                )) AS activityCandidates
-            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
-            """
-                result = run('docker', 'exec', '-i', 'clubreporthub-sqlserver', 'sh', '-c',
-                             'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 4096',
-                             input=inventory)
-                try:
-                    output = ''.join(line.strip() for line in result.stdout.splitlines())
-                    payload = output[output.index('{'):output.rindex('}')+1]
-                    data = json.loads(payload) if result.returncode == 0 else None
-                except ValueError:
-                    data = None
-                if isinstance(data, dict):
-                    print(json.dumps({'sqlSeedInventory': data}))
-                else:
-                    print(json.dumps({'sqlSeedInventoryExit': result.returncode, 'validJson': False}))
+            """)
             PY
