@@ -1,10 +1,10 @@
-name: HCM discovery
+name: HCM rehearsal cleanup
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Add discovery clicks for six HCM demo students and verify feed
+        description: Remove only 8 isolated LaunchCheck26 test copies and verify HCM
         type: boolean
         default: false
 
@@ -80,21 +80,25 @@ jobs:
                 if result.returncode: raise SystemExit(1)
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
-            USE ClubReportHub_Admin;
-            SET XACT_ABORT ON;
-            SET QUOTED_IDENTIFIER ON;
-            BEGIN TRANSACTION;
-            DECLARE @choices TABLE (num int,code varchar(24),offsetDays int);
-            INSERT @choices VALUES(80,'HCM-MEC',1),(80,'HCM-FAC',2),(80,'HCM-CSG',3),(79,'HCM-HNF',1),(79,'HCM-FIA',2),(78,'HCM-FFC',1),(78,'HCM-FBC',2),(77,'HCM-SITI',1),(77,'FPT-VOL',2),(76,'HCM-JSC',1),(76,'HCM-FPS',2),(75,'HCM-BEC',1),(75,'HCM-HNF',2);
-            INSERT DiscoveryInteractions(UserId,EventId,EntityKind,EntityId,Action,OccurredAtUtc,TagIdsJson)
-            SELECT u.Id,NEWID(),'club',c.Id,'click',DATEADD(day,-d.offsetDays,SYSUTCDATETIME()),
-            CONCAT('["experience:',JSON_VALUE(c.TagSelectionJson,'$.experience[0]'),'","custom:',LOWER(CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varchar(200),UPPER(JSON_VALUE(c.TagSelectionJson,'$.custom[0]')) COLLATE Latin1_General_100_BIN2_UTF8)),2)),'"]')
-            FROM @choices d JOIN ClubReportHub_Auth.dbo.Users u ON u.Username=CONCAT('fulldemo.student0',d.num) AND u.CampusCode='HCM'
-            JOIN ClubReportHub_Club.dbo.Clubs c ON c.Code=d.code AND c.CampusCode='HCM' AND c.CoverImageUrl LIKE '%/campus/hcm/launch-261223/%'
-            WHERE NOT EXISTS(SELECT 1 FROM DiscoveryInteractions x WHERE x.UserId=u.Id AND x.EntityKind='club' AND x.EntityId=c.Id AND x.Action='click');
-            IF EXISTS(SELECT 1 FROM DiscoveryInteractions x JOIN ClubReportHub_Auth.dbo.Users u ON x.UserId=u.Id WHERE u.Username LIKE 'fulldemo.student0%' AND u.CampusCode='HCM' AND ISJSON(x.TagIdsJson)<>1) THROW 51000,'Launch: bad tag data',1;
-            COMMIT;
-            SELECT (SELECT COUNT(*) demoEngagement, COUNT(DISTINCT x.UserId) demoStudents FROM DiscoveryInteractions x JOIN ClubReportHub_Auth.dbo.Users u ON x.UserId=u.Id WHERE u.Username LIKE 'fulldemo.student0%' AND u.CampusCode='HCM' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            USE master;
+            IF (SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM')<>33 OR (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Activities)<>34 THROW 51000,'Launch: stop before temporary cleanup',1;
+            IF DB_ID('LaunchCheck26_Activity') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Activity' AND bs.database_name='ClubReportHub_Activity' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Activity') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Activity_'))<>'/var/opt/mssql/data/LaunchCheck26_Activity_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Admin') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Admin' AND bs.database_name='ClubReportHub_Admin' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Admin') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Admin_'))<>'/var/opt/mssql/data/LaunchCheck26_Admin_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Auth') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Auth' AND bs.database_name='ClubReportHub_Auth' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Auth') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Auth_'))<>'/var/opt/mssql/data/LaunchCheck26_Auth_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Club') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Club' AND bs.database_name='ClubReportHub_Club' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Club') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Club_'))<>'/var/opt/mssql/data/LaunchCheck26_Club_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Export') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Export' AND bs.database_name='ClubReportHub_Export' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Export') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Export_'))<>'/var/opt/mssql/data/LaunchCheck26_Export_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Finance') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Finance' AND bs.database_name='ClubReportHub_Finance' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Finance') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Finance_'))<>'/var/opt/mssql/data/LaunchCheck26_Finance_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Notification') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Notification' AND bs.database_name='ClubReportHub_Notification' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Notification') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Notification_'))<>'/var/opt/mssql/data/LaunchCheck26_Notification_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            IF DB_ID('LaunchCheck26_Report') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Report' AND bs.database_name='ClubReportHub_Report' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Report') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Report_'))<>'/var/opt/mssql/data/LaunchCheck26_Report_') THROW 51000,'Launch: unexpected rehearsal database',1;
+            DROP DATABASE [LaunchCheck26_Activity];
+            DROP DATABASE [LaunchCheck26_Admin];
+            DROP DATABASE [LaunchCheck26_Auth];
+            DROP DATABASE [LaunchCheck26_Club];
+            DROP DATABASE [LaunchCheck26_Export];
+            DROP DATABASE [LaunchCheck26_Finance];
+            DROP DATABASE [LaunchCheck26_Notification];
+            DROP DATABASE [LaunchCheck26_Report];
+            SELECT (SELECT COUNT(*) remainingRehearsalDBs FROM sys.databases WHERE name LIKE 'LaunchCheck26[_]%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Club;
             SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) clubs FROM Clubs GROUP BY CampusCode) z;
             SELECT (SELECT Code clubCode,CampusCode campus,(SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND a.ClubId=c.Id AND u.CampusCode<>c.CampusCode) otherCampusManagers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE Code IN('BB','6AP','FPT-TECH','FPT-AI','FPT-VOL','CLBTEST1','YUGIOHCLUB');
