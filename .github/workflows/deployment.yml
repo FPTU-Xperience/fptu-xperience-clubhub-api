@@ -167,14 +167,15 @@ jobs:
                 THROW 51000,'Seed: validation failed for new semester configuration',1;
 
             INSERT AuditRecords(Id,ActorSubjectId,ActorRolesJson,Action,ResourceType,ResourceId,CorrelationId,TimestampUtc,Outcome,MetadataJson)
-            SELECT NEWID(),'SYSTEM','[]','BOOTSTRAP_SEMESTER','Semester',@next,'launch-hcm-spring2027',@now,'SUCCESS',
-             (SELECT @previous sourceSemester,@campus campus,@fundingCount rawFundingAccounts,@rosterCount activeRosterRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT NEWID(),'SYSTEM','[]','BOOTSTRAP_SEMESTER','Semester',@next,'launch-hcm-spring2027',@now,'SUCCEEDED',
+             (SELECT @previous sourceSemester,@campus campus,CONVERT(varchar(12),@fundingCount) rawFundingAccounts,
+              CONVERT(varchar(12),@rosterCount) activeRosterRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             SELECT (SELECT @next semester,@starts starts,@ends ends,CAST(0 AS bit) active,@rosterCount activeRosterRows,
              @fundingCount rawFundingAccounts,(SELECT SUM(grantAmount) FROM #funding) openingRawPoints,
-             (SELECT COUNT(*) FROM #policies) policyVersions,CONVERT(date,@ends) reportDeadline,'rehearsal' mode
+             (SELECT COUNT(*) FROM #policies) policyVersions,CONVERT(date,@ends) reportDeadline,'commit' mode
              FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            ROLLBACK TRANSACTION;
+            COMMIT TRANSACTION;
             SELECT (SELECT @@TRANCOUNT openTransactions,COUNT(*) semesterRows FROM Semesters WHERE SemesterCode=@next FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
