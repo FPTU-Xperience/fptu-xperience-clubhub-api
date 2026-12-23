@@ -1,10 +1,10 @@
-name: Check student demo aliases
+name: Synchronize student demo email aliases
 
 on:
   workflow_dispatch:
     inputs:
-      inventory_demo:
-        description: Check scoped student aliases with current roster
+      apply_aliases:
+        description: Update exactly 87 confirmed demo emails with current roster and memberships
         type: boolean
         default: false
 
@@ -25,7 +25,7 @@ jobs:
       - name: Compare demo profiles and current roster
         uses: appleboy/ssh-action@v1.0.3
         env:
-          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
+          INVENTORY_DEMO: ${{ inputs.apply_aliases && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -75,7 +75,7 @@ jobs:
             SET XACT_ABORT ON;
             SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
             BEGIN TRANSACTION;
-            SELECT Id, Username,CampusCode, Email,SecurityVersion,IsActive,IsLocked,GoogleSubject INTO #original FROM dbo.Users WITH(UPDLOCK,HOLDLOCK);
+            SELECT Id, Username,CampusCode, Email,PasswordHash,SecurityVersion,IsActive,IsLocked,GoogleSubject INTO #original FROM dbo.Users WITH(UPDLOCK,HOLDLOCK);
             SELECT u.Id,u.Username,u.CampusCode,RIGHT(u.Username,3) AS num,CASE
             WHEN u.IsActive=0 OR u.IsLocked=1 THEN 'inactive'
             WHEN u.GoogleSubject IS NOT NULL THEN 'google'
@@ -96,9 +96,127 @@ jobs:
             JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=r.RevisionId AND ro.CampusCode=r.CampusCode
             JOIN ClubReportHub_Admin.dbo.Semesters se ON se.Id=ro.SemesterId AND se.IsActive=1 WHERE s.scope='student';
             IF (SELECT COUNT(*) FROM #eligible)<>87 OR (SELECT COUNT(DISTINCT uid) FROM #eligible)<>87 THROW 51000,'Roster: account linkage changed',1;
-
-            SELECT (SELECT e.num seq,e.campus campus,u.FullName person,p.DisplayName display FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM #eligible e JOIN Users u ON u.Id=e.uid LEFT JOIN UserProfiles p ON p.UserId=u.Id ORDER BY e.num;
-            ROLLBACK;
+            CREATE TABLE #aliases(num varchar(3) PRIMARY KEY,mail nvarchar(200) COLLATE DATABASE_DEFAULT NOT NULL UNIQUE);
+            INSERT #aliases(num,mail) VALUES
+            ('004','pham.minh.anh.demo004@fpt.edu.vn'),
+            ('005','hoang.minh.anh.demo005@fpt.edu.vn'),
+            ('007','dang.minh.anh.demo007@fpt.edu.vn'),
+            ('008','bui.minh.anh.demo008@fpt.edu.vn'),
+            ('009','do.minh.anh.demo009@fpt.edu.vn'),
+            ('010','ho.minh.anh.demo010@fpt.edu.vn'),
+            ('012','tran.quang.huy.demo012@fpt.edu.vn'),
+            ('013','le.quang.huy.demo013@fpt.edu.vn'),
+            ('014','pham.quang.huy.demo014@fpt.edu.vn'),
+            ('015','hoang.quang.huy.demo015@fpt.edu.vn'),
+            ('017','dang.quang.huy.demo017@fpt.edu.vn'),
+            ('018','bui.quang.huy.demo018@fpt.edu.vn'),
+            ('019','do.quang.huy.demo019@fpt.edu.vn'),
+            ('020','ho.quang.huy.demo020@fpt.edu.vn'),
+            ('022','tran.thao.linh.demo022@fpt.edu.vn'),
+            ('023','le.thao.linh.demo023@fpt.edu.vn'),
+            ('024','pham.thao.linh.demo024@fpt.edu.vn'),
+            ('025','hoang.thao.linh.demo025@fpt.edu.vn'),
+            ('027','dang.thao.linh.demo027@fpt.edu.vn'),
+            ('028','bui.thao.linh.demo028@fpt.edu.vn'),
+            ('029','do.thao.linh.demo029@fpt.edu.vn'),
+            ('030','ho.thao.linh.demo030@fpt.edu.vn'),
+            ('032','tran.duc.duy.demo032@fpt.edu.vn'),
+            ('033','le.duc.duy.demo033@fpt.edu.vn'),
+            ('034','pham.duc.duy.demo034@fpt.edu.vn'),
+            ('035','hoang.duc.duy.demo035@fpt.edu.vn'),
+            ('037','dang.duc.duy.demo037@fpt.edu.vn'),
+            ('038','bui.duc.duy.demo038@fpt.edu.vn'),
+            ('039','do.duc.duy.demo039@fpt.edu.vn'),
+            ('040','ho.duc.duy.demo040@fpt.edu.vn'),
+            ('041','nguyen.khanh.vy.demo041@fpt.edu.vn'),
+            ('042','tran.khanh.vy.demo042@fpt.edu.vn'),
+            ('043','le.khanh.vy.demo043@fpt.edu.vn'),
+            ('044','pham.khanh.vy.demo044@fpt.edu.vn'),
+            ('045','hoang.khanh.vy.demo045@fpt.edu.vn'),
+            ('046','vu.khanh.vy.demo046@fpt.edu.vn'),
+            ('047','dang.khanh.vy.demo047@fpt.edu.vn'),
+            ('048','bui.khanh.vy.demo048@fpt.edu.vn'),
+            ('049','do.khanh.vy.demo049@fpt.edu.vn'),
+            ('050','ho.khanh.vy.demo050@fpt.edu.vn'),
+            ('051','nguyen.gia.bao.demo051@fpt.edu.vn'),
+            ('052','tran.gia.bao.demo052@fpt.edu.vn'),
+            ('053','le.gia.bao.demo053@fpt.edu.vn'),
+            ('054','pham.gia.bao.demo054@fpt.edu.vn'),
+            ('055','hoang.gia.bao.demo055@fpt.edu.vn'),
+            ('056','vu.gia.bao.demo056@fpt.edu.vn'),
+            ('057','dang.gia.bao.demo057@fpt.edu.vn'),
+            ('058','bui.gia.bao.demo058@fpt.edu.vn'),
+            ('059','do.gia.bao.demo059@fpt.edu.vn'),
+            ('060','ho.gia.bao.demo060@fpt.edu.vn'),
+            ('063','le.ha.my.demo063@fpt.edu.vn'),
+            ('064','pham.ha.my.demo064@fpt.edu.vn'),
+            ('065','hoang.ha.my.demo065@fpt.edu.vn'),
+            ('066','vu.ha.my.demo066@fpt.edu.vn'),
+            ('067','dang.ha.my.demo067@fpt.edu.vn'),
+            ('068','bui.ha.my.demo068@fpt.edu.vn'),
+            ('069','do.ha.my.demo069@fpt.edu.vn'),
+            ('070','ho.ha.my.demo070@fpt.edu.vn'),
+            ('071','nguyen.tuan.kiet.demo071@fpt.edu.vn'),
+            ('072','tran.tuan.kiet.demo072@fpt.edu.vn'),
+            ('073','le.tuan.kiet.demo073@fpt.edu.vn'),
+            ('074','pham.tuan.kiet.demo074@fpt.edu.vn'),
+            ('075','hoang.tuan.kiet.demo075@fpt.edu.vn'),
+            ('076','vu.tuan.kiet.demo076@fpt.edu.vn'),
+            ('077','dang.tuan.kiet.demo077@fpt.edu.vn'),
+            ('078','bui.tuan.kiet.demo078@fpt.edu.vn'),
+            ('079','do.tuan.kiet.demo079@fpt.edu.vn'),
+            ('080','ho.tuan.kiet.demo080@fpt.edu.vn'),
+            ('082','tran.ngoc.mai.demo082@fpt.edu.vn'),
+            ('083','le.ngoc.mai.demo083@fpt.edu.vn'),
+            ('084','pham.ngoc.mai.demo084@fpt.edu.vn'),
+            ('085','hoang.ngoc.mai.demo085@fpt.edu.vn'),
+            ('086','vu.ngoc.mai.demo086@fpt.edu.vn'),
+            ('087','dang.ngoc.mai.demo087@fpt.edu.vn'),
+            ('088','bui.ngoc.mai.demo088@fpt.edu.vn'),
+            ('089','do.ngoc.mai.demo089@fpt.edu.vn'),
+            ('090','ho.ngoc.mai.demo090@fpt.edu.vn'),
+            ('091','nguyen.nhat.minh.demo091@fpt.edu.vn'),
+            ('092','tran.nhat.minh.demo092@fpt.edu.vn'),
+            ('093','le.nhat.minh.demo093@fpt.edu.vn'),
+            ('094','pham.nhat.minh.demo094@fpt.edu.vn'),
+            ('095','hoang.nhat.minh.demo095@fpt.edu.vn'),
+            ('096','vu.nhat.minh.demo096@fpt.edu.vn'),
+            ('097','dang.nhat.minh.demo097@fpt.edu.vn'),
+            ('098','bui.nhat.minh.demo098@fpt.edu.vn'),
+            ('099','do.nhat.minh.demo099@fpt.edu.vn'),
+            ('100','ho.nhat.minh.demo100@fpt.edu.vn');
+            IF (SELECT COUNT(*) FROM #aliases)<>87 OR EXISTS(SELECT num FROM #eligible EXCEPT SELECT num FROM #aliases)
+             OR EXISTS(SELECT 1 FROM #aliases a JOIN Users u ON u.Email=a.mail OR u.Username=a.mail)
+             OR EXISTS(SELECT 1 FROM #aliases a JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.Email=a.mail)
+             OR EXISTS(SELECT 1 FROM #aliases a WHERE a.mail NOT LIKE CONCAT('%.demo',a.num,'@fpt.edu.vn') OR LEN(a.mail)>75)
+            THROW 51000,'Roster: alias collision or scope mismatch',1;
+            SELECT e.*,a.mail INTO #mapping FROM #eligible e JOIN #aliases a ON a.num=e.num;
+            SELECT ro.Id headerId,ro.RevisionId prev,NEWID() nextRev,NEWID() ver INTO #versions FROM ClubReportHub_Admin.dbo.SemesterRoster ro WHERE ro.RevisionId IN(SELECT rev FROM #mapping);
+            IF (SELECT COUNT(*) FROM #versions)<>3 THROW 51000,'Roster: expected three active campus rosters',1;
+            INSERT ClubReportHub_Admin.dbo.SemesterRosterRevision(Id,RosterId,Version,SourceRevisionId,Source,ActorId,ImportedAt)
+            SELECT nextRev,headerId,ver,prev,'DEMO_EMAIL_SYNC',0,SYSUTCDATETIME() FROM #versions;
+            INSERT ClubReportHub_Admin.dbo.SemesterRosterRow(RevisionId,UserId,Email,StudentCode,CampusCode,Active)
+            SELECT v.nextRev,r.UserId,COALESCE(m.mail,r.Email),r.StudentCode,r.CampusCode,r.Active FROM ClubReportHub_Admin.dbo.SemesterRosterRow r JOIN #versions v ON v.prev=r.RevisionId LEFT JOIN #mapping m ON m.rid=r.Id;
+            DECLARE @roster int=@@ROWCOUNT,@members int,@tokens int;
+            IF @roster<>(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow r JOIN #versions v ON r.RevisionId=v.prev)
+            THROW 51000,'Roster: wrong revision size',1;
+            UPDATE r SET r.RevisionId=v.nextRev,r.Version=v.ver FROM ClubReportHub_Admin.dbo.SemesterRoster r JOIN #versions v ON r.Id=v.headerId AND r.RevisionId=v.prev;
+            IF @@ROWCOUNT<>3 THROW 51000,'Roster: concurrency conflict',1;
+            UPDATE m SET m.Email=a.mail,m.ConcurrencyToken=NEWID() FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #mapping a ON a.uid=m.UserId AND a.oldEmail=m.Email WHERE m.IsDeleted=0;
+            SET @members=@@ROWCOUNT;
+            UPDATE t SET RevokedAtUtc=SYSUTCDATETIME(),RevokedByIp=NULL FROM RefreshTokens t JOIN #mapping a ON a.uid=t.UserId WHERE t.RevokedAtUtc IS NULL;
+            SET @tokens=@@ROWCOUNT;
+            UPDATE u SET u.Email=a.mail,u.SecurityVersion=u.SecurityVersion+1 FROM Users u JOIN #mapping a ON u.Id=a.uid AND a.oldEmail=u.Email;
+            IF @@ROWCOUNT<>87 THROW 51000,'Roster: unexpected user count',1;
+            IF (SELECT COUNT(*) FROM #mapping a JOIN Users u ON u.Id=a.uid AND u.Email=a.mail JOIN #versions v ON v.prev=a.rev
+             JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=v.nextRev AND ro.Version=v.ver
+             JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=ro.RevisionId AND r.UserId=u.Id AND r.Email=u.Email AND r.CampusCode=u.CampusCode AND r.Active=1)<>87
+             OR EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #mapping a ON a.uid=m.UserId AND m.Email=a.oldEmail WHERE m.IsDeleted=0)
+             OR EXISTS(SELECT Id,Username,PasswordHash COLLATE Latin1_General_100_BIN2,GoogleSubject,CampusCode,IsActive,IsLocked FROM #original EXCEPT SELECT Id,Username,PasswordHash COLLATE Latin1_General_100_BIN2,GoogleSubject,CampusCode,IsActive,IsLocked FROM Users)
+             OR EXISTS(SELECT Id,Email,SecurityVersion FROM #original WHERE Id NOT IN (SELECT uid FROM #mapping) EXCEPT SELECT Id,Email,SecurityVersion FROM Users)
+            THROW 51000,'Roster: reconciliation failed',1;
+            COMMIT TRANSACTION;
+            SELECT (SELECT @roster rosterRows,@members syncedMemberships,@tokens revoked,@@TRANCOUNT transactions,(SELECT COUNT(*) FROM #mapping a JOIN Users u ON u.Id=a.uid AND u.Email=a.mail) changedEmails FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             ''')
             PY
