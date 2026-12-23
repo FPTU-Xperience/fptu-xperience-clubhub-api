@@ -52,6 +52,13 @@ jobs:
             query=r'''
             USE ClubReportHub_Activity;
             SET XACT_ABORT ON;
+            SET QUOTED_IDENTIFIER ON;
+            SET ANSI_NULLS ON;
+            SET ANSI_PADDING ON;
+            SET ANSI_WARNINGS ON;
+            SET CONCAT_NULL_YIELDS_NULL ON;
+            SET ARITHABORT ON;
+            SET NUMERIC_ROUNDABORT OFF;
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 8000;
             SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
@@ -105,7 +112,7 @@ jobs:
             IF @@ROWCOUNT<>68 THROW 51000,'Seed: incomplete old galleries',1;
             IF EXISTS(SELECT 1 FROM Activities a JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM' WHERE a.CoverImageUrl IS NULL OR a.CoverImageUrl=c.CoverImageUrl OR (SELECT COUNT(*) FROM ActivityResource r WHERE r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL) NOT BETWEEN 2 AND 3)
             THROW 51000,'Seed: a club activity still shares its club cover or lacks gallery images',1;
-            COMMIT TRANSACTION;
+            ROLLBACK TRANSACTION;
             SELECT (SELECT COUNT(*) activities,(SELECT COUNT(*) FROM ActivityResource WHERE Kind='MEDIA' AND DetachedAtUtc IS NULL) galleryImages,@@TRANCOUNT transactions FROM Activities FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
