@@ -52,131 +52,42 @@ jobs:
             query=r'''
             USE ClubReportHub_Admin;
             SET NOCOUNT ON;
-            SET XACT_ABORT ON;
             SET LOCK_TIMEOUT 8000;
-            SET QUOTED_IDENTIFIER ON;
-            SET ANSI_NULLS ON;
-            SET ANSI_PADDING ON;
-            SET ANSI_WARNINGS ON;
-            SET CONCAT_NULL_YIELDS_NULL ON;
-            SET ARITHABORT ON;
-            SET NUMERIC_ROUNDABORT OFF;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            DECLARE @next varchar(40)='SPRING2027',@previous varchar(40)='FALL2026',@campus varchar(40)='HCM';
+            DECLARE @id uniqueidentifier=(SELECT Id FROM Semesters WHERE SemesterCode=@next);
+            IF @id IS NULL THROW 51000,'Seed: expected committed SPRING2027 semester',1;
 
-            DECLARE @now datetimeoffset(7)=SYSUTCDATETIME(),
-             @starts datetimeoffset(7)='2027-01-02T00:00:00+07:00',
-             @ends datetimeoffset(7)='2027-04-30T23:59:59.9999999+07:00',
-             @previous varchar(40)='FALL2026', @next varchar(40)='SPRING2027',
-             @campus varchar(40)='HCM', @semester uniqueidentifier=NEWID(),
-             @roster uniqueidentifier=NEWID(), @revision uniqueidentifier=NEWID(),
-             @rosterVersion uniqueidentifier=NEWID(), @sourceRevision uniqueidentifier,
-             @fundingCount int, @rosterCount int,
-             @reason nvarchar(1000)=N'Khởi tạo quỹ điểm thô HCM kỳ SPRING2027 theo mức cấp đầu kỳ FALL2026.';
-
-            BEGIN TRANSACTION;
-            IF NOT EXISTS(SELECT 1 FROM Semesters WHERE SemesterCode=@previous AND IsActive=1 AND EndDate<@starts)
-            OR EXISTS(SELECT 1 FROM Semesters WHERE SemesterCode=@next OR (StartDate<=@ends AND EndDate>=@starts))
-            OR EXISTS(SELECT 1 FROM RawFundingAccount WHERE SemesterId=@next)
-            OR EXISTS(SELECT 1 FROM ApprovedExperiencePolicies WHERE SemesterId=@next)
-            OR EXISTS(SELECT 1 FROM SemesterBenchmarkConfigs WHERE SemesterCode=@next)
-            OR EXISTS(SELECT 1 FROM ClubReportHub_Report.dbo.ReportingDeadlines WHERE Period=@next)
-                THROW 51000,'Seed: semester preconditions changed or target already exists',1;
-
-            INSERT Semesters(Id,SemesterCode,Label,AcademicYear,StartDate,EndDate,Threshold,XpPerLevel,RankingsEnabled,IsActive,CreatedAtUtc)
-            SELECT @semester,@next,N'Spring 2027',fall.AcademicYear,@starts,@ends,spring.Threshold,spring.XpPerLevel,spring.RankingsEnabled,0,@now
-            FROM Semesters fall CROSS JOIN Semesters spring WHERE fall.SemesterCode=@previous AND spring.SemesterCode='SPRING2026';
-            IF @@ROWCOUNT<>1 THROW 51000,'Seed: spring progression template missing',1;
-
-            SELECT @sourceRevision=h.RevisionId FROM SemesterRoster h JOIN Semesters s ON s.Id=h.SemesterId
-            WHERE s.SemesterCode=@previous AND h.CampusCode=@campus;
-            IF @sourceRevision IS NULL OR NOT EXISTS(SELECT 1 FROM SemesterRosterRow WHERE RevisionId=@sourceRevision AND Active=1)
-            OR EXISTS(SELECT 1 FROM SemesterRosterRow r LEFT JOIN ClubReportHub_Auth.dbo.Users u
-                ON u.Id=r.UserId AND u.CampusCode=@campus AND u.IsActive=1 AND u.IsLocked=0 AND u.Email=r.Email
-                WHERE r.RevisionId=@sourceRevision AND (r.CampusCode<>@campus OR (r.Active=1 AND u.Id IS NULL)))
-                THROW 51000,'Seed: roster source missing, stale or outside HCM',1;
-            INSERT SemesterRoster(Id,SemesterId,CampusCode,Version,RevisionId) VALUES(@roster,@semester,@campus,@rosterVersion,@revision);
-            INSERT SemesterRosterRevision(Id,RosterId,Version,SourceRevisionId,Source,ActorId,ImportedAt)
-            VALUES(@revision,@roster,@rosterVersion,@sourceRevision,'CARRY_FORWARD',0,@now);
-            INSERT SemesterRosterRow(RevisionId,UserId,Email,StudentCode,CampusCode,Active)
-            SELECT @revision,UserId,Email,StudentCode,CampusCode,Active FROM SemesterRosterRow WHERE RevisionId=@sourceRevision;
-            SELECT @rosterCount=COUNT(*) FROM SemesterRosterRow WHERE RevisionId=@revision AND Active=1;
-
-            SELECT b.Id sourceBenchmark,NEWID() nextBenchmark INTO #benchmarks
-            FROM SemesterBenchmarkConfigs b
-            WHERE EXISTS(SELECT 1 FROM ApprovedExperiencePolicies p WHERE p.SemesterId=@previous AND p.Environment='PROJECT'
-                AND p.Scope IN('PERIOD','CUMULATIVE') AND p.BenchmarkId=b.Id);
-            SELECT p.*,m.nextBenchmark,NEWID() nextPolicy INTO #policies
-            FROM ApprovedExperiencePolicies p JOIN #benchmarks m ON m.sourceBenchmark=p.BenchmarkId
-            WHERE p.SemesterId=@previous AND p.Environment='PROJECT' AND p.Scope IN('PERIOD','CUMULATIVE')
-              AND p.ApprovedAt<=@now AND COALESCE(p.EffectiveAt,p.ApprovedAt)<=@now;
-            IF (SELECT COUNT(*) FROM #policies)<>2 OR (SELECT COUNT(DISTINCT Scope) FROM #policies)<>2
-            OR EXISTS(SELECT 1 FROM #policies WHERE JSON_VALUE(SnapshotJson,'$.policy.semesterId')<>@previous
-               OR ISNULL(JSON_VALUE(SnapshotJson,'$.policy.approvalStatus'),'')<>'APPROVED')
-                THROW 51000,'Seed: expected two valid approved source policies',1;
-
-            INSERT SemesterBenchmarkConfigs(Id,Version,ApprovalStatus,Environment,ApprovedByUserId,ApprovedAt,ApprovalBasis,
-             SemesterCode,AcademicYear,IsActive,IsLocked,TauAcademic,TauResearch,TauGlobal,TauCultureSports,TauCommunity,
-             TauEntrepreneurship,TauRealWorldWork,ThresholdStarter,ThresholdPractitioner,ThresholdLeader,MinPillarScoreAllRounder,
-             MinJAllRounder,CreatedAtUtc,CreatedByUserId,CreatedByName)
-            SELECT m.nextBenchmark,NEWID(),'APPROVED',b.Environment,0,@now,
-             N'Kế thừa tham số đã duyệt FALL2026 theo bootstrap TP.HCM.',@next,b.AcademicYear,0,0,
-             b.TauAcademic,b.TauResearch,b.TauGlobal,b.TauCultureSports,b.TauCommunity,b.TauEntrepreneurship,b.TauRealWorldWork,
-             b.ThresholdStarter,b.ThresholdPractitioner,b.ThresholdLeader,b.MinPillarScoreAllRounder,b.MinJAllRounder,@now,0,N'Hệ thống'
-            FROM SemesterBenchmarkConfigs b JOIN #benchmarks m ON m.sourceBenchmark=b.Id;
-
-            INSERT ApprovedExperiencePolicies(Id,BenchmarkId,SemesterId,SnapshotJson,ApprovalBasis,ApprovedBy,ApprovedAt,Environment,Scope,EffectiveAt)
-            SELECT nextPolicy,nextBenchmark,@next,
-             JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(SnapshotJson,
-             '$.policy.policyVersion',LOWER(CONVERT(varchar(36),nextPolicy))),
-             '$.policy.semesterId',@next),
-             '$.policy.startDate',CONVERT(varchar(40),@starts,127)),
-             '$.policy.endDate',CONVERT(varchar(40),@ends,127)),
-             '$.benchmarkId',LOWER(CONVERT(varchar(36),nextBenchmark))),
-             '$.effectiveAt',CONVERT(varchar(40),@starts,127)),
-             CONCAT(N'Bootstrap kế thừa chính sách FALL2026 ',Id),0,@now,Environment,Scope,@starts
-            FROM #policies;
-
-            SELECT c.Id clubId,a.Granted grantAmount INTO #funding
-            FROM ClubReportHub_Club.dbo.Clubs c LEFT JOIN RawFundingAccount a
-             ON a.ClubId=c.Id AND a.CampusCode=@campus AND a.SemesterId=@previous
-            WHERE c.CampusCode=@campus AND c.IsActive=1 AND c.DeletedAtUtc IS NULL;
-            IF NOT EXISTS(SELECT 1 FROM #funding) OR EXISTS(SELECT 1 FROM #funding WHERE grantAmount IS NULL OR grantAmount<=0)
-                THROW 51000,'Seed: active club lacks a positive FALL2026 funding baseline',1;
-            INSERT #funding(clubId,grantAmount)
-            SELECT ClubId,Granted FROM RawFundingAccount WHERE ClubId=0 AND SemesterId=@previous AND CampusCode=@campus AND Granted>0;
-            INSERT RawFundingAccount(ClubId,CampusCode,SemesterId,Granted,Available,Reserved,Spent,Version)
-            SELECT clubId,@campus,@next,grantAmount,grantAmount,0,0,NEWID() FROM #funding;
-            SET @fundingCount=@@ROWCOUNT;
-            INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
-            SELECT NEWID(),clubId,@campus,@next,CONCAT('launch:hcm:spring2027:grant:',clubId),'GRANT',
-             grantAmount,grantAmount,0,0,NULL,@now,@reason FROM #funding;
-            IF @@ROWCOUNT<>@fundingCount THROW 51000,'Seed: funding ledger does not match accounts',1;
-
-            INSERT ClubReportHub_Report.dbo.ReportingDeadlines(Period,DueDate,IsActive)
-            VALUES(@next,CONVERT(date,@ends),1);
-
-            IF EXISTS(SELECT 1 FROM RawFundingAccount a
-             LEFT JOIN RawFundingEntry e ON e.ClubId=a.ClubId AND e.CampusCode=a.CampusCode AND e.SemesterId=a.SemesterId
-              AND e.OperationKey=CONCAT('launch:hcm:spring2027:grant:',a.ClubId)
-             WHERE a.SemesterId=@next AND (e.Id IS NULL OR e.GrantedDelta<>a.Granted OR a.Granted<>a.Available OR a.Reserved<>0 OR a.Spent<>0))
-            OR EXISTS(SELECT 1 FROM ApprovedExperiencePolicies WHERE SemesterId=@next AND (
-             TRY_CONVERT(uniqueidentifier,JSON_VALUE(SnapshotJson,'$.policy.policyVersion'))<>Id
-             OR TRY_CONVERT(uniqueidentifier,JSON_VALUE(SnapshotJson,'$.benchmarkId'))<>BenchmarkId
-             OR ISNULL(TRY_CONVERT(datetimeoffset,JSON_VALUE(SnapshotJson,'$.policy.startDate')),'1900-01-01')<>@starts
-             OR ISNULL(TRY_CONVERT(datetimeoffset,JSON_VALUE(SnapshotJson,'$.policy.endDate')),'1900-01-01')<>@ends))
-                THROW 51000,'Seed: validation failed for new semester configuration',1;
-
-            INSERT AuditRecords(Id,ActorSubjectId,ActorRolesJson,Action,ResourceType,ResourceId,CorrelationId,TimestampUtc,Outcome,MetadataJson)
-            SELECT NEWID(),'SYSTEM','[]','BOOTSTRAP_SEMESTER','Semester',@next,'launch-hcm-spring2027',@now,'SUCCEEDED',
-             (SELECT @previous sourceSemester,@campus campus,CONVERT(varchar(12),@fundingCount) rawFundingAccounts,
-              CONVERT(varchar(12),@rosterCount) activeRosterRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            SELECT (SELECT @next semester,@starts starts,@ends ends,CAST(0 AS bit) active,@rosterCount activeRosterRows,
-             @fundingCount rawFundingAccounts,(SELECT SUM(grantAmount) FROM #funding) openingRawPoints,
-             (SELECT COUNT(*) FROM #policies) policyVersions,CONVERT(date,@ends) reportDeadline,'commit' mode
-             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            COMMIT TRANSACTION;
-            SELECT (SELECT @@TRANCOUNT openTransactions,COUNT(*) semesterRows FROM Semesters WHERE SemesterCode=@next FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT SemesterCode code,AcademicYear academicYear,StartDate starts,EndDate ends,IsActive active,
+             Threshold threshold,XpPerLevel xpPerLevel
+             FROM Semesters WHERE SemesterCode IN(@previous,@next) ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
+            SELECT (SELECT h.CampusCode campus,rev.Source source,COUNT(*) rosterRows,SUM(IIF(r.Active=1,1,0)) activeRows
+             FROM SemesterRoster h JOIN SemesterRosterRevision rev ON rev.Id=h.RevisionId
+             JOIN SemesterRosterRow r ON r.RevisionId=rev.Id WHERE h.SemesterId=@id
+             GROUP BY h.CampusCode,rev.Source FOR JSON PATH,ROOT('newRoster'));
+            SELECT (SELECT Scope scope,Environment environment,EffectiveAt effectiveAt,JSON_VALUE(SnapshotJson,'$.policy.semesterId') snapshotSemester
+             FROM ApprovedExperiencePolicies WHERE SemesterId=@next FOR JSON PATH,ROOT('newPolicies'));
+            SELECT (SELECT a.SemesterId semester,a.CampusCode campus,COUNT(*) wallets,MIN(a.Granted) minimumGrant,MAX(a.Granted) maximumGrant,
+             SUM(a.Granted) granted,SUM(a.Available) available,SUM(a.Reserved) reserved,SUM(a.Spent) spent,
+             SUM(CASE WHEN a.SemesterId=@next THEN IIF(l.Id IS NULL,1,0) END) missingBootstrapGrants
+             FROM RawFundingAccount a LEFT JOIN RawFundingEntry l ON l.SemesterId=a.SemesterId AND l.CampusCode=a.CampusCode
+              AND l.ClubId=a.ClubId AND l.OperationKey=CONCAT('launch:hcm:spring2027:grant:',a.ClubId)
+             WHERE a.SemesterId=@next OR (a.SemesterId=@previous AND a.CampusCode=@campus)
+             GROUP BY a.SemesterId,a.CampusCode FOR JSON PATH,ROOT('funding'));
+            SELECT (SELECT Period period,DueDate dueDate,IsActive active
+             FROM ClubReportHub_Report.dbo.ReportingDeadlines WHERE Period IN(@previous,@next) FOR JSON PATH,ROOT('reportDeadlines'));
+            SELECT (SELECT COUNT(*) scheduledActivities FROM ClubReportHub_Activity.dbo.Activities WHERE SemesterId=@next FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF EXISTS(SELECT 1 FROM Semesters WHERE Id=@id AND IsActive=1)
+            OR NOT EXISTS(SELECT 1 FROM Semesters WHERE SemesterCode=@previous AND IsActive=1)
+            OR (SELECT COUNT(*) FROM ApprovedExperiencePolicies WHERE SemesterId=@next AND Environment='PROJECT')<>2
+            OR NOT EXISTS(SELECT 1 FROM SemesterRoster WHERE SemesterId=@id AND CampusCode=@campus)
+            OR NOT EXISTS(SELECT 1 FROM ClubReportHub_Report.dbo.ReportingDeadlines WHERE Period=@next AND DueDate='2027-04-30' AND IsActive=1)
+            OR EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.Clubs c
+             WHERE c.IsActive=1 AND c.DeletedAtUtc IS NULL AND c.CampusCode=@campus
+             AND NOT EXISTS(SELECT 1 FROM RawFundingAccount a JOIN RawFundingEntry e ON e.ClubId=a.ClubId AND e.CampusCode=a.CampusCode
+              AND e.SemesterId=a.SemesterId AND e.Kind='GRANT' AND e.GrantedDelta=a.Granted AND e.AvailableDelta=a.Available
+              WHERE a.ClubId=c.Id AND a.CampusCode=@campus AND a.SemesterId=@next AND a.Granted=a.Available AND a.Reserved=0 AND a.Spent=0))
+             THROW 51000,'Seed: committed semester, policy, roster, deadline or raw funding verification failed',1;
+            SELECT N'{"bootstrapVerified":true}';
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
