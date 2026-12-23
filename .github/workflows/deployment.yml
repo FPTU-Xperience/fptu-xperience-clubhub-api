@@ -1,10 +1,14 @@
-name: Check demo student roles
+name: Apply approved demo student password rotation
 
 on:
   workflow_dispatch:
     inputs:
-      inventory_demo:
-        description: Check demo student eligibility and create one-time encryption key
+      sealed_batch:
+        description: One-time encrypted student batch
+        type: string
+        required: true
+      rotate_demo:
+        description: Rotate eligible demo students only and revoke existing refresh sessions
         type: boolean
         default: false
 
@@ -22,10 +26,11 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Check demo students without reading credentials into logs
+      - name: Verify roles and rotate demo student credentials atomically
         uses: appleboy/ssh-action@v1.0.3
         env:
-          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
+          SEALED_BATCH: ${{ inputs.sealed_batch }}
+          INVENTORY_DEMO: ${{ inputs.rotate_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -33,7 +38,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: INVENTORY_DEMO,SEALED_BATCH
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -81,14 +86,45 @@ jobs:
             WHERE u.Username COLLATE Latin1_General_100_BIN2 LIKE 'fulldemo.student[0-9][0-9][0-9]' AND TRY_CONVERT(int,RIGHT(u.Username,3)) BETWEEN 1 AND 100;
             SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,scope, COUNT(*) qty,STRING_AGG(num,',') WITHIN GROUP(ORDER BY num) students FROM #scope GROUP BY CampusCode,scope) z;
             '''
-
-            sql(scope+'ROLLBACK;')
-            os.umask(0o077)
-            folder=Path(tempfile.mkdtemp(prefix='demo-student-key-',dir='/tmp'))
+            folder=Path('/tmp/demo-student-key-523_jmzt')
             key=folder/'once.pem'
-            result=run('openssl','genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:3072','-out',str(key))
-            if result.returncode:raise SystemExit(1)
-            pub=run('openssl','pkey','-in',str(key),'-pubout')
-            if pub.returncode:raise SystemExit(1)
-            print(json.dumps(dict(folder=folder.name,publicPem=base64.b64encode(pub.stdout.encode()).decode())))
+            sealed=os.environ.get('SEALED_BATCH','')
+            if hashlib.sha256(sealed.encode()).hexdigest()!='e11e165c80682122dcfe276ab2ce2f2b9df23e274c808f8f2329dfd939ba15df' or len(sealed.split('.'))!=87:raise SystemExit(1)
+            if not key.is_file() or key.is_symlink() or folder.is_symlink() or key.stat().st_uid!=os.getuid() or time.time()-key.stat().st_mtime>1800:raise SystemExit(2)
+            values=[]
+            for item in sealed.split('.'):
+                plain=subprocess.run(['openssl','pkeyutl','-decrypt','-inkey',str(key),'-pkeyopt','rsa_padding_mode:oaep','-pkeyopt','rsa_oaep_md:sha256','-pkeyopt','rsa_mgf1_md:sha256'],input=base64.b64decode(item,validate=True),capture_output=True,timeout=6)
+                if plain.returncode:raise SystemExit(3)
+                match=re.fullmatch(r'([0-9]{3}):([A-Za-z0-9+/]{82}==)',plain.stdout.decode('ascii'))
+                if not match or len(base64.b64decode(match[2],validate=True))!=61:raise SystemExit(4)
+                values.append("('%s',N'%s')"%match.groups())
+            print(json.dumps(dict(verifiedBatch=len(values))))
+            sql(scope + r"""
+                        IF (SELECT COUNT(*) FROM #scope)<>100 OR (SELECT COUNT(*) FROM #scope WHERE scope='student')<>87 OR
+            (SELECT COUNT(*) FROM #scope WHERE scope='manager')<>5 OR (SELECT COUNT(*) FROM #scope WHERE scope='officer')<>8
+            THROW 51000,'Roster: membership changed',1;
+            CREATE TABLE #new(num varchar(3) PRIMARY KEY,h nvarchar(140) COLLATE Latin1_General_100_BIN2 UNIQUE NOT NULL);
+            INSERT #new(num,h) VALUES ##VALUES##;
+            IF (SELECT COUNT(*) FROM #new)<>87 OR EXISTS(SELECT num FROM #scope WHERE scope='student' EXCEPT SELECT num FROM #new)
+             OR EXISTS(SELECT 1 FROM #new WHERE LEN(h)<>84 OR LEFT(h,7)<>'AQAAAAI')
+            THROW 51000,'Roster: invalid hash set',1;
+            IF EXISTS(SELECT 1 FROM #original o JOIN #scope s ON s.Id=o.Id JOIN #new n ON n.num=s.num WHERE o.PasswordHash COLLATE Latin1_General_100_BIN2=n.h)
+            THROW 51000,'Roster: replay blocked',1;
+            DECLARE @revoked int,@changed int;
+            UPDATE t SET t.RevokedAtUtc=SYSUTCDATETIME(),t.RevokedByIp=NULL FROM dbo.RefreshTokens t JOIN #scope s ON s.Id=t.UserId WHERE s.scope='student' AND t.RevokedAtUtc IS NULL;
+            SET @revoked=@@ROWCOUNT;
+            UPDATE u SET u.PasswordHash=n.h,u.SecurityVersion=u.SecurityVersion+1
+            FROM dbo.Users u JOIN #scope s ON s.Id=u.Id JOIN #new n ON n.num=s.num WHERE s.scope='student';
+            SET @changed=@@ROWCOUNT;
+            IF @changed<>87 OR (SELECT COUNT(*) FROM dbo.Users u JOIN #scope s ON u.Id=s.Id JOIN #new n ON n.num=s.num JOIN #original o ON u.Id=o.Id WHERE s.scope='student' AND u.PasswordHash COLLATE Latin1_General_100_BIN2=n.h AND o.SecurityVersion+1=u.SecurityVersion)<>87
+             OR EXISTS(SELECT 1 FROM dbo.RefreshTokens t JOIN #scope s ON t.UserId=s.Id WHERE s.scope='student' AND t.RevokedAtUtc IS NULL)
+             OR EXISTS(SELECT o.Id,o.PasswordHash COLLATE Latin1_General_100_BIN2,o.SecurityVersion FROM #original o WHERE NOT EXISTS(SELECT 1 FROM #scope s WHERE s.Id=o.Id AND s.scope='student') EXCEPT SELECT Id,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion FROM dbo.Users)
+             OR EXISTS(SELECT Id, Username,Email,CampusCode,GoogleSubject,IsActive,IsLocked FROM #original EXCEPT SELECT Id,Username,Email,CampusCode,GoogleSubject,IsActive,IsLocked FROM dbo.Users)
+            THROW 51000,'Roster: verification failed',1;
+            COMMIT TRANSACTION;
+            SELECT (SELECT @changed changed,@revoked revoked,(SELECT COUNT(*) FROM #original)-@changed untouched,(SELECT COUNT(DISTINCT u.PasswordHash COLLATE Latin1_General_100_BIN2) FROM dbo.Users u JOIN #scope s ON s.Id=u.Id WHERE s.scope='student') uniqueHashes,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            """.replace('##VALUES##',','.join(values)))
+            key.unlink()
+            folder.rmdir()
+            print(json.dumps(dict(temporaryKeyRemoved=True)))
             PY
