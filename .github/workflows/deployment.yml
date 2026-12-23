@@ -1,10 +1,10 @@
-name: Audit campus accounts and club completeness
+name: Rehearse HCM Stage 1 consolidation
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Count accounts, clubs, assets and conflicting roster codes
+        description: Check data and roll back
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read the campus inventory
+      - name: Validate and consolidate account and club scope
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -53,54 +53,85 @@ jobs:
             USE ClubReportHub_Auth;
             SET NOCOUNT ON;
             SET QUOTED_IDENTIFIER ON;
-            DECLARE @email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn';
-            SELECT (SELECT u.Id actorId,u.CampusCode campus,u.IsActive active,u.IsLocked locked,IIF(u.GoogleSubject IS NULL,0,1) linkedGoogle,STRING_AGG(CAST(r.Name AS nvarchar(max)),',') roles FROM Users u LEFT JOIN UserRoles ur ON ur.UserId=u.Id LEFT JOIN Roles r ON r.Id=ur.RoleId WHERE u.Email=@email GROUP BY u.Id,u.CampusCode,u.IsActive,u.IsLocked,u.GoogleSubject FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT q.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode authCampus,COUNT(*) accounts,SUM(IIF(Username LIKE 'fulldemo.%',1,0)) demo,SUM(IIF(GoogleSubject IS NOT NULL,1,0)) linkedGoogle FROM Users GROUP BY CampusCode)q;
-            SELECT (SELECT q.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode clubCampus,COUNT(*) clubs,SUM(IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL,1,0)) missingCover,SUM(IIF(NULLIF(TRIM(LogoUrl),'') IS NULL,1,0)) missingLogo,SUM(IIF(LEN(TRIM(COALESCE(Description,'')))<65,1,0)) thinDescriptions FROM ClubReportHub_Club.dbo.Clubs GROUP BY CampusCode)q;
-            SELECT (SELECT c.Id clubId,c.Code code,c.Name title,c.CampusCode campus,c.Category category,IIF(NULLIF(TRIM(c.CoverImageUrl),'') IS NULL,1,0) missingCover,IIF(NULLIF(TRIM(c.LogoUrl),'') IS NULL,1,0) missingLogo,LEN(TRIM(COALESCE(c.Description,''))) descriptionChars,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubMemberships m WHERE m.ClubId=c.Id AND m.IsDeleted=0 AND m.Status='Approved') members,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubManagerAssignments m WHERE m.ClubId=c.Id AND m.IsActive=1) managers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.Clubs c  ORDER BY c.CampusCode,c.Id;
-            SELECT (SELECT ro.CampusCode rosterCampus,s.SemesterCode semester,s.IsActive active,COUNT(r.Id) rows,SUM(IIF(r.Active=1,1,0)) activeRows,SUM(IIF(u.Email=@email,1,0)) target FROM ClubReportHub_Admin.dbo.SemesterRoster ro JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId LEFT JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=ro.RevisionId LEFT JOIN Users u ON u.Id=r.UserId GROUP BY ro.CampusCode,s.SemesterCode,s.IsActive FOR JSON PATH,ROOT('rosters'));
-            SELECT (SELECT s.SemesterCode semester,h.CampusCode campus,COUNT(*) duplicateStudentCodes FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRoster z ON z.SemesterId=h.SemesterId AND z.CampusCode>h.CampusCode JOIN ClubReportHub_Admin.dbo.SemesterRosterRow a ON a.RevisionId=h.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRosterRow b ON b.RevisionId=z.RevisionId AND b.StudentCode=a.StudentCode AND b.UserId<>a.UserId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=h.SemesterId GROUP BY s.SemesterCode,h.CampusCode FOR JSON PATH,ROOT('rosterConflicts'));
-
-            SELECT (SELECT s.SemesterCode semester,r.CampusCode campus,COUNT(*) rows FROM ClubReportHub_Admin.dbo.SemesterRosterRow r JOIN ClubReportHub_Admin.dbo.SemesterRosterRevision v ON v.Id=r.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.Id=v.RosterId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId GROUP BY s.SemesterCode,r.CampusCode FOR JSON PATH,ROOT('history'));
-            SELECT (SELECT * FROM (SELECT 'ActivityApplication' entity,CampusCode campus,COUNT(*) rows FROM ClubReportHub_Activity.dbo.ActivityApplication GROUP BY CampusCode UNION ALL SELECT 'ActivityBooking',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking GROUP BY CampusCode UNION ALL SELECT 'Venue',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue GROUP BY CampusCode UNION ALL SELECT 'CreationApplication',CampusCode,COUNT(*) FROM ClubReportHub_Club.dbo.ClubCreationApplications GROUP BY CampusCode UNION ALL SELECT 'FundingAccount',CampusCode,COUNT(*) FROM ClubReportHub_Admin.dbo.RawFundingAccount GROUP BY CampusCode) locations FOR JSON PATH,ROOT('locations'));
-
-            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Admin.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Admin' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Auth] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Auth.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Auth.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Auth' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Club.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Club' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Export] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Export.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Export.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Export' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Finance] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Finance.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Finance.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Finance' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Notification] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Notification.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Notification.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Notification' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            BACKUP DATABASE [ClubReportHub_Report] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Report' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
+            SET XACT_ABORT ON;
+            SET LOCK_TIMEOUT 8000;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+            SELECT u.Id,u.CampusCode,u.Email,u.Username,u.GoogleSubject,u.PasswordHash,u.SecurityVersion INTO #users
+            FROM dbo.Users u WITH(UPDLOCK,HOLDLOCK) WHERE u.CampusCode IN('HAN','DAN','CAN','QNH');
+            SELECT c.Id,c.Code,c.CampusCode INTO #clubs FROM ClubReportHub_Club.dbo.Clubs c WITH(UPDLOCK,HOLDLOCK) WHERE c.CampusCode IN('HAN','DAN','CAN','QNH','GLOBAL');
+            IF (SELECT COUNT(*) FROM #users)<>627 OR (SELECT COUNT(*) FROM #clubs)<>55 OR NOT EXISTS(SELECT 1 FROM #users WHERE Email=N'cuongnkce161131@fpt.edu.vn')
+            THROW 51000,'Campus: source inventory changed',1;
+            SELECT COUNT_BIG(*) n INTO #membersBefore FROM ClubReportHub_Club.dbo.ClubMemberships;
+            SELECT COUNT_BIG(*) n INTO #managersBefore FROM ClubReportHub_Club.dbo.ClubManagerAssignments;
+            SELECT COUNT_BIG(*) n INTO #rolesBefore FROM dbo.UserRoles;
+            SELECT r.Id,r.SemesterId,r.RevisionId,r.CampusCode,NEWID() nextRev,NEWID() nextVersion INTO #heads
+            FROM ClubReportHub_Admin.dbo.SemesterRoster r
+            JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=r.SemesterId AND s.IsActive=1
+            WHERE r.CampusCode IN('HCM','HAN','DAN','CAN','QNH');
+            IF (SELECT COUNT(*) FROM #heads WHERE CampusCode='HCM')<>1 OR
+             EXISTS(SELECT 1 FROM #heads GROUP BY SemesterId HAVING SUM(CASE WHEN CampusCode='HCM' THEN 1 ELSE 0 END)<>1)
+            THROW 51000,'Campus: expected one active HCM roster',1;
+            SELECT rr.UserId,rr.Email,rr.StudentCode,rr.Active,rr.RevisionId prev,rr.CampusCode
+            INTO #roster FROM #heads h JOIN ClubReportHub_Admin.dbo.SemesterRosterRow rr ON rr.RevisionId=h.RevisionId;
+            IF (SELECT COUNT(*) FROM #roster)<>130 OR EXISTS(SELECT UserId FROM #roster GROUP BY UserId HAVING COUNT(*)>1)
+             OR EXISTS(SELECT StudentCode FROM #roster GROUP BY StudentCode HAVING COUNT(*)>1)
+             OR EXISTS(SELECT 1 FROM #roster rr LEFT JOIN Users u ON u.Id=rr.UserId WHERE u.Id IS NULL OR u.Email<>rr.Email OR u.CampusCode<>rr.CampusCode)
+            THROW 51000,'Campus: roster users, email or student-code conflict',1;
+            DECLARE @rev uniqueidentifier=(SELECT nextRev FROM #heads WHERE CampusCode='HCM');
+            DECLARE @version uniqueidentifier=(SELECT nextVersion FROM #heads WHERE CampusCode='HCM');
+            INSERT ClubReportHub_Admin.dbo.SemesterRosterRevision(Id,RosterId,Version,SourceRevisionId,Source,ActorId,ImportedAt)
+            SELECT nextRev,Id,nextVersion,RevisionId,'STAGE1_HCM',0,SYSUTCDATETIME() FROM #heads;
+            INSERT ClubReportHub_Admin.dbo.SemesterRosterRow(RevisionId,UserId,Email,StudentCode,CampusCode,Active)
+            SELECT @rev,UserId,Email,StudentCode,'HCM',Active FROM #roster;
+            UPDATE ro SET ro.RevisionId=h.nextRev,ro.Version=h.nextVersion
+            FROM ClubReportHub_Admin.dbo.SemesterRoster ro JOIN #heads h ON h.Id=ro.Id AND h.RevisionId=ro.RevisionId;
+            IF @@ROWCOUNT<>(SELECT COUNT(*) FROM #heads) THROW 51000,'Campus: roster changed while merging',1;
+            -- No booking or currently funded activity may be pointed at a room from a different campus.
+            IF EXISTS(SELECT 1 FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode IN('HAN','DAN','CAN','QNH'))
+             OR EXISTS(SELECT 1 FROM ClubReportHub_Admin.dbo.RawFundingAccount WHERE CampusCode IN('HAN','DAN','CAN','QNH'))
+            THROW 51000,'Campus: existing booking or funding needs explicit mapping',1;
+            UPDATE m SET RosterCampusCode='HCM',RosterRevisionId=@rev,RosterVersion=@version,ConcurrencyToken=NEWID()
+            FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #roster rr ON rr.UserId=m.UserId AND m.RosterRevisionId=rr.prev
+            WHERE m.IsDeleted=0;
+            DECLARE @membershipRefs int=@@ROWCOUNT;
+            UPDATE a SET CampusCode='HCM',ConcurrencyToken=NEWID(),Version=NEWID()
+            FROM ClubReportHub_Club.dbo.ClubCreationApplications a LEFT JOIN #clubs c ON c.Id=a.CreatedClubId
+            WHERE a.CampusCode IN('HAN','DAN','CAN','QNH') OR (c.Id IS NOT NULL AND a.CampusCode='GLOBAL');
+            DECLARE @formation int=@@ROWCOUNT;
+            UPDATE a SET CampusCode='HCM',UpdatedAt=SYSUTCDATETIME()
+            FROM ClubReportHub_Activity.dbo.ActivityApplication a
+            WHERE a.CampusCode IN('HAN','DAN','CAN','QNH');
+            UPDATE a SET OrganizerCampusCode='HCM',Version=NEWID()
+            FROM ClubReportHub_Activity.dbo.Activities a
+            WHERE a.OrganizerCampusCode IN('HAN','DAN','CAN','QNH');
+            UPDATE c SET CampusCode='HCM',ConcurrencyToken=NEWID(),
+            ExpectedLocation=CASE WHEN c.ExpectedLocation LIKE N'%Hà Nội%' OR c.ExpectedLocation LIKE N'%Đà Nẵng%' OR c.ExpectedLocation LIKE N'%Hòa Lạc%' THEN N'Địa điểm tại TP.HCM sẽ được công bố theo từng buổi' ELSE c.ExpectedLocation END
+            FROM ClubReportHub_Club.dbo.Clubs c JOIN #clubs x ON x.Id=c.Id;
+            IF @@ROWCOUNT<>55 THROW 51000,'Campus: wrong club count',1;
+            UPDATE u SET CampusCode='HCM',SecurityVersion=SecurityVersion+1 FROM Users u JOIN #users old ON u.Id=old.Id;
+            IF @@ROWCOUNT<>627 THROW 51000,'Campus: wrong account count',1;
+            UPDATE t SET RevokedAtUtc=SYSUTCDATETIME(),RevokedByIp=NULL FROM RefreshTokens t JOIN #users u ON u.Id=t.UserId WHERE t.RevokedAtUtc IS NULL;
+            DECLARE @revoked int=@@ROWCOUNT;
+            -- Campus facilities are site-specific. Turn off booking on source campuses and keep their room records for historical references.
+            UPDATE ClubReportHub_Activity.dbo.CampusVenue SET IsBookable=0 WHERE CampusCode IN('HAN','DAN','CAN','QNH') AND IsBookable=1;
+            DECLARE @oldRooms int=@@ROWCOUNT;
+            UPDATE ClubReportHub_Activity.dbo.CampusEquipment SET IsBookable=0 WHERE CampusCode IN('HAN','DAN','CAN','QNH') AND IsBookable=1;
+            IF EXISTS(SELECT 1 FROM Users WHERE CampusCode<>'HCM') OR EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM')
+             OR EXISTS(SELECT Id,Email,Username,GoogleSubject,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion+1 FROM #users
+                       EXCEPT SELECT Id,Email,Username,GoogleSubject,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion FROM Users)
+             OR (SELECT COUNT_BIG(*) FROM UserRoles)<>(SELECT n FROM #rolesBefore)
+             OR (SELECT COUNT_BIG(*) FROM ClubReportHub_Club.dbo.ClubMemberships)<>(SELECT n FROM #membersBefore)
+             OR (SELECT COUNT_BIG(*) FROM ClubReportHub_Club.dbo.ClubManagerAssignments)<>(SELECT n FROM #managersBefore)
+             OR (SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN Users u ON u.Id=rr.UserId AND u.CampusCode=rr.CampusCode AND u.Email=rr.Email WHERE rr.RevisionId=@rev)<>130
+            THROW 51000,'Campus: post-move invariants failed',1;
+            ROLLBACK TRANSACTION;
+            SELECT (SELECT (SELECT COUNT(*) FROM #users) movedUsers,(SELECT COUNT(*) FROM #clubs) movedClubs,(SELECT COUNT(*) FROM #roster) activeRosterRows,@revoked revoked,@membershipRefs membershipRefs,@formation formationApps,@oldRooms disabledOtherRooms,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
                 line=line.strip()
                 if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith('Msg '):print(json.dumps(dict(error=line[:130])))
+                elif line.startswith(('Msg ','Campus:','The UPDATE statement','The INSERT statement','Invalid column','Invalid object','Violation of')):print(json.dumps(dict(error=line[:130])))
             if result.returncode:raise SystemExit(1)
             PY
