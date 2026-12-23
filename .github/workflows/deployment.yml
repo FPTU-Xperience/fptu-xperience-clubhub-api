@@ -77,10 +77,9 @@ jobs:
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
             USE ClubReportHub_Club;
-            SELECT (SELECT c.Code club,u.Username demo,m.Status membership,m.Role memberRole FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c JOIN ClubMemberships m ON m.ClubId=c.Id JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=m.UserId WHERE c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' AND m.IsDeleted=0 ORDER BY c.Id,u.Username;
-            SELECT (SELECT ClubId wallet,SemesterId period,Granted,Available,Reserved,Spent FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Admin.dbo.RawFundingAccount WHERE CampusCode='HCM';
-            SELECT (SELECT Id clubId,IIF(LogoUrl LIKE '%picsum%' OR LogoUrl LIKE '%placehold%' OR LogoUrl LIKE '%dicebear%',1,0) genericLogo, IIF(CoverImageUrl LIKE '%picsum%' OR CoverImageUrl LIKE '%placehold%' OR CoverImageUrl LIKE '%unsplash%',1,0) genericCover,LEFT(Description,110) intro FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs WHERE Id IN (1048,1059,1077);
-            SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Activities WHERE ClubId IN(SELECT Id FROM Clubs WHERE CampusCode='HCM') OR OrganizerCampusCode='HCM') hcmActivities,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityApplication WHERE CampusCode='HCM') hcmApplications FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT Id hanClub,Code,Name,Category,IsActive,IIF(Description LIKE N'%Hồ Chí Minh%' OR Description LIKE N'%Sài Gòn%' OR Description LIKE N'%HCM%',1,0) saigon,IIF(Description LIKE N'%Hà Nội%' OR Description LIKE N'%Hòa Lạc%',1,0) hanoi, (SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.ClubId=c.Id AND a.IsActive=1 AND u.CampusCode='HCM') hcmManager FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE CampusCode='HAN';
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode,COUNT(*) qty FROM ClubCreationApplications WHERE CreatedClubId IS NOT NULL GROUP BY CampusCode)z;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT Kind,Status,COUNT(*) qty FROM ClubReportHub_Admin.dbo.ClubRewards GROUP BY Kind,Status)z;
 
             """)
 
