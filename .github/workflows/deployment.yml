@@ -74,7 +74,7 @@ jobs:
             USE ClubReportHub_Activity;
             DECLARE @existing int=(SELECT COUNT(*) FROM Activities);
             DECLARE @day datetimeoffset=TODATETIMEOFFSET(CONVERT(datetime2,CONVERT(date,SWITCHOFFSET(@now,'+07:00'))),'+07:00');
-            DECLARE @termSlot datetimeoffset=DATEADD(hour,-13,@end);
+            DECLARE @termSlot datetimeoffset=DATEADD(hour,-3,@end);
             DECLARE @cdn nvarchar(250)=N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/activity-261223/';
             CREATE TABLE #catalog(n int PRIMARY KEY,cid int UNIQUE,title nvarchar(200),details nvarchar(1600),goal nvarchar(300),art varchar(56) UNIQUE,room varchar(15),pillar varchar(24),tag nvarchar(40),phase varchar(18),contest bit);
             INSERT #catalog VALUES
@@ -177,7 +177,7 @@ jobs:
             IIF(n%2=0,@review,@review2),v.Id,v.Name,IIF(v.Capacity<18,12,18),NEWID(),NEWID(),NEWID(),NEWID()
             FROM #catalog c JOIN CampusVenue v ON v.Code=c.room AND v.CampusCode='HCM' AND v.IsBookable=1;
             IF (SELECT COUNT(*) FROM #plan WHERE staff IS NOT NULL)<>88 THROW 51000,'Seed: unresolved host or venue',1;
-            DECLARE @i int=1,@p varchar(18),@venue int,@host int,@slot datetimeoffset;
+            DECLARE @i int=1,@p varchar(18),@venue int,@host int,@slot datetimeoffset,@chosen int;
             WHILE @i<=88
             BEGIN
              SELECT @p=phase,@venue=venue,@host=staff FROM #plan WHERE i=@i;
@@ -185,21 +185,22 @@ jobs:
              ;WITH d AS (SELECT v FROM (VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20))x(v)),
              h AS (SELECT v FROM (VALUES(8),(10),(12),(14),(16),(18))x(v)),
              t AS (SELECT DATEADD(hour,h.v,DATEADD(day,CASE WHEN @p='PAST' THEN -d.v ELSE d.v END,@day)) dt FROM d CROSS JOIN h)
-             SELECT TOP 1 @slot=dt FROM t
-             WHERE ((@p='PAST' AND dt<DATEADD(hour,-5,@now)) OR (@p='UPCOMING' AND dt BETWEEN DATEADD(hour,12,@now) AND DATEADD(hour,-3,@end)) OR (@p='LIVE' AND dt BETWEEN DATEADD(day,5,@now) AND @termSlot))
-             AND NOT EXISTS(SELECT 1 FROM ActivityBooking b WHERE b.Status IN('PENDING','CONFIRMED') AND (COALESCE(b.ConfirmedVenueId,b.RequestedVenueId)=@venue OR b.RequestedByUserId=@host) AND b.StartsAtUtc<DATEADD(hour,2,dt) AND b.EndsAtUtc>dt)
-             AND NOT EXISTS(SELECT 1 FROM #plan b WHERE (b.venue=@venue OR b.staff=@host) AND b.meetingStart<DATEADD(hour,2,dt) AND b.meetingEnd>dt)
-             ORDER BY IIF(@p='PAST',-DATEDIFF(minute,@day,dt),DATEDIFF(minute,@day,dt));
-             IF @slot IS NULL THROW 51000,'Seed: no conflict-free HCM booking within semester',1;
-             UPDATE #plan SET meetingStart=SWITCHOFFSET(@slot,'+00:00'),meetingEnd=SWITCHOFFSET(DATEADD(hour,2,@slot),'+00:00'),
+             SELECT TOP 1 @slot=dt,@chosen=v.Id FROM t CROSS JOIN CampusVenue v
+             WHERE v.CampusCode='HCM' AND v.IsBookable=1 AND (v.Id=@venue OR v.Code IN ('S201','A101','S105','S202') AND @venue NOT IN (SELECT Id FROM CampusVenue WHERE Code IN ('THAM','RO','BONG','CHUYEN'))) AND ((@p='PAST' AND dt<DATEADD(hour,-5,@now)) OR (@p='UPCOMING' AND dt BETWEEN DATEADD(hour,12,@now) AND DATEADD(hour,-3,@end)) OR (@p='LIVE' AND dt BETWEEN DATEADD(day,4,@now) AND @termSlot))
+             AND NOT EXISTS(SELECT 1 FROM ActivityBooking b WHERE b.Status IN('PENDING','CONFIRMED') AND (COALESCE(b.ConfirmedVenueId,b.RequestedVenueId)=v.Id OR b.RequestedByUserId=@host) AND b.StartsAtUtc<DATEADD(hour,2,dt) AND b.EndsAtUtc>dt)
+             AND NOT EXISTS(SELECT 1 FROM #plan b WHERE (b.venue=v.Id OR b.staff=@host) AND b.meetingStart<DATEADD(hour,2,dt) AND b.meetingEnd>dt)
+             ORDER BY IIF(v.Id=@venue,0,1), IIF(@p='PAST',-DATEDIFF(minute,@day,dt),DATEDIFF(minute,@day,dt));
+             IF @slot IS NULL BEGIN DECLARE @note nvarchar(180)=CONCAT('Seed: no conflict-free booking for index ',@i,' phase ',@p,' venue ',@venue); THROW 51000,@note,1; END;
+             UPDATE p SET p.venue=v.Id,p.room=v.Code,p.place=v.Name,p.capacity=IIF(v.Capacity<18,12,18), meetingStart=SWITCHOFFSET(@slot,'+00:00'),meetingEnd=SWITCHOFFSET(DATEADD(hour,2,@slot),'+00:00'),
              starts=SWITCHOFFSET(IIF(@p='LIVE',DATEADD(day,-(7+@i%14),@slot),@slot),'+00:00'),ends=SWITCHOFFSET(DATEADD(hour,2,@slot),'+00:00')
-             WHERE i=@i;
+             FROM #plan p JOIN CampusVenue v ON v.Id=@chosen WHERE p.i=@i;
              SET @i+=1;
             END;
             INSERT ClubReportHub_Club.dbo.ClubMemberships(ClubId,UserId,FullName,Role,Status,RequestMessage,Reason,RequestedAtUtc,ReviewedAtUtc,ReviewedByUserId,AcceptedClubRules,CommittedToParticipate,Email,ConcurrencyToken,ConsentedAtUtc,SemesterId,Source,RosterCampusCode,RosterRevisionId,RosterVersion,AdditionalInfoJson)
             SELECT p.cid,p.staff,h.FullName,'MEMBER','Approved',N'Tham gia hỗ trợ buổi thực hành của CLB.',N'Thành viên hỗ trợ hoạt động mẫu',DATEADD(day,-30,@now),DATEADD(day,-29,@now),p.reviewer,1,1,h.Email,NEWID(),DATEADD(day,-30,@now),@period,'APPLICATION','HCM',h.RevisionId,h.rosterVersion,'{}'
             FROM #plan p JOIN #h h ON h.uid=p.staff
             WHERE NOT EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.ClubMemberships m WHERE m.ClubId=p.cid AND m.UserId=p.staff AND m.IsDeleted=0);
+
 
             UPDATE p SET attributes=(SELECT 'T1' tier,'Participant' role,'Campus' scale,'None' result,JSON_QUERY((SELECT c.pillar pillar,1 weight FOR JSON PATH)) pillarWeights FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
             tags=(SELECT c.pillar activityType,JSON_QUERY(CONCAT('["',c.tag,'"]')) custom FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
