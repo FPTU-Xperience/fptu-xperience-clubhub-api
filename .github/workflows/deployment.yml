@@ -1,10 +1,10 @@
-name: Verify HCM data and recommendations
+name: Check demo student roles
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Read-only HCM launch verification
+        description: Check demo student eligibility and create one-time encryption key
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read back committed HCM data and recommendation eligibility
+      - name: Check demo students without reading credentials into logs
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -48,111 +48,47 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            def selected_container(service):
-                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
-                             '--filter', f'label=com.docker.compose.service={service}')
-                ids = result.stdout.split()
-                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
-
-            def inspect(container):
-                if not container:
-                    return {}
-                result = run('docker', 'inspect', container)
-                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
-
-            def environment(info):
-                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
-
-            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
-            media=environment(inspect('clubreporthub-auth'))
-            print(json.dumps(dict(r2=all(media.get('Media__R2__'+x) for x in ['Endpoint','Bucket','AccessKeyId','SecretAccessKey']),standard=media.get('Media__R2__PublicOrigin','').rstrip('/')=='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev',disk=shutil.disk_usage('/').free//1048576)))
-            sample={}
+            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
+            import base64, hashlib, tempfile, re
+            from pathlib import Path
             def sql(query):
-                result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input='SET NOCOUNT ON; SET LOCK_TIMEOUT 5000;\n'+query)
+                result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
                 for line in result.stdout.splitlines():
                     line=line.strip()
-                    if line.startswith('{'):
-                        v=json.loads(line)
-                        if 'demoProbe' in v: sample.update(v)
-                        else: print(json.dumps(v,ensure_ascii=False))
-                    elif line.startswith('Msg '):print(json.dumps(dict(msg=line[:110])))
-                    elif line.startswith(('Violation of','The UPDATE statement','String or binary','Conversion failed','An explicit','Launch:', 'Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
-                if result.returncode: raise SystemExit(1)
-            if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
-            sql(r"""
-            USE ClubReportHub_Club;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) clubs FROM Clubs GROUP BY CampusCode) z;
-            SELECT (SELECT Code clubCode,CampusCode campus,(SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND a.ClubId=c.Id AND u.CampusCode<>c.CampusCode) otherCampusManagers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE Code IN('BB','6AP','FPT-TECH','FPT-AI','FPT-VOL','CLBTEST1','YUGIOHCLUB');
-            SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Auth.dbo.Users) users,(SELECT COUNT(*) FROM Clubs) clubs,(SELECT COUNT(*) FROM ClubManagerAssignments) assignments,(SELECT COUNT(*) FROM ClubMemberships) memberships,(SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM' AND CoverImageUrl LIKE '%/campus/hcm/launch-261223/%.webp' AND LEN(LogoUrl)>0 AND LEN(Description)>65) hcmComplete,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.Quests WHERE CampusCode='HCM' AND Status='published') quests,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.ClubRewards WHERE Status='PUBLISHED') gifts,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.CampusRewards WHERE CampusCode='HCM') campusGifts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            USE ClubReportHub_Activity;
-            SELECT (SELECT (SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM ActivityApplication) applications,(SELECT COUNT(*) FROM ActivityBooking) bookings,(SELECT COUNT(*) FROM Sessions) sessions,(SELECT COUNT(*) FROM ActivityParticipants) participants,(SELECT COUNT(*) FROM ActivityAttendances) attendance,(SELECT COUNT(*) FROM ActivityClosingReport) reports,(SELECT COUNT(*) FROM Sessions WHERE SYSUTCDATETIME() BETWEEN OpensAt AND ClosesAt) liveWindows,(SELECT COUNT(*) FROM ActivityExecution e JOIN ActivityApplication q ON q.Id=e.ApplicationId JOIN Activities a ON a.Id=e.ActivityId JOIN Sessions s ON s.ActivityId=a.Id JOIN ActivityBooking b ON b.ApplicationId=q.Id AND b.SessionId=s.Id AND b.ActivityId=a.Id JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE c.CampusCode=q.CampusCode AND q.CampusCode=b.CampusCode AND q.CampusCode='HCM' AND q.ClubId=a.ClubId AND a.CoverImageUrl LIKE '%/campus/hcm/launch-261223/%.webp') fullLinks FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) remainingRehearsalDBs FROM sys.databases WHERE name LIKE 'LaunchCheck26[_]%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT u.Username manager, c.Code club FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Club.dbo.ClubManagerAssignments a ON u.Id=a.ManagerUserId JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE a.IsActive=1 AND u.CampusCode=c.CampusCode AND c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' FOR JSON PATH,ROOT('managers'));
-            SELECT (SELECT q.Title quest,r.Label reward,cr.Stock stock FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Admin.dbo.CampusRewards cr JOIN ClubReportHub_Admin.dbo.ClubRewards r ON r.Id=cr.Id JOIN ClubReportHub_Admin.dbo.Quests q ON q.Id=cr.QuestId WHERE cr.CampusCode='HCM';
-            SELECT (SELECT JSON_QUERY((SELECT Id id FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND (Username BETWEEN 'fulldemo.student061' AND 'fulldemo.student080' OR Username IN ('fulldemo.ctsv03','fulldemo.ctsv04','fulldemo.manager09','fulldemo.manager10')) FOR JSON PATH)) accounts,JSON_QUERY((SELECT Id id,RIGHT(Username,3) n FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND Username IN ('fulldemo.student075','fulldemo.student076','fulldemo.student077','fulldemo.student078','fulldemo.student079','fulldemo.student080') ORDER BY Username DESC FOR JSON PATH)) testers,(SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Username='fulldemo.student080' AND CampusCode='HCM') demoProbe,JSON_QUERY((SELECT Id id FROM Activities FOR JSON PATH)) actIds,JSON_QUERY((SELECT Id id FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubIds FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+                    if line.startswith('{'):print(json.dumps(json.loads(line)))
+                    elif line.startswith(('Msg ', 'Roster:')):print(json.dumps(dict(error=line[:80])))
+                if result.returncode:raise SystemExit(1)
+            scope=r'''
+            USE ClubReportHub_Auth;
+            SET NOCOUNT ON;
+            SET LOCK_TIMEOUT 6000;
+            SET QUOTED_IDENTIFIER ON;
+            SET XACT_ABORT ON;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+            SELECT Id, Username,CampusCode, Email,PasswordHash,SecurityVersion,IsActive,IsLocked,GoogleSubject INTO #original FROM dbo.Users WITH(UPDLOCK,HOLDLOCK);
+            SELECT u.Id,u.Username,u.CampusCode,RIGHT(u.Username,3) AS num,CASE
+            WHEN u.IsActive=0 OR u.IsLocked=1 THEN 'inactive'
+            WHEN u.GoogleSubject IS NOT NULL THEN 'google'
+            WHEN u.PasswordHash IS NULL OR LEN(u.PasswordHash)=0 THEN 'noLocalPassword'
+            WHEN u.Email<>CONCAT(u.Username,'@fpt.edu.vn') THEN 'email'
+            WHEN NOT EXISTS(SELECT 1 FROM dbo.UserRoles ur JOIN dbo.Roles r ON r.Id=ur.RoleId WHERE ur.UserId=u.Id AND r.Name='CLUB_MEMBER')
+             OR (SELECT COUNT(*) FROM dbo.UserRoles ur WHERE ur.UserId=u.Id)<>1 THEN 'role'
+            WHEN EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.ClubManagerAssignments a WHERE a.IsActive=1 AND a.ManagerUserId=u.Id) THEN 'manager'
+            WHEN EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.ClubMemberships m WHERE m.UserId=u.Id AND m.Status='Approved' AND m.IsDeleted=0 AND m.Role<>'MEMBER') THEN 'officer'
+            ELSE 'student' END scope
+            INTO #scope FROM #original u
+            WHERE u.Username COLLATE Latin1_General_100_BIN2 LIKE 'fulldemo.student[0-9][0-9][0-9]' AND TRY_CONVERT(int,RIGHT(u.Username,3)) BETWEEN 1 AND 100;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,scope, COUNT(*) qty,STRING_AGG(num,',') WITHIN GROUP(ORDER BY num) students FROM #scope GROUP BY CampusCode,scope) z;
+            '''
 
-            SELECT (SELECT Code club,Category category FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' AND Code IN ('BB','6AP');
-
-            """)
-
-
-            service_id=selected_container("recommendation-service")
-            svc=inspect(service_id)
-            mongo=inspect(selected_container("recommendation-mongo"))
-            print(json.dumps(dict(release=svc.get("Config",{}).get("Image","").endswith(":eb62b7e676f03891703cffbeb6245271e093772a"),mongo=mongo.get('State',{}).get('Health',{}).get('Status'))))
-            probe="""
-            from urllib.request import Request,urlopen
-            import json,os
-            data=##DATA##
-            from pymongo import MongoClient
-            from datetime import datetime,timezone
-            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
-                jobs=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
-                query={'semesterId':'FALL2026','userId':{'$in':[a['id'] for a in data['accounts']]}}
-                n=jobs.count_documents(query)
-                good=jobs.count_documents(dict(query,dirty=False,resultExpiresAt={'$gt':datetime.now(timezone.utc)},**{'result.status':{'$in':['PARTIAL','READY']}}))
-                print(json.dumps(dict(hcmAccounts=len(data['accounts']),stored=n,usable=good)))
-            for person in data['testers']:
-                data['demoProbe']=person['id']
-                with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
-                    store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
-                    row=store.find_one({'userId':data['demoProbe'],'semesterId':'FALL2026'}) or {}
-                    feed=row.get('feed') or {}
-                    if row.get("dirty"):
-                        from recommendation_engine.engine import recommend
-                        from recommendation_engine.validation import ValidationError, candidate
-                        import traceback
-                        dbg=dict(student=person["n"],lastError=row.get("lastError"),needsFeed=row.get("needsFeed"))
-                        try:
-                            recomputed=recommend(feed,evaluated_at=datetime.now(timezone.utc).isoformat())
-                            dbg["calculation"]="ok"
-                        except Exception as ex:
-                            dbg["error"]=type(ex).__name__
-                            if isinstance(ex,ValidationError): dbg["reason"]=str(ex)[:115]
-                            dbg["lines"]=[(x.name,x.lineno) for x in traceback.extract_tb(ex.__traceback__)[-5:]]
-                            for k in ("club","activity"):
-                                bad=[]
-                                for item in feed["clubs" if k=="club" else "activities"]:
-                                    try: candidate(item,k)
-                                    except Exception: bad.append(item["id"])
-                                dbg[k+"Bad"]=bad[:10]
-                        print(json.dumps(dbg))
-                    student=(feed.get('students') or [{}])[0]
-                    print(json.dumps(dict(student=person["n"],at=feed.get('asOf'),now=datetime.now(timezone.utc).isoformat(),dirty=row.get('dirty'),clubs=len(feed.get('clubs',[])),activities=len(feed.get('activities',[])),signals=len(student.get('tagAffinities',{})),warnings=(row.get('result') or {}).get('warnings',[])[:4],fresh=store.count_documents({'dirty':False,'resultExpiresAt':{'$gt':datetime.now(timezone.utc)}})),default=str))
-
-                for kind, key in (('activities','actIds'),('clubs','clubIds')):
-                    url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['demoProbe'])+'?semesterId=FALL2026&type='+kind
-                    try:
-                        with urlopen(Request(url,headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}),timeout=8) as r:
-                            body=json.load(r)
-                            allowed={item['id'] for item in data[key]}
-                            ids=[item['id'] for item in body.get('items',[])]
-                            print(json.dumps(dict(student=person["n"],kind=kind,http=r.status,state=body['status'],available=body.get('available'),count=len(ids),matching=sum(any(reason['code']=='TAG_INTEREST_MATCH' for reason in item['reasons']) for item in body.get('items',[])[:6]),firstSix=ids[:6],outside=len(set(ids)-allowed))))
-                    except Exception as e: print(json.dumps(dict(student=person["n"],kind=kind,error=type(e).__name__)))
-            """
-            response=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace("##DATA##",json.dumps(sample)))
-            for line in response.stdout.splitlines():
-                if line.startswith('{'):print(json.dumps(json.loads(line)))
-            print(json.dumps(dict(probeExit=response.returncode)))
-
+            sql(scope+'ROLLBACK;')
+            os.umask(0o077)
+            folder=Path(tempfile.mkdtemp(prefix='demo-student-key-',dir='/tmp'))
+            key=folder/'once.pem'
+            result=run('openssl','genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:3072','-out',str(key))
+            if result.returncode:raise SystemExit(1)
+            pub=run('openssl','pkey','-in',str(key),'-pubout')
+            if pub.returncode:raise SystemExit(1)
+            print(json.dumps(dict(folder=folder.name,publicPem=base64.b64encode(pub.stdout.encode()).decode())))
             PY
