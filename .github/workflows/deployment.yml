@@ -1,10 +1,10 @@
-name: HCM rehearsal cleanup
+name: Verify HCM data and recommendations
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Remove only 8 isolated LaunchCheck26 test copies and verify HCM
+        description: Read-only HCM launch verification
         type: boolean
         default: false
 
@@ -80,32 +80,16 @@ jobs:
                 if result.returncode: raise SystemExit(1)
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
-            USE master;
-            IF (SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM')<>33 OR (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Activities)<>34 THROW 51000,'Launch: stop before temporary cleanup',1;
-            IF DB_ID('LaunchCheck26_Activity') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Activity' AND bs.database_name='ClubReportHub_Activity' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Activity') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Activity_'))<>'/var/opt/mssql/data/LaunchCheck26_Activity_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Admin') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Admin' AND bs.database_name='ClubReportHub_Admin' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Admin') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Admin_'))<>'/var/opt/mssql/data/LaunchCheck26_Admin_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Auth') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Auth' AND bs.database_name='ClubReportHub_Auth' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Auth') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Auth_'))<>'/var/opt/mssql/data/LaunchCheck26_Auth_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Club') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Club' AND bs.database_name='ClubReportHub_Club' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Club') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Club_'))<>'/var/opt/mssql/data/LaunchCheck26_Club_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Export') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Export' AND bs.database_name='ClubReportHub_Export' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Export') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Export_'))<>'/var/opt/mssql/data/LaunchCheck26_Export_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Finance') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Finance' AND bs.database_name='ClubReportHub_Finance' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Finance') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Finance_'))<>'/var/opt/mssql/data/LaunchCheck26_Finance_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Notification') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Notification' AND bs.database_name='ClubReportHub_Notification' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Notification') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Notification_'))<>'/var/opt/mssql/data/LaunchCheck26_Notification_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            IF DB_ID('LaunchCheck26_Report') IS NULL OR NOT EXISTS(SELECT 1 FROM msdb.dbo.restorehistory rh JOIN msdb.dbo.backupset bs ON bs.backup_set_id=rh.backup_set_id WHERE rh.destination_database_name='LaunchCheck26_Report' AND bs.database_name='ClubReportHub_Report' AND bs.is_copy_only=1 AND rh.restore_date>DATEADD(hour,-4,GETDATE())) OR EXISTS(SELECT 1 FROM sys.master_files WHERE database_id=DB_ID('LaunchCheck26_Report') AND LEFT(physical_name,LEN('/var/opt/mssql/data/LaunchCheck26_Report_'))<>'/var/opt/mssql/data/LaunchCheck26_Report_') THROW 51000,'Launch: unexpected rehearsal database',1;
-            DROP DATABASE [LaunchCheck26_Activity];
-            DROP DATABASE [LaunchCheck26_Admin];
-            DROP DATABASE [LaunchCheck26_Auth];
-            DROP DATABASE [LaunchCheck26_Club];
-            DROP DATABASE [LaunchCheck26_Export];
-            DROP DATABASE [LaunchCheck26_Finance];
-            DROP DATABASE [LaunchCheck26_Notification];
-            DROP DATABASE [LaunchCheck26_Report];
-            SELECT (SELECT COUNT(*) remainingRehearsalDBs FROM sys.databases WHERE name LIKE 'LaunchCheck26[_]%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Club;
             SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) clubs FROM Clubs GROUP BY CampusCode) z;
             SELECT (SELECT Code clubCode,CampusCode campus,(SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND a.ClubId=c.Id AND u.CampusCode<>c.CampusCode) otherCampusManagers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE Code IN('BB','6AP','FPT-TECH','FPT-AI','FPT-VOL','CLBTEST1','YUGIOHCLUB');
             SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Auth.dbo.Users) users,(SELECT COUNT(*) FROM Clubs) clubs,(SELECT COUNT(*) FROM ClubManagerAssignments) assignments,(SELECT COUNT(*) FROM ClubMemberships) memberships,(SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM' AND CoverImageUrl LIKE '%/campus/hcm/launch-261223/%.webp' AND LEN(LogoUrl)>0 AND LEN(Description)>65) hcmComplete,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.Quests WHERE CampusCode='HCM' AND Status='published') quests,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.ClubRewards WHERE Status='PUBLISHED') gifts,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.CampusRewards WHERE CampusCode='HCM') campusGifts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Activity;
             SELECT (SELECT (SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM ActivityApplication) applications,(SELECT COUNT(*) FROM ActivityBooking) bookings,(SELECT COUNT(*) FROM Sessions) sessions,(SELECT COUNT(*) FROM ActivityParticipants) participants,(SELECT COUNT(*) FROM ActivityAttendances) attendance,(SELECT COUNT(*) FROM ActivityClosingReport) reports,(SELECT COUNT(*) FROM Sessions WHERE SYSUTCDATETIME() BETWEEN OpensAt AND ClosesAt) liveWindows,(SELECT COUNT(*) FROM ActivityExecution e JOIN ActivityApplication q ON q.Id=e.ApplicationId JOIN Activities a ON a.Id=e.ActivityId JOIN Sessions s ON s.ActivityId=a.Id JOIN ActivityBooking b ON b.ApplicationId=q.Id AND b.SessionId=s.Id AND b.ActivityId=a.Id JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE c.CampusCode=q.CampusCode AND q.CampusCode=b.CampusCode AND q.CampusCode='HCM' AND q.ClubId=a.ClubId AND a.CoverImageUrl LIKE '%/campus/hcm/launch-261223/%.webp') fullLinks FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT (SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Username='fulldemo.student080' AND CampusCode='HCM') demoProbe,JSON_QUERY((SELECT Id id FROM Activities FOR JSON PATH)) actIds,JSON_QUERY((SELECT Id id FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode IN('HCM','GLOBAL') FOR JSON PATH)) clubIds FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) remainingRehearsalDBs FROM sys.databases WHERE name LIKE 'LaunchCheck26[_]%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT u.Username manager, c.Code club FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Club.dbo.ClubManagerAssignments a ON u.Id=a.ManagerUserId JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE a.IsActive=1 AND u.CampusCode=c.CampusCode AND c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' FOR JSON PATH,ROOT('managers'));
+            SELECT (SELECT q.Title quest,r.Label reward,cr.Stock stock FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Admin.dbo.CampusRewards cr JOIN ClubReportHub_Admin.dbo.ClubRewards r ON r.Id=cr.Id JOIN ClubReportHub_Admin.dbo.Quests q ON q.Id=cr.QuestId WHERE cr.CampusCode='HCM';
+            SELECT (SELECT JSON_QUERY((SELECT Id id,RIGHT(Username,3) n FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND Username IN ('fulldemo.student075','fulldemo.student076','fulldemo.student077','fulldemo.student078','fulldemo.student079','fulldemo.student080') ORDER BY Username DESC FOR JSON PATH)) testers,(SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Username='fulldemo.student080' AND CampusCode='HCM') demoProbe,JSON_QUERY((SELECT Id id FROM Activities FOR JSON PATH)) actIds,JSON_QUERY((SELECT Id id FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubIds FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
 
             """)
@@ -118,22 +102,24 @@ jobs:
             data=##DATA##
             from pymongo import MongoClient
             from datetime import datetime,timezone
-            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
-                store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
-                row=store.find_one({'userId':data['demoProbe'],'semesterId':'FALL2026'}) or {}
-                feed=row.get('feed') or {}
-                student=(feed.get('students') or [{}])[0]
-                print(json.dumps(dict(at=feed.get('asOf'),now=datetime.now(timezone.utc).isoformat(),dirty=row.get('dirty'),clubs=len(feed.get('clubs',[])),activities=len(feed.get('activities',[])),signals=len(student.get('tagAffinities',{})),warnings=(row.get('result') or {}).get('warnings',[])[:4],fresh=store.count_documents({'dirty':False,'resultExpiresAt':{'$gt':datetime.now(timezone.utc)}})),default=str))
+            for person in data['testers']:
+                data['demoProbe']=person['id']
+                with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
+                    store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
+                    row=store.find_one({'userId':data['demoProbe'],'semesterId':'FALL2026'}) or {}
+                    feed=row.get('feed') or {}
+                    student=(feed.get('students') or [{}])[0]
+                    print(json.dumps(dict(student=person["n"],at=feed.get('asOf'),now=datetime.now(timezone.utc).isoformat(),dirty=row.get('dirty'),clubs=len(feed.get('clubs',[])),activities=len(feed.get('activities',[])),signals=len(student.get('tagAffinities',{})),warnings=(row.get('result') or {}).get('warnings',[])[:4],fresh=store.count_documents({'dirty':False,'resultExpiresAt':{'$gt':datetime.now(timezone.utc)}})),default=str))
 
-            for kind, key in (('activities','actIds'),('clubs','clubIds')):
-                url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['demoProbe'])+'?semesterId=FALL2026&type='+kind
-                try:
-                    with urlopen(Request(url,headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}),timeout=8) as r:
-                        body=json.load(r)
-                        allowed={item['id'] for item in data[key]}
-                        ids=[item['id'] for item in body.get('items',[])]
-                        print(json.dumps(dict(kind=kind,http=r.status,state=body['status'],available=body.get('available'),count=len(ids),firstSix=ids[:6],outside=len(set(ids)-allowed))))
-                except Exception as e: print(json.dumps(dict(kind=kind,error=type(e).__name__)))
+                for kind, key in (('activities','actIds'),('clubs','clubIds')):
+                    url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['demoProbe'])+'?semesterId=FALL2026&type='+kind
+                    try:
+                        with urlopen(Request(url,headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}),timeout=8) as r:
+                            body=json.load(r)
+                            allowed={item['id'] for item in data[key]}
+                            ids=[item['id'] for item in body.get('items',[])]
+                            print(json.dumps(dict(student=person["n"],kind=kind,http=r.status,state=body['status'],available=body.get('available'),count=len(ids),firstSix=ids[:6],outside=len(set(ids)-allowed))))
+                    except Exception as e: print(json.dumps(dict(student=person["n"],kind=kind,error=type(e).__name__)))
             """
             response=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace("##DATA##",json.dumps(sample)))
             for line in response.stdout.splitlines():
