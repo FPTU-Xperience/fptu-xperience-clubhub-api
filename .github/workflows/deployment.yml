@@ -77,9 +77,10 @@ jobs:
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
             USE ClubReportHub_Club;
-            SELECT (SELECT Id clubId,Code,Name,Category,IsActive,IsRecruiting,CAST(IIF(DeletedAtUtc IS NOT NULL,1,0) AS bit) archived,LEN(Description) intro,LEN(LogoUrl) logo,LEN(CoverImageUrl) cover,LEN(Tagline) tagline,LEN(Rules) rules,LEN(MembershipRequirements) requirements, (SELECT COUNT(*) FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.IsActive=1) managers,(SELECT COUNT(*) FROM ClubMemberships m WHERE m.ClubId=c.Id AND m.IsDeleted=0 AND m.Status='Approved') members FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE CampusCode='HCM' ORDER BY Id;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) qty,SUM(IIF(IsActive=1 AND DeletedAtUtc IS NULL,1,0)) active FROM Clubs GROUP BY CampusCode)z;
-            SELECT (SELECT c.Id ownerClub,u.Username manager FROM (SELECT 1 n)z FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c JOIN ClubManagerAssignments a ON a.ClubId=c.Id JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%';
+            SELECT (SELECT c.Code club,u.Username demo,m.Status membership,m.Role memberRole FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c JOIN ClubMemberships m ON m.ClubId=c.Id JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=m.UserId WHERE c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' AND m.IsDeleted=0 ORDER BY c.Id,u.Username;
+            SELECT (SELECT ClubId wallet,SemesterId period,Granted,Available,Reserved,Spent FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Admin.dbo.RawFundingAccount WHERE CampusCode='HCM';
+            SELECT (SELECT Id clubId,IIF(LogoUrl LIKE '%picsum%' OR LogoUrl LIKE '%placehold%' OR LogoUrl LIKE '%dicebear%',1,0) genericLogo, IIF(CoverImageUrl LIKE '%picsum%' OR CoverImageUrl LIKE '%placehold%' OR CoverImageUrl LIKE '%unsplash%',1,0) genericCover,LEFT(Description,110) intro FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs WHERE Id IN (1048,1059,1077);
+            SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Activities WHERE ClubId IN(SELECT Id FROM Clubs WHERE CampusCode='HCM') OR OrganizerCampusCode='HCM') hcmActivities,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityApplication WHERE CampusCode='HCM') hcmApplications FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             """)
 
