@@ -1,10 +1,10 @@
-name: Verify HCM active data and reference student's recommendations
+name: Stage 1 HCM activity scenarios
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Verify HCM identity, roster and recommendation read
+        description: Count accounts, clubs, assets and conflicting roster codes
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read public catalog data and recommendation service
+      - name: Read the campus inventory
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -48,76 +48,19 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            def selected_container(service):
-                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
-                             '--filter', f'label=com.docker.compose.service={service}')
-                ids = result.stdout.split()
-                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
-
-            def inspect(container):
-                if not container:
-                    return {}
-                result = run('docker', 'inspect', container)
-                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
-
-            def environment(info):
-                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
-
-            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
+            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE ClubReportHub_Auth;
             SET NOCOUNT ON;
-            DECLARE @email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn';
-            SELECT (SELECT u.Id accountId,u.CampusCode campus,IIF(u.GoogleSubject IS NOT NULL,1,0) linkedGoogle,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.SemesterRosterRow rr JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=rr.RevisionId AND ro.CampusCode=u.CampusCode JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId AND s.IsActive=1 WHERE rr.UserId=u.Id AND rr.Email=u.Email AND rr.Active=1) activeRows FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Users u WHERE u.Email=@email;
-            SELECT (SELECT (SELECT COUNT(*) FROM Users WHERE CampusCode='HCM') hcmAccounts,(SELECT COUNT(*) FROM Users WHERE CampusCode<>'HCM') outsideAccounts,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM') hcmClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode<>'HCM') outsideClubs,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.Clubs WHERE LEN(TRIM(COALESCE(CoverImageUrl,'')))=0 OR LEN(TRIM(COALESCE(LogoUrl,'')))=0) missingClubMedia,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking WHERE CampusCode='HCM') hcmBookings FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT JSON_QUERY((SELECT Id id, Code code,IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL OR NULLIF(TRIM(LogoUrl),'') IS NULL,0,1) hasMedia FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubs FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT s.* FOR JSON PATH,ROOT('semesters')) FROM (SELECT Id,SemesterCode,Label,StartDate,EndDate,IsActive FROM ClubReportHub_Admin.dbo.Semesters)s;
+            SELECT (SELECT c.Id id,c.Name name,c.Code code,c.Category category, c.CoverImageUrl [cover],c.LogoUrl logo,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Activities a WHERE a.ClubId=c.Id) activityCount FROM ClubReportHub_Club.dbo.Clubs c WHERE c.CampusCode='HCM' FOR JSON PATH,ROOT('clubs'));
+            SELECT (SELECT Id id,Code code,Name name,Capacity places FROM ClubReportHub_Activity.dbo.CampusVenue WHERE CampusCode='HCM' AND IsBookable=1 FOR JSON PATH,ROOT('venues'));
+            SELECT (SELECT CAST(SYSUTCDATETIME() AS datetimeoffset) now,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityResource) assets,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityContests) contests,(SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityClosingReport) reports FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            if result.returncode:raise SystemExit(1)
-            data={}
             for line in result.stdout.splitlines():
-                if line.strip().startswith('{'):
-                    row=json.loads(line)
-                    if 'clubs' in row:data.update(row)
-                    else:
-                        if 'accountId' in row:data.update(row)
-                        print(json.dumps(row))
-            service_id=selected_container("recommendation-service")
-            probe='''
-            import os,json
-            from urllib.request import Request,urlopen
-            data=##DATA##
-            from pymongo import MongoClient
-            from datetime import datetime,timezone
-            from recommendation_engine.engine import recommend
-            from recommendation_engine.validation import ValidationError,candidate
-            from urllib.error import HTTPError
-            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
-                store=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
-                row=store.find_one({'userId':data['accountId'],'semesterId':'FALL2026'}) or {}
-                feed=row.get('feed') or {}
-                status=dict(now=datetime.now(timezone.utc).isoformat(),asOf=feed.get('asOf'),dirty=row.get('dirty'),needsFeed=row.get('needsFeed'),lastError=row.get('lastError'),expiry=str(row.get('resultExpiresAt')),feedCampus=(feed.get("students") or [{}])[0].get('campusCode'),candidates=len(feed.get('clubs',[])))
-                try:
-                    if feed: status['calc']=recommend(feed)['results'][0]['status']
-                except ValidationError as error:
-                    status['reason']=str(error)
-                    status['badIds']=[]
-                    for group,kind in [('clubs','club'),('activities','activity')]:
-                        for item in feed.get(group,[]):
-                            try: candidate(item,kind)
-                            except ValidationError: status['badIds'].append((kind,item['id']))
-                except Exception as error: status['reason']=type(error).__name__
-                print(json.dumps(status))
-            headers={'X-Recommendation-Token':os.environ['RECOMMENDATION_TOKEN']}
-            url='http://127.0.0.1:8080/internal/recommendations/users/'+str(data['accountId'])+'?semesterId=FALL2026&type=clubs'
-            with urlopen(Request(url,headers=headers),timeout=10) as r:
-                payload=json.load(r)
-                clubs={x['id']:x for x in data['clubs']}
-                items=payload.get('items',[])[:6]
-                print(json.dumps(dict(http=r.status,status=payload.get('status'),available=payload.get('available'),firstSix=[clubs.get(x['id'],{}).get('code') for x in items],outside=sum(x['id'] not in clubs for x in items),missingMedia=sum(not clubs.get(x['id'],{}).get('hasMedia') for x in items))))
-            '''
-            r=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace('##DATA##',json.dumps(data)))
-            for line in r.stdout.splitlines():
-                if line.startswith('{'): print(json.dumps(json.loads(line)))
-            if r.returncode:raise SystemExit(1)
+                line=line.strip()
+                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
+                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
+            if result.returncode:raise SystemExit(1)
             PY
