@@ -75,20 +75,25 @@ jobs:
                     elif line.startswith(('Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
                 if result.returncode: raise SystemExit(1)
             sql(r"""
-            DECLARE @s nvarchar(max)='';
-            SELECT @s+=N'USE '+QUOTENAME(name)+N';
-            SELECT (SELECT DB_NAME() db,t.name t, (SELECT SUM(rows) FROM sys.partitions p WHERE p.object_id=t.object_id AND p.index_id<2) n,
-             (SELECT STRING_AGG(CAST(c.name+IIF(c.is_identity=1,''#'',IIF(c.is_nullable=1,''?'',IIF(c.default_object_id>0,''='','''')))+ '':'' + TYPE_NAME(c.user_type_id)+IIF(c.max_length>0,CAST(c.max_length as varchar),'''') AS nvarchar(max)),'' '') WITHIN GROUP(ORDER BY c.column_id) FROM sys.columns c WHERE c.object_id=t.object_id) cols,
-             (SELECT STRING_AGG(OBJECT_NAME(f.referenced_object_id),'','') FROM sys.foreign_keys f WHERE f.parent_object_id=t.object_id) fk
-            FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM sys.tables t WHERE t.is_ms_shipped=0;
-            ' FROM sys.databases WHERE name like 'ClubReportHub[_]%';
-            EXEC(@s);
-            USE ClubReportHub_Auth;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT u.CampusCode campus,r.Name roleName,COUNT(*) total,SUM(IIF(u.Username LIKE 'fulldemo.%',1,0)) test FROM Users u JOIN UserRoles ur ON ur.UserId=u.Id JOIN Roles r ON r.Id=ur.RoleId WHERE u.IsActive=1 AND u.IsLocked=0 GROUP BY u.CampusCode,r.Name)z;
             USE ClubReportHub_Admin;
-            SELECT (SELECT SemesterCode semester,IsActive active,StartDate startDate,EndDate endDate FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Semesters;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT r.CampusCode campus,s.SemesterCode roster,COUNT(*) total,SUM(IIF(x.Active=1,1,0)) activeCount FROM SemesterRoster r JOIN SemesterRosterRow x ON x.RevisionId=r.RevisionId JOIN Semesters s ON s.Id=r.SemesterId GROUP BY r.CampusCode,s.SemesterCode)z;
-
+            SELECT (SELECT p.SemesterId policy,p.Environment,p.Scope,p.EffectiveAt,JSON_VALUE(p.SnapshotJson,'$.policy.semesterId') matching,JSON_VALUE(p.SnapshotJson,'$.indexFormulaVersion') formula,b.IsActive,b.ApprovalStatus,b.IsLocked FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ApprovedExperiencePolicies p JOIN SemesterBenchmarkConfigs b ON b.Id=p.BenchmarkId;
+            SELECT (SELECT s.SemesterCode period,c.CampusCode calendar,c.TermStartDate,c.Block10StartDate,c.Block3StartDate FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM AcademicCalendars c JOIN Semesters s ON c.SemesterId=s.Id;
+            SELECT (SELECT GoogleDomain domain,InAppNotifications,EmailNotifications,Digest,RateLimit,Retention,UpdatedAtUtc,ISJSON(DiscoveryCaptureJson) discovery FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM PlatformSettings;
+            SELECT (SELECT Position pos,Label,Multiplier FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM BonusMatrixNodes;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (
+            SELECT u.CampusCode campus,r.Name roleName,IIF(u.Username LIKE 'fulldemo.%',1,0) demo,COUNT(*) total, SUM(IIF(u.PasswordHash IS NOT NULL,1,0)) hasPw,SUM(IIF(u.GoogleSubject IS NOT NULL,1,0)) hasGoogle,SUM(IIF(y.UserId IS NOT NULL,1,0)) inRoster,SUM(IIF(y.UserId IS NOT NULL AND y.Email=u.Email AND y.CampusCode=u.CampusCode AND (u.PasswordHash IS NOT NULL OR u.GoogleSubject IS NOT NULL),1,0)) linked
+            FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
+            LEFT JOIN (SELECT x.* FROM SemesterRosterRow x JOIN SemesterRoster ro ON x.RevisionId=ro.RevisionId JOIN Semesters s ON s.Id=ro.SemesterId WHERE s.IsActive=1 AND x.Active=1)y ON y.UserId=u.Id
+            WHERE u.IsActive=1 AND u.IsLocked=0 GROUP BY u.CampusCode,r.Name,IIF(u.Username LIKE 'fulldemo.%',1,0))z;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT u.CampusCode campus,r.Name roleName,MIN(u.Username) firstDemo,MAX(u.Username) lastDemo,SUM(IIF(u.Email LIKE '%@fpt.edu.vn',1,0)) school FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId WHERE u.Username LIKE 'fulldemo.%' GROUP BY u.CampusCode,r.Name)z;
+            SELECT (SELECT Period reportPeriod,DueDate,IsActive FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Report.dbo.ReportingDeadlines;
+            SELECT (SELECT Code cat,Name FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.ClubCategories;
+            USE ClubReportHub_Activity;
+            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode venue,VenueType,COUNT(*) qty,MIN(Code) firstCode,MAX(Code) lastCode, SUM(IIF(IsBookable=1,1,0)) bookable FROM CampusVenue GROUP BY CampusCode,VenueType)z;
+            SELECT (SELECT CampusCode equip,Code,Name,Quantity,IsBookable FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM CampusEquipment;
+            SELECT (SELECT MAX(DATALENGTH(ImageUrl)) mapSize,COUNT(AttendanceLatitude) geos FROM CampusBookingLayout FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT name dbName, (SELECT SUM(size)/128 FROM sys.master_files WHERE database_id=d.database_id) sizeMB FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM sys.databases d WHERE name LIKE 'ClubReportHub[_]%';
+            SELECT (SELECT SYSUTCDATETIME() serverUtc FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             """)
             PY
