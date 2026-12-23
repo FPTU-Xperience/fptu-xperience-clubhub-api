@@ -57,9 +57,44 @@ jobs:
             SELECT (SELECT u.Id actorId,u.CampusCode campus,u.IsActive active,u.IsLocked locked,IIF(u.GoogleSubject IS NULL,0,1) linkedGoogle,STRING_AGG(CAST(r.Name AS nvarchar(max)),',') roles FROM Users u LEFT JOIN UserRoles ur ON ur.UserId=u.Id LEFT JOIN Roles r ON r.Id=ur.RoleId WHERE u.Email=@email GROUP BY u.Id,u.CampusCode,u.IsActive,u.IsLocked,u.GoogleSubject FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             SELECT (SELECT q.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode authCampus,COUNT(*) accounts,SUM(IIF(Username LIKE 'fulldemo.%',1,0)) demo,SUM(IIF(GoogleSubject IS NOT NULL,1,0)) linkedGoogle FROM Users GROUP BY CampusCode)q;
             SELECT (SELECT q.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode clubCampus,COUNT(*) clubs,SUM(IIF(NULLIF(TRIM(CoverImageUrl),'') IS NULL,1,0)) missingCover,SUM(IIF(NULLIF(TRIM(LogoUrl),'') IS NULL,1,0)) missingLogo,SUM(IIF(LEN(TRIM(COALESCE(Description,'')))<65,1,0)) thinDescriptions FROM ClubReportHub_Club.dbo.Clubs GROUP BY CampusCode)q;
-            SELECT (SELECT c.Id clubId,c.Code code,c.Name title,c.CampusCode campus,c.Category category,IIF(NULLIF(TRIM(c.CoverImageUrl),'') IS NULL,1,0) missingCover,IIF(NULLIF(TRIM(c.LogoUrl),'') IS NULL,1,0) missingLogo,LEN(TRIM(COALESCE(c.Description,''))) descriptionChars,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubMemberships m WHERE m.ClubId=c.Id AND m.IsDeleted=0 AND m.Status='Approved') members,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubManagerAssignments m WHERE m.ClubId=c.Id AND m.IsActive=1) managers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.Clubs c WHERE c.CampusCode IN ('HAN','HCM','GLOBAL') ORDER BY c.CampusCode,c.Id;
+            SELECT (SELECT c.Id clubId,c.Code code,c.Name title,c.CampusCode campus,c.Category category,IIF(NULLIF(TRIM(c.CoverImageUrl),'') IS NULL,1,0) missingCover,IIF(NULLIF(TRIM(c.LogoUrl),'') IS NULL,1,0) missingLogo,LEN(TRIM(COALESCE(c.Description,''))) descriptionChars,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubMemberships m WHERE m.ClubId=c.Id AND m.IsDeleted=0 AND m.Status='Approved') members,(SELECT COUNT(*) FROM ClubReportHub_Club.dbo.ClubManagerAssignments m WHERE m.ClubId=c.Id AND m.IsActive=1) managers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.Clubs c  ORDER BY c.CampusCode,c.Id;
             SELECT (SELECT ro.CampusCode rosterCampus,s.SemesterCode semester,s.IsActive active,COUNT(r.Id) rows,SUM(IIF(r.Active=1,1,0)) activeRows,SUM(IIF(u.Email=@email,1,0)) target FROM ClubReportHub_Admin.dbo.SemesterRoster ro JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId LEFT JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=ro.RevisionId LEFT JOIN Users u ON u.Id=r.UserId GROUP BY ro.CampusCode,s.SemesterCode,s.IsActive FOR JSON PATH,ROOT('rosters'));
-            SELECT (SELECT s.SemesterCode semester,h.CampusCode campus,COUNT(*) duplicateStudentCodes FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRoster z ON z.SemesterId=h.SemesterId AND z.CampusCode='HCM' JOIN ClubReportHub_Admin.dbo.SemesterRosterRow a ON a.RevisionId=h.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRosterRow b ON b.RevisionId=z.RevisionId AND b.StudentCode=a.StudentCode AND b.UserId<>a.UserId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=h.SemesterId WHERE h.CampusCode='HAN' GROUP BY s.SemesterCode,h.CampusCode FOR JSON PATH,ROOT('rosterConflicts'));
+            SELECT (SELECT s.SemesterCode semester,h.CampusCode campus,COUNT(*) duplicateStudentCodes FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRoster z ON z.SemesterId=h.SemesterId AND z.CampusCode>h.CampusCode JOIN ClubReportHub_Admin.dbo.SemesterRosterRow a ON a.RevisionId=h.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRosterRow b ON b.RevisionId=z.RevisionId AND b.StudentCode=a.StudentCode AND b.UserId<>a.UserId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=h.SemesterId GROUP BY s.SemesterCode,h.CampusCode FOR JSON PATH,ROOT('rosterConflicts'));
+
+            SELECT (SELECT s.SemesterCode semester,r.CampusCode campus,COUNT(*) rows FROM ClubReportHub_Admin.dbo.SemesterRosterRow r JOIN ClubReportHub_Admin.dbo.SemesterRosterRevision v ON v.Id=r.RevisionId JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.Id=v.RosterId JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=ro.SemesterId GROUP BY s.SemesterCode,r.CampusCode FOR JSON PATH,ROOT('history'));
+            SELECT (SELECT 'ActivityApplication' entity,CampusCode campus,COUNT(*) rows FROM ClubReportHub_Activity.dbo.ActivityApplication GROUP BY CampusCode UNION ALL SELECT 'ActivityBooking',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityBooking GROUP BY CampusCode UNION ALL SELECT 'Venue',CampusCode,COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue GROUP BY CampusCode UNION ALL SELECT 'CreationApplication',CampusCode,COUNT(*) FROM ClubReportHub_Club.dbo.ClubCreationApplications GROUP BY CampusCode UNION ALL SELECT 'FundingAccount',CampusCode,COUNT(*) FROM ClubReportHub_Admin.dbo.RawFundingAccount GROUP BY CampusCode FOR JSON PATH,ROOT('locations'));
+
+            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Activity.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Admin.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Admin' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Auth] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Auth.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Auth.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Auth' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Club.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Club' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Export] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Export.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Export.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Export' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Finance] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Finance.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Finance.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Finance' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Notification] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Notification.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Notification.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Notification' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            BACKUP DATABASE [ClubReportHub_Report] TO DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/campus_merge_20261223_Report.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Report' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
