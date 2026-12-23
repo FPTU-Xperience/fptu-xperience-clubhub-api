@@ -1,10 +1,10 @@
-name: Rehearse HCM Stage 1 consolidation
+name: Apply HCM Stage 1 consolidation
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Check data and roll back
+        description: Apply verified production campus merge once
         type: boolean
         default: false
 
@@ -191,8 +191,10 @@ jobs:
             FROM ClubReportHub_Club.dbo.Clubs c JOIN #profiles p ON p.Id=c.Id AND p.Code=c.Code;
             IF @@ROWCOUNT<>55 THROW 51000,'Campus: incomplete club content',1;
 
-            ROLLBACK TRANSACTION;
-            SELECT (SELECT (SELECT COUNT(*) FROM #users) movedUsers,(SELECT COUNT(*) FROM #clubs) movedClubs,(SELECT COUNT(*) FROM #roster) activeRosterRows,@revoked revoked,@membershipRefs membershipRefs,@formation formationApps,@oldRooms disabledOtherRooms,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @movedUsers int=(SELECT COUNT(*) FROM #users), @movedClubs int=(SELECT COUNT(*) FROM #clubs), @activeRoster int=(SELECT COUNT(*) FROM #roster);
+            COMMIT TRANSACTION;
+            SELECT (SELECT @movedUsers movedUsers,@movedClubs movedClubs,@activeRoster activeRosterRows,@revoked revoked,@membershipRefs membershipRefs,@formation formationApps,@oldRooms disabledOtherRooms,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
 
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
