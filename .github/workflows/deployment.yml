@@ -226,7 +226,9 @@ jobs:
             WITH marker_reports AS (
                 SELECT Id FROM ClubReportHub_Report.dbo.Reports WHERE SeedKey IS NOT NULL
             ), marked_activities AS (
-                SELECT a.Id
+                SELECT a.Id, a.SourceReportId, CASE
+                    WHEN LEFT(a.Title, 7) = N'[DEMO] ' AND a.Description = N'Dữ liệu demo cho bộ lọc tag và đặt tài nguyên.'
+                        THEN 'BOOKING_TAG_SEED' ELSE 'REPORT_SEED_KEY' END AS Provenance
                 FROM ClubReportHub_Activity.dbo.Activities a
                 WHERE (LEFT(a.Title, 7) = N'[DEMO] ' AND a.Description = N'Dữ liệu demo cho bộ lọc tag và đặt tài nguyên.')
                    OR EXISTS (SELECT 1 FROM marker_reports r WHERE r.Id = a.SourceReportId)
@@ -243,15 +245,27 @@ jobs:
                     JOIN marked_activities a ON a.Id = s.ActivityId) AS sessionsLinkedToMarkedActivities,
                 (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p
                     JOIN marked_activities a ON a.Id = p.ActivityId
-                    WHERE NOT EXISTS (SELECT 1 FROM seeded_memberships m WHERE m.UserId = p.UserId)) AS participantsWithoutDemoMembershipMarker
+                    WHERE NOT EXISTS (SELECT 1 FROM seeded_memberships m WHERE m.UserId = p.UserId)) AS participantsWithoutDemoMembershipMarker,
+                JSON_QUERY((
+                    SELECT a.Id AS activityId, a.SourceReportId AS sourceReportId, a.Provenance AS provenance,
+                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.Sessions s WHERE s.ActivityId = a.Id) AS sessions,
+                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p WHERE p.ActivityId = a.Id) AS participants,
+                        (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityParticipants p WHERE p.ActivityId = a.Id
+                            AND NOT EXISTS (SELECT 1 FROM seeded_memberships m WHERE m.UserId = p.UserId)) AS participantsWithoutDemoMarker
+                    FROM marked_activities a
+                    ORDER BY a.Id
+                    FOR JSON PATH
+                )) AS activityCandidates
             FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
             """
                 result = run('docker', 'exec', '-i', 'clubreporthub-sqlserver', 'sh', '-c',
-                             'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -h -1 -w 2048',
+                             'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 4096',
                              input=inventory)
                 try:
-                    data = json.loads(result.stdout.strip()) if result.returncode == 0 else None
-                except json.JSONDecodeError:
+                    output = ''.join(line.strip() for line in result.stdout.splitlines())
+                    payload = output[output.index('{'):output.rindex('}')+1]
+                    data = json.loads(payload) if result.returncode == 0 else None
+                except ValueError:
                     data = None
                 if isinstance(data, dict):
                     print(json.dumps({'sqlSeedInventory': data}))
