@@ -76,7 +76,7 @@ jobs:
                 if result.returncode: raise SystemExit(1)
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
-            SET XACT_ABORT ON;
+            SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NUMERIC_ROUNDABORT OFF; SET XACT_ABORT ON;
             SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
             BEGIN TRANSACTION;
             DECLARE @now datetimeoffset=SYSUTCDATETIME(),@period varchar(20)='FALL2026',@sem uniqueidentifier,@end datetimeoffset,@policy uniqueidentifier,@policyjson nvarchar(max);
@@ -101,6 +101,7 @@ jobs:
             DECLARE @review int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv03'),@review2 int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv04');
             IF @review IS NULL OR @review2 IS NULL THROW 51000,'Launch: missing reviewer',1;
             IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.Activities)<>152 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.ActivityApplication)<>69 THROW 51000,'Launch: source changed or already refreshed',1;
+
 
             DELETE FROM LaunchCheck26_Activity.dbo.[ActivityApplicationHistory];
             DELETE FROM LaunchCheck26_Activity.dbo.[ActivityAttendances];
