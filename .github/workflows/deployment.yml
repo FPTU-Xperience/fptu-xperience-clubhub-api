@@ -1,10 +1,10 @@
-name: Apply HCM demo data once
+name: HCM discovery
 
 on:
   workflow_dispatch:
     inputs:
-      apply_hcm_20261223:
-        description: Replace cross-campus demo transactions, preserve login and clubs, move seven clubs and seed HCM
+      inventory_demo:
+        description: Add discovery clicks for six HCM demo students and verify feed
         type: boolean
         default: false
 
@@ -22,10 +22,10 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Validate backups, update demo data and check invariants
+      - name: Read back committed HCM data and recommendation eligibility
         uses: appleboy/ssh-action@v1.0.3
         env:
-          APPLY_HCM: ${{ inputs.apply_hcm_20261223 && 'true' || 'false' }}
+          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -33,7 +33,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: APPLY_HCM
+          envs: INVENTORY_DEMO
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -63,7 +63,7 @@ jobs:
             def environment(info):
                 return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
 
-            if os.environ.get('APPLY_HCM')!='true': raise SystemExit(0)
+            if os.environ.get('INVENTORY_DEMO')!='true': raise SystemExit(0)
             media=environment(inspect('clubreporthub-auth'))
             print(json.dumps(dict(r2=all(media.get('Media__R2__'+x) for x in ['Endpoint','Bucket','AccessKeyId','SecretAccessKey']),standard=media.get('Media__R2__PublicOrigin','').rstrip('/')=='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev',disk=shutil.disk_usage('/').free//1048576)))
             sample={}
