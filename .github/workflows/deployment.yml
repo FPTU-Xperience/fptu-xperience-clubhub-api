@@ -50,26 +50,70 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE ClubReportHub_Activity;
             SET NOCOUNT ON;
+            SET LOCK_TIMEOUT 8000;
             DECLARE @now datetimeoffset=SYSUTCDATETIME();
-            WITH counts AS (
-             SELECT c.Id,c.Code,COUNT(a.Id) n
-             FROM ClubReportHub_Club.dbo.Clubs c LEFT JOIN Activities a ON a.ClubId=c.Id
-             WHERE c.CampusCode='HCM' GROUP BY c.Id,c.Code
-            )
-            SELECT (SELECT MIN(n) minPerClub,MAX(n) maxPerClub,COUNT(*) clubCount,SUM(n) activityCount FROM counts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            WITH phases AS (
-             SELECT a.Id,CASE WHEN a.Status='Completed' OR a.EndTimeUtc<=@now THEN 'COMPLETED' WHEN a.StartTimeUtc>@now THEN 'UPCOMING' ELSE 'LIVE' END phase
-             FROM Activities a WHERE a.CoverImageUrl LIKE '%/activity-261223/%' AND a.CoverImageUrl NOT LIKE '%/original-%'
-            )
-            SELECT (SELECT p.phase,COUNT(*) activities,SUM(IIF(c.Enabled=1,1,0)) contests,SUM(IIF(r.Status='SUBMITTED',1,0)) submittedReports,
-             SUM(IIF(b.Status='CONFIRMED',1,0)) confirmedBookings
-             FROM phases p LEFT JOIN ActivityContests c ON c.ActivityId=p.Id LEFT JOIN ActivityClosingReport r ON r.ActivityId=p.Id
-             LEFT JOIN ActivityBooking b ON b.ActivityId=p.Id GROUP BY p.phase FOR JSON PATH,ROOT('newPhases'));
-            SELECT (SELECT COUNT(*) seededMedia,COUNT(DISTINCT ActivityId) activities FROM ActivityResource WHERE Kind='MEDIA' AND DetachedAtUtc IS NULL AND Url LIKE '%/activity-261223/%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) activeVice FROM ClubReportHub_Club.dbo.ClubViceAppointment a JOIN ClubReportHub_Club.dbo.ClubMemberships m ON m.Id=a.MembershipId AND m.ClubId=a.ClubId AND m.UserId=a.UserId JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.UserId WHERE u.Email=N'cuongnkce161131@fpt.edu.vn' AND a.Status='APPROVED' AND m.Status='Approved' AND m.IsDeleted=0 AND a.[From]<=@now AND a.Until>@now FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) matchingPriorMedia FROM Activities a WHERE a.CoverImageUrl LIKE '%/activity-261223/original-%' AND (SELECT COUNT(*) FROM ActivityResource r WHERE r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL)=2 FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            USE ClubReportHub_Admin;
+            SELECT (SELECT SemesterCode code,StartDate starts,EndDate ends,IsActive active,
+                   IIF(IsActive=1 AND @now BETWEEN StartDate AND EndDate,1,0) inEffect
+                   FROM Semesters WHERE IsActive=1 OR EndDate>=@now ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
+            SELECT (SELECT s.SemesterCode semester,COUNT(r.UserId) activeRosterMembers
+                   FROM Semesters s LEFT JOIN SemesterRoster h ON h.SemesterId=s.Id AND h.CampusCode='HCM'
+                   LEFT JOIN SemesterRosterRow r ON r.RevisionId=h.RevisionId AND r.CampusCode='HCM' AND r.Active=1
+                   WHERE s.IsActive=1 OR s.EndDate>=@now GROUP BY s.SemesterCode FOR JSON PATH,ROOT('roster'));
+            SELECT (SELECT SemesterId semester,Environment environment,Scope scope,COUNT(*) versions
+                   FROM ApprovedExperiencePolicies GROUP BY SemesterId,Environment,Scope FOR JSON PATH,ROOT('approvedPolicyVersions'));
+            SELECT (SELECT (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1) bookableVenues,
+                   (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1) equipmentTypes,
+                   (SELECT COUNT(*) FROM CampusBookingPolicy WHERE CampusCode='HCM') bookingPolicies,
+                   (SELECT COUNT(*) FROM ActivityClosingPolicy WHERE CampusCode='HCM') closingPolicies,
+                   (SELECT COUNT(*) FROM Quests WHERE CampusCode='HCM') campusQuests,
+                   (SELECT COUNT(*) FROM CampusRewards WHERE CampusCode='HCM') campusRewards,
+                   (SELECT COUNT(*) FROM ClubRewardRedemptions) rewardRedemptions,
+                   (SELECT COUNT(*) FROM XpLedgerEntries) xpLedgerEntries,
+                   (SELECT COUNT(*) FROM RawFundingAccount) fundingAccounts,
+                   (SELECT COUNT(*) FROM RawFundingReservation) fundingReservations
+                   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT CampusCode campus,COUNT(*) accounts
+                   FROM ClubReportHub_Auth.dbo.Users GROUP BY CampusCode FOR JSON PATH,ROOT('accountCampus'));
+            SELECT (SELECT r.Name role,COUNT(DISTINCT u.Id) activeAccounts
+                   FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id
+                   JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
+                   WHERE u.CampusCode='HCM' AND u.IsActive=1 AND u.IsLocked=0 GROUP BY r.Name FOR JSON PATH,ROOT('activeRoles'));
+            SELECT (SELECT Status status,COUNT(*) records FROM SelfDeclarations GROUP BY Status FOR JSON PATH,ROOT('declarations'));
+
+            USE ClubReportHub_Club;
+            SELECT (SELECT COUNT(*) clubCount,
+                   SUM(IIF(NULLIF(LTRIM(RTRIM(c.Description)),N'') IS NULL,1,0)) noDescription,
+                   SUM(IIF(NULLIF(c.CoverImageUrl,N'') IS NULL,1,0)) noCover,
+                   SUM(IIF(NULLIF(c.LogoUrl,N'') IS NULL,1,0)) noLogo,
+                   SUM(IIF(a.ClubId IS NULL,1,0)) withoutActiveManagerAssignment,
+                   SUM(IIF(g.ClubId IS NULL,1,0)) withoutPublishedClubReward
+                   FROM Clubs c
+                   LEFT JOIN (SELECT DISTINCT ClubId FROM ClubManagerAssignments WHERE IsActive=1) a ON a.ClubId=c.Id
+                   LEFT JOIN (SELECT DISTINCT ClubId FROM ClubReportHub_Admin.dbo.ClubRewards WHERE Status='PUBLISHED') g ON g.ClubId=c.Id
+                   WHERE c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT Code clubCode,Name clubName FROM Clubs c
+                   WHERE c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM ClubManagerAssignments a WHERE a.ClubId=c.Id AND a.IsActive=1)
+                   ORDER BY Code FOR JSON PATH,ROOT('clubsMissingManager'));
+            SELECT (SELECT Status status,COUNT(*) records FROM ClubCreationApplications GROUP BY Status FOR JSON PATH,ROOT('formationApplications'));
+            SELECT (SELECT Status status,COUNT(*) records FROM ClubMemberships WHERE IsDeleted=0 GROUP BY Status FOR JSON PATH,ROOT('memberships'));
+
+            USE ClubReportHub_Activity;
+            SELECT (SELECT COUNT(*) activities,
+                   SUM(IIF(a.EndTimeUtc<=@now,1,0)) ended,
+                   SUM(IIF(a.StartTimeUtc<=@now AND a.EndTimeUtc>@now,1,0)) live,
+                   SUM(IIF(a.StartTimeUtc>@now,1,0)) upcoming,
+                   (SELECT COUNT(*) FROM ActivityParticipants) registrations,
+                   (SELECT COUNT(*) FROM ActivityAttendances) checkIns,
+                   (SELECT COUNT(DISTINCT ActivityId) FROM ActivityAttendances) activitiesWithCheckIns,
+                   (SELECT COUNT(*) FROM ActivityHeldXp) heldXpRows
+                   FROM Activities a WHERE a.PublicationStatus='PUBLISHED' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT Status status,COUNT(*) records FROM ActivityApplication WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('activityApplications'));
+            SELECT (SELECT Status status,COUNT(*) records FROM ActivityBooking WHERE CampusCode='HCM' GROUP BY Status FOR JSON PATH,ROOT('bookings'));
+            SELECT (SELECT Status status,COUNT(*) records FROM ActivityClosingReport GROUP BY Status FOR JSON PATH,ROOT('closingReports'));
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
