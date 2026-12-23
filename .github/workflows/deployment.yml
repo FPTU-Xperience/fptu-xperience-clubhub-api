@@ -1,10 +1,10 @@
-name: Campus launch preflight
+name: Campus launch backup
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Inspect business schema and bootstrap readiness
+        description: Back up and restore isolated rehearsal copies
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read recommendation runtime status and counts
+      - name: Verify SQL backups and isolated rehearsal databases
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -46,7 +46,7 @@ jobs:
             import time
 
             def run(*args, **kwargs):
-                return subprocess.run(args, text=True, capture_output=True, timeout=55, **kwargs)
+                return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
             def selected_container(service):
                 result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
@@ -72,28 +72,77 @@ jobs:
                     line=line.strip()
                     if line.startswith('{'):print(json.dumps(json.loads(line),ensure_ascii=False))
                     elif line.startswith('Msg '):print(json.dumps(dict(msg=line[:110])))
-                    elif line.startswith(('Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
+                    elif line.startswith(('Launch:', 'Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
                 if result.returncode: raise SystemExit(1)
+            if shutil.disk_usage("/").free<11500*1048576:raise SystemExit(2)
             sql(r"""
-            USE ClubReportHub_Admin;
-            SELECT (SELECT p.SemesterId policy,p.Environment,p.Scope,p.EffectiveAt,JSON_VALUE(p.SnapshotJson,'$.policy.semesterId') matching,JSON_VALUE(p.SnapshotJson,'$.indexFormulaVersion') formula,b.IsActive,b.ApprovalStatus,b.IsLocked FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ApprovedExperiencePolicies p JOIN SemesterBenchmarkConfigs b ON b.Id=p.BenchmarkId;
-            SELECT (SELECT s.SemesterCode period,c.CampusCode calendar,c.TermStartDate,c.Block10StartDate,c.Block3StartDate FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM AcademicCalendars c JOIN Semesters s ON c.SemesterId=s.Id;
-            SELECT (SELECT GoogleDomain domain,InAppNotifications,EmailNotifications,Digest,RateLimit,Retention,UpdatedAtUtc,ISJSON(DiscoveryCaptureJson) discovery FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM PlatformSettings;
-            SELECT (SELECT Position pos,Label,Multiplier FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM BonusMatrixNodes;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (
-            SELECT u.CampusCode campus,r.Name roleName,IIF(u.Username LIKE 'fulldemo.%',1,0) demo,COUNT(*) total, SUM(IIF(u.PasswordHash IS NOT NULL,1,0)) hasPw,SUM(IIF(u.GoogleSubject IS NOT NULL,1,0)) hasGoogle,SUM(IIF(y.UserId IS NOT NULL,1,0)) inRoster,SUM(IIF(y.UserId IS NOT NULL AND y.Email=u.Email AND y.CampusCode=u.CampusCode AND (u.PasswordHash IS NOT NULL OR u.GoogleSubject IS NOT NULL),1,0)) linked
-            FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
-            LEFT JOIN (SELECT x.* FROM SemesterRosterRow x JOIN SemesterRoster ro ON x.RevisionId=ro.RevisionId JOIN Semesters s ON s.Id=ro.SemesterId WHERE s.IsActive=1 AND x.Active=1)y ON y.UserId=u.Id
-            WHERE u.IsActive=1 AND u.IsLocked=0 GROUP BY u.CampusCode,r.Name,IIF(u.Username LIKE 'fulldemo.%',1,0))z;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT u.CampusCode campus,r.Name roleName,MIN(u.Username) firstDemo,MAX(u.Username) lastDemo,SUM(IIF(u.Email LIKE '%@fpt.edu.vn',1,0)) school FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId WHERE u.Username LIKE 'fulldemo.%' GROUP BY u.CampusCode,r.Name)z;
-            SELECT (SELECT Period reportPeriod,DueDate,IsActive FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Report.dbo.ReportingDeadlines;
-            SELECT (SELECT Code cat,Name FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.ClubCategories;
-            USE ClubReportHub_Activity;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode venue,VenueType,COUNT(*) qty,MIN(Code) firstCode,MAX(Code) lastCode, SUM(IIF(IsBookable=1,1,0)) bookable FROM CampusVenue GROUP BY CampusCode,VenueType)z;
-            SELECT (SELECT CampusCode equip,Code,Name,Quantity,IsBookable FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM CampusEquipment;
-            SELECT (SELECT MAX(DATALENGTH(ImageUrl)) mapSize,COUNT(AttendanceLatitude) geos FROM CampusBookingLayout FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT name dbName, (SELECT SUM(size)/128 FROM sys.master_files WHERE database_id=d.database_id) sizeMB FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM sys.databases d WHERE name LIKE 'ClubReportHub[_]%';
-            SELECT (SELECT SYSUTCDATETIME() serverUtc FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            USE master;
+            IF (SELECT COUNT(*) FROM sys.databases WHERE name like 'ClubReportHub[_]%')<>8 THROW 51000,'Launch: unexpected service inventory',1;
+            IF DB_ID('LaunchCheck26_Activity') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Activity.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Activity' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Admin') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Admin.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Admin' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Auth') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Auth] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Auth.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Auth.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Auth' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Club') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Club.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Club' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Export') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Export] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Export.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Export.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Export' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Finance') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Finance] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Finance.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Finance.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Finance' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Notification') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Notification] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Notification.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Notification.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Notification' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF DB_ID('LaunchCheck26_Report') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
+            BACKUP DATABASE [ClubReportHub_Report] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Report.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Report' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreActivity nvarchar(max);
+            SELECT @restoreActivity=N'RESTORE DATABASE [LaunchCheck26_Activity] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Activity.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Activity_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Activity');
+            EXEC(@restoreActivity);
+            SELECT (SELECT 'Activity' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreAdmin nvarchar(max);
+            SELECT @restoreAdmin=N'RESTORE DATABASE [LaunchCheck26_Admin] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Admin.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Admin_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Admin');
+            EXEC(@restoreAdmin);
+            SELECT (SELECT 'Admin' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreAuth nvarchar(max);
+            SELECT @restoreAuth=N'RESTORE DATABASE [LaunchCheck26_Auth] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Auth.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Auth_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Auth');
+            EXEC(@restoreAuth);
+            SELECT (SELECT 'Auth' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreClub nvarchar(max);
+            SELECT @restoreClub=N'RESTORE DATABASE [LaunchCheck26_Club] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Club.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Club_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Club');
+            EXEC(@restoreClub);
+            SELECT (SELECT 'Club' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreExport nvarchar(max);
+            SELECT @restoreExport=N'RESTORE DATABASE [LaunchCheck26_Export] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Export.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Export_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Export');
+            EXEC(@restoreExport);
+            SELECT (SELECT 'Export' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreFinance nvarchar(max);
+            SELECT @restoreFinance=N'RESTORE DATABASE [LaunchCheck26_Finance] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Finance.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Finance_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Finance');
+            EXEC(@restoreFinance);
+            SELECT (SELECT 'Finance' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreNotification nvarchar(max);
+            SELECT @restoreNotification=N'RESTORE DATABASE [LaunchCheck26_Notification] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Notification.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Notification_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Notification');
+            EXEC(@restoreNotification);
+            SELECT (SELECT 'Notification' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @restoreReport nvarchar(max);
+            SELECT @restoreReport=N'RESTORE DATABASE [LaunchCheck26_Report] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Report.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Report_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Report');
+            EXEC(@restoreReport);
+            SELECT (SELECT 'Report' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             """)
+
             PY
