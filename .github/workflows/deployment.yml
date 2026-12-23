@@ -1,10 +1,10 @@
-name: HCM robotics and esports categories
+name: Verify HCM data and recommendations
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Update only BB and 6AP categories after verifying their campus and covers
+        description: Read-only HCM launch verification
         type: boolean
         default: false
 
@@ -81,15 +81,6 @@ jobs:
             if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
             USE ClubReportHub_Club;
-            SET QUOTED_IDENTIFIER ON;
-            SET XACT_ABORT ON;
-            BEGIN TRANSACTION;
-            UPDATE Clubs SET Category=CASE WHEN Code='BB' THEN 'TECHNOLOGY' ELSE 'SPORTS' END, ConcurrencyToken=NEWID()
-            WHERE CampusCode='HCM' AND ((Id=1091 AND Code='BB' AND Category='ARTS' AND CoverImageUrl LIKE '%/campus/hcm/launch-261223/bb.webp' AND Tagline=N'Cho từng bánh xe biết rẽ')
-            OR (Id=1092 AND Code='6AP' AND Category='ACADEMIC' AND CoverImageUrl LIKE '%/campus/hcm/launch-261223/six.webp' AND Tagline=N'Đọc bàn đấu, đổi đội hình'));
-            IF @@ROWCOUNT<>2 THROW 51000,'Launch: category check failed',1;
-            COMMIT;
-            USE ClubReportHub_Club;
             SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,COUNT(*) clubs FROM Clubs GROUP BY CampusCode) z;
             SELECT (SELECT Code clubCode,CampusCode campus,(SELECT COUNT(*) FROM ClubManagerAssignments a JOIN ClubReportHub_Auth.dbo.Users u ON u.Id=a.ManagerUserId WHERE a.IsActive=1 AND a.ClubId=c.Id AND u.CampusCode<>c.CampusCode) otherCampusManagers FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM Clubs c WHERE Code IN('BB','6AP','FPT-TECH','FPT-AI','FPT-VOL','CLBTEST1','YUGIOHCLUB');
             SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Auth.dbo.Users) users,(SELECT COUNT(*) FROM Clubs) clubs,(SELECT COUNT(*) FROM ClubManagerAssignments) assignments,(SELECT COUNT(*) FROM ClubMemberships) memberships,(SELECT COUNT(*) FROM Clubs WHERE CampusCode='HCM' AND CoverImageUrl LIKE '%/campus/hcm/launch-261223/%.webp' AND LEN(LogoUrl)>0 AND LEN(Description)>65) hcmComplete,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.Quests WHERE CampusCode='HCM' AND Status='published') quests,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.ClubRewards WHERE Status='PUBLISHED') gifts,(SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.CampusRewards WHERE CampusCode='HCM') campusGifts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
@@ -98,7 +89,7 @@ jobs:
             SELECT (SELECT COUNT(*) remainingRehearsalDBs FROM sys.databases WHERE name LIKE 'LaunchCheck26[_]%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             SELECT (SELECT u.Username manager, c.Code club FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Club.dbo.ClubManagerAssignments a ON u.Id=a.ManagerUserId JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE a.IsActive=1 AND u.CampusCode=c.CampusCode AND c.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' FOR JSON PATH,ROOT('managers'));
             SELECT (SELECT q.Title quest,r.Label reward,cr.Stock stock FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Admin.dbo.CampusRewards cr JOIN ClubReportHub_Admin.dbo.ClubRewards r ON r.Id=cr.Id JOIN ClubReportHub_Admin.dbo.Quests q ON q.Id=cr.QuestId WHERE cr.CampusCode='HCM';
-            SELECT (SELECT JSON_QUERY((SELECT Id id,RIGHT(Username,3) n FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND Username IN ('fulldemo.student075','fulldemo.student076','fulldemo.student077','fulldemo.student078','fulldemo.student079','fulldemo.student080') ORDER BY Username DESC FOR JSON PATH)) testers,(SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Username='fulldemo.student080' AND CampusCode='HCM') demoProbe,JSON_QUERY((SELECT Id id FROM Activities FOR JSON PATH)) actIds,JSON_QUERY((SELECT Id id FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubIds FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT JSON_QUERY((SELECT Id id FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND (Username BETWEEN 'fulldemo.student061' AND 'fulldemo.student080' OR Username IN ('fulldemo.ctsv03','fulldemo.ctsv04','fulldemo.manager09','fulldemo.manager10')) FOR JSON PATH)) accounts,JSON_QUERY((SELECT Id id,RIGHT(Username,3) n FROM ClubReportHub_Auth.dbo.Users WHERE CampusCode='HCM' AND Username IN ('fulldemo.student075','fulldemo.student076','fulldemo.student077','fulldemo.student078','fulldemo.student079','fulldemo.student080') ORDER BY Username DESC FOR JSON PATH)) testers,(SELECT Id FROM ClubReportHub_Auth.dbo.Users WHERE Username='fulldemo.student080' AND CampusCode='HCM') demoProbe,JSON_QUERY((SELECT Id id FROM Activities FOR JSON PATH)) actIds,JSON_QUERY((SELECT Id id FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' FOR JSON PATH)) clubIds FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             SELECT (SELECT Code club,Category category FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM ClubReportHub_Club.dbo.Clubs WHERE CampusCode='HCM' AND Code IN ('BB','6AP');
 
@@ -106,12 +97,21 @@ jobs:
 
 
             service_id=selected_container("recommendation-service")
+            svc=inspect(service_id)
+            mongo=inspect(selected_container("recommendation-mongo"))
+            print(json.dumps(dict(release=svc.get("Config",{}).get("Image","").endswith(":eb62b7e676f03891703cffbeb6245271e093772a"),mongo=mongo.get('State',{}).get('Health',{}).get('Status'))))
             probe="""
             from urllib.request import Request,urlopen
             import json,os
             data=##DATA##
             from pymongo import MongoClient
             from datetime import datetime,timezone
+            with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
+                jobs=client[os.environ.get('MONGODB_DATABASE','recommendation')].recommendations
+                query={'semesterId':'FALL2026','userId':{'$in':[a['id'] for a in data['accounts']]}}
+                n=jobs.count_documents(query)
+                good=jobs.count_documents(dict(query,dirty=False,resultExpiresAt={'$gt':datetime.now(timezone.utc)},**{'result.status':{'$in':['PARTIAL','READY']}}))
+                print(json.dumps(dict(hcmAccounts=len(data['accounts']),stored=n,usable=good)))
             for person in data['testers']:
                 data['demoProbe']=person['id']
                 with MongoClient(os.environ['MONGODB_URI'],serverSelectionTimeoutMS=4000,timeoutMS=6000) as client:
@@ -147,7 +147,7 @@ jobs:
                             body=json.load(r)
                             allowed={item['id'] for item in data[key]}
                             ids=[item['id'] for item in body.get('items',[])]
-                            print(json.dumps(dict(student=person["n"],kind=kind,http=r.status,state=body['status'],available=body.get('available'),count=len(ids),firstSix=ids[:6],outside=len(set(ids)-allowed))))
+                            print(json.dumps(dict(student=person["n"],kind=kind,http=r.status,state=body['status'],available=body.get('available'),count=len(ids),matching=sum(any(reason['code']=='TAG_INTEREST_MATCH' for reason in item['reasons']) for item in body.get('items',[])[:6]),firstSix=ids[:6],outside=len(set(ids)-allowed))))
                     except Exception as e: print(json.dumps(dict(student=person["n"],kind=kind,error=type(e).__name__)))
             """
             response=run('docker','exec','-i',service_id,'python','-B','-',input=probe.replace("##DATA##",json.dumps(sample)))
