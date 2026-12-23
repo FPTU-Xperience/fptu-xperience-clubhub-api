@@ -1,10 +1,10 @@
-name: Publish HCM activity covers and gallery
+name: Stage 1 HCM activity scenarios
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Upload verified HCM event cover and gallery image sets
+        description: Count accounts, clubs, assets and conflicting roster codes
         type: boolean
         default: false
 
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: hcm-stage1-media-upload
+  group: production-deployment
   cancel-in-progress: false
 
 jobs:
@@ -22,25 +22,9 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: ops/hcm-activity-originals-261223
-      - name: Stage WebP assets
-        if: inputs.inventory_demo
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          source: ops/hcm-activity-originals-261223/*.webp
-          target: /tmp/hcm-stage1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Upload approved Stage 1 media
+      - name: Read the campus inventory
         uses: appleboy/ssh-action@v1.0.3
         env:
-          RUN_KEY: "${{ github.run_id }}-${{ github.run_attempt }}"
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -49,7 +33,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO,RUN_KEY
+          envs: INVENTORY_DEMO
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -64,172 +48,70 @@ jobs:
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            def selected_container(service):
-                result = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=fptux-recommendation',
-                             '--filter', f'label=com.docker.compose.service={service}')
-                ids = result.stdout.split()
-                return ids[0] if result.returncode == 0 and len(ids) == 1 else None
-
-            def inspect(container):
-                if not container:
-                    return {}
-                result = run('docker', 'inspect', container)
-                return json.loads(result.stdout)[0] if result.returncode == 0 else {}
-
-            def environment(info):
-                return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
-
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            media=environment(inspect('clubreporthub-auth'))
-            import hashlib, hmac, re, datetime, urllib.parse, urllib.request, urllib.error, pathlib, concurrent.futures
-            from pathlib import Path
-            from datetime import timezone
-            def setting(key):
-                return media['Media__R2__'+key]
-            origin=setting('PublicOrigin').rstrip('/')
-            host=urllib.parse.urlsplit(setting('Endpoint')).netloc
-            bucket=setting('Bucket')
-            if not re.fullmatch('[a-z0-9]+(?:\\.[a-z]+)?\\.r2\\.cloudflarestorage\\.com',host) or origin!='https://pub-3092f35e8d664b8caf203e269232769a.r2.dev' or not re.fullmatch('[a-zA-Z0-9.-]+',bucket): raise SystemExit('Unexpected media configuration')
-            folder=Path('/tmp/hcm-stage1-'+os.environ['RUN_KEY'])/'ops'/'hcm-activity-originals-261223'
-            manifest={
-             "original-2225-cover.webp": "bfd09a82addf5918aaaa8224c83e87cf5b37e5c1fbbf4e66bf5e53e0dbc5eb2d",
-             "original-2225-scene.webp": "17729101f1b08a2af7cd00043dadfcdbf0770f8b3d3c68e1e1dc90e91d94397f",
-             "original-2225-detail.webp": "d364b97ae5afe180c000902b2c65f1b3d4447f9de70919ff9abd3d85d229df55",
-             "original-2226-cover.webp": "16decda8d00ea52ec17cbfbfac64a2eb054200d811e4107f9c6ba3b08084035d",
-             "original-2226-scene.webp": "6f8dd8e8a65090576b2cb4c370e4b67f89c150887ddc6df9503e217c0177c2aa",
-             "original-2226-detail.webp": "34c4cec9ed5dabc686ebd1d13e01dfc7fcba676f79b8ba63c2892706d0869d67",
-             "original-2227-cover.webp": "cb5a482f6dd04af4595fe521c6f1e9557b6867ca071ba8a3949aea80adb4d669",
-             "original-2227-scene.webp": "39fd1b28b087eb574ab3f3dbd4310fafda4406f148cb3618841fe70b0a2aca84",
-             "original-2227-detail.webp": "c4cfdd843dce868a11f7f6029172212e1f190a9100cbe2f28d682c4a0f3c7d7f",
-             "original-2228-cover.webp": "dc877550411622ac19f9a8f632285a658b1f42d92ec9dc244aff532dc93ec71d",
-             "original-2228-scene.webp": "5f0cc85bd1170689cedb5852f944b545e629de3d6c9e6a60a7c556ea0c81c109",
-             "original-2228-detail.webp": "992c137d660d7e76d3dbe32d283d9655d285c3e794ae789d9bffbe93989fa7a1",
-             "original-2229-cover.webp": "b5a1cd92a22c56c050d81a068a1d69927a662589e3b8e8f96aa53cdf2e4f20dc",
-             "original-2229-scene.webp": "e2b6830ed02b418e3f316cb17ccb730ac667a34a4d4e2f7c1deab812c4b07a94",
-             "original-2229-detail.webp": "9a094d4806c1df015cdbd574f160fc860cc454c1ff6920e39f520b3cf7d3ee38",
-             "original-2230-cover.webp": "edb3001e54f1c194b6c76638a2963ffb53ae62859d2900d916d4be767cecf239",
-             "original-2230-scene.webp": "c7bd94757a9b06148e694b36f56fd236f9660d09862d4eeaeab82d416bfbcab5",
-             "original-2230-detail.webp": "9906507e50cfb951f1c0504e5915e4de52bde6c00ee5f62994e9d80969552bd4",
-             "original-2231-cover.webp": "551b296de0b2d906781587ebdce718b88a39efa5613ea0fb48f5f6608cfa3deb",
-             "original-2231-scene.webp": "79aa046a9b2c2581c5eea155a8bace0f7ac9f36e0d5152a40d9e08d7f2e7cde5",
-             "original-2231-detail.webp": "29d1ccff67741594f2dc4b16e9e8113cba9af20c7102e0b7e8f662ae02086f2f",
-             "original-2232-cover.webp": "0dd3dace83cf760b7f6d2501a435d1d11ae9c94fd20ec4961e44d5bc24358a44",
-             "original-2232-scene.webp": "19a2a9b2890d04a75e4eb5eaa45d3a7a4013d984229367be752770bc1b19c8fd",
-             "original-2232-detail.webp": "76ef817e6cc1a34ce861ea2f814fe8bdf01020457a7c027faafc486b5315bb3f",
-             "original-2233-cover.webp": "b80c7d6117b6947a03364a08dd3d9c106b045174cd732f4a77b56c77f5e548ae",
-             "original-2233-scene.webp": "8c9b2cb15405db46e597fd00278f85da89fa918a8e60919c680994f64d5f67c9",
-             "original-2233-detail.webp": "7ec73664a5b6acbb12a575201c3db423d35a1e64a5ebb424cc2424492b404ec2",
-             "original-2234-cover.webp": "66141d147420e0850dbe6074dd257fc53003ac26c9c3a40be7e8ff9fc94aa9f6",
-             "original-2234-scene.webp": "8ba8527c6fbaa8bbe8164c70ffbceb9a728768beb1b7b38c9d76d518c3d21252",
-             "original-2234-detail.webp": "acf32e3c18878d74337ae2ef06f52627f3967c70516b5d9e43dd2de98944dff8",
-             "original-2235-cover.webp": "f8d5939e90f4044aa1f26978f55e2fa22e451c6203fd00bc8a3e74b59b432ad4",
-             "original-2235-scene.webp": "6aca32b57016f2b4966982de0caf9925fd4c9a295d9e2a91d53d7c70fac0cefd",
-             "original-2235-detail.webp": "7f9605a424e1ec2983667ca97d90aa310eb3e3167c7c5383dc53752a4dc14b4f",
-             "original-2236-cover.webp": "0516bd64fb1ba0ab14fdb0d535133aa1136dce7f30b10e66e93ca2694ff5a676",
-             "original-2236-scene.webp": "e20d2123b3182fb5c273bbf56fd08dfbac6e263e18d8acd6fc5c77cf3441d599",
-             "original-2236-detail.webp": "614a0608a5b3de03811d04d41ef84d2326b6bf598f7f5514ad1b9eec68afbfa3",
-             "original-2237-cover.webp": "c3d2dc2c432c178746f47f5edbae774f233d72c59e80cc1763f068deb414ca45",
-             "original-2237-scene.webp": "7487c9b4df7c587f1b0e336aa5a12c24da49b5da07bbd37a0eacee41d89d898d",
-             "original-2237-detail.webp": "c954e4a0542e44edec546ced1131a057779f6a4e45d71de0abbfcdbd60a4fce3",
-             "original-2238-cover.webp": "b781405e9d70d28f06ede9181cc06e399d8de73321e2965e4f28c1ca25cbdf7f",
-             "original-2238-scene.webp": "9ad7393af7a6c5246c332cb05d47f211ef2330d806657a2e6c67d30d1663cda7",
-             "original-2238-detail.webp": "7c9c8f51b7ff02ec0742ef4ed7e58d3a66e613898176f9346bd9af95986d0dea",
-             "original-2239-cover.webp": "d99936395f93c5949070c7718278add53dd3352fce988781bdaac818ddd0ed5e",
-             "original-2239-scene.webp": "c4d9cf648966acc4b6907335a98e8f2da9160785ef0bdf23ec0330775506b31d",
-             "original-2239-detail.webp": "4e346a632edb754bd2bee7743cae32ce2e265744067b8908344bd25bd18410f4",
-             "original-2240-cover.webp": "025c007e6b1fed89be7e4bf80a527ef9ba4ab2c7112d2738fbb6dd7ab3f27e88",
-             "original-2240-scene.webp": "66fb12faad613dee57d534884bb3aa5f76ff5b3a3cfc6da488c93e64984c7cee",
-             "original-2240-detail.webp": "ee9c8ba035a53b73775ee6c40268190c37e9cba1d6daf68b2b40bdbbfa6c6e69",
-             "original-2241-cover.webp": "2041c612216e89d712588023ea89635a5f8503626e6616e416062833dc705e65",
-             "original-2241-scene.webp": "f71def75269b8f453c57d1eb3bbbc5afaed22e795373042b5b8c443835862610",
-             "original-2241-detail.webp": "89877af477f64fe3eaf64ae319604d437634f7207e203ebd60a4fd441a6e7fa4",
-             "original-2242-cover.webp": "b3cc7b08095eb96d5be96129c8df02599266f712e086d1ac2ffa25c3c5f08e48",
-             "original-2242-scene.webp": "53aa712cb6aff6b1c8863e45bece919eca6cd90abc23d3ae851a37ea9a1e2421",
-             "original-2242-detail.webp": "86c7844f31bb1a097020c33e8025d2056cb71f2c69f26aa15dfc4b7db6b051a6",
-             "original-2243-cover.webp": "f90b48eff8e06c6e04332fa4af82b36a1f6a599286d5409e190ae72e03ad8766",
-             "original-2243-scene.webp": "63af42b654fbd1a1f07ae7279689588b0020f17b8b5a0318283c43888d1695ff",
-             "original-2243-detail.webp": "3b9bf816909fabc8dde2c95e44792f4f3704b7538eb935ef7bdc580fa9e50ce4",
-             "original-2244-cover.webp": "d051b9d8c2a5db2d4337567107f3515f631320579d44dd89f7b8667f3b29719f",
-             "original-2244-scene.webp": "269edea2b645bd00cd1fdf4619e8d5066e6ccb26ba9e09242599eefcc06632c3",
-             "original-2244-detail.webp": "df7f23dc41e83373477c3e420cede578c247e7a06211743f147079601705ce7c",
-             "original-2245-cover.webp": "6ee7397f39dd8617e9b27e1b1b10f44a0ed50d0d4b8dc21a61760ec49add9bed",
-             "original-2245-scene.webp": "fa1826d3683eb9db56540b5e14c426c06331135b7e7ce265bf151fc9630a6b68",
-             "original-2245-detail.webp": "49f351c12a07be18d2125fb7d4f559cb2559534d10218cb1864dc076344a926d",
-             "original-2246-cover.webp": "e4442b0c1854a430ca4a7e0c80f5e65152a3ded00e74419a46482aa582943837",
-             "original-2246-scene.webp": "bc4ea291fc173779f602ea4d739aa06c7f32aeecb86044aaa0d9643adea2360b",
-             "original-2246-detail.webp": "dd0ce3836ba4c9d37b92c8d06fd2233ca5d8393042cfd7707f0c17b7924a0b8e",
-             "original-2247-cover.webp": "77d5b94c4a806cf52d77bbdfca10168762324f1fc5c8b24abaea5c27bf9e0636",
-             "original-2247-scene.webp": "14788c84139a52bc1d1f192d13892c7bd5e0523d4c79abe816ec41050bbe3c5f",
-             "original-2247-detail.webp": "c6fcad2e97fa474116f298f83f3d794594258e922a8fa301494b1bf2994e92d3",
-             "original-2248-cover.webp": "3ba7c677719843c380d231563dbf083971f3bbd213d9efd6393546917359b281",
-             "original-2248-scene.webp": "68b396c79b41a6d75f864a8ca2e6de0a7d6a479cc0a163e1e4a2497a2a32a345",
-             "original-2248-detail.webp": "d74054b61cc750e692161c9557215c1c8218e72916fe6c37dfa859dcfb80b856",
-             "original-2249-cover.webp": "a0bc107d34110de7c28ee111c7ebb5b5af9ee9d1f188004f0bd5f0fd99351519",
-             "original-2249-scene.webp": "7eb456a19ec5e49cdaee50746ee9522a979c7f098749dc34d65dbedb761381c6",
-             "original-2249-detail.webp": "562b5fa05316cd612a504d6d8b3d0773a6c5c47d1af1d76e4b4c959965347232",
-             "original-2250-cover.webp": "2a08bc2fa3268c929a7f811705cb14646f5cf5d4407c6ae9764112460608bb21",
-             "original-2250-scene.webp": "01079a16eb8dc76d58f7f750ca3ef5d54203bba5ae64c442236109e78273c902",
-             "original-2250-detail.webp": "251579d03bc9628ed7387616a4e34fdb7e62333c5a0f2f7dea509fcfba74897e",
-             "original-2251-cover.webp": "e30c3a7062afddfaed23b35260c09f6a65215052dd12aaeac7129c00b9b5e7d3",
-             "original-2251-scene.webp": "80c7d5d53d0ac2eca32a65322dd79f68d8c64f1280b84e5e233371c5fe89e3a1",
-             "original-2251-detail.webp": "a02afc7795647724550a1b83d872bdc24bb36b259580956b11456b69b7173945",
-             "original-2252-cover.webp": "4082ac9944f8c69d81bb37274246b6ec7d0789105c30e177bb1e2c686badf22e",
-             "original-2252-scene.webp": "93777342f0bbca540d37a68e809c99d4ef21c5cecc89798df1102dd14b0095bb",
-             "original-2252-detail.webp": "1049bcab431eb8fd85083b65d524ac3f7dbb84e8d95a4c8ab9e0de554094ba63",
-             "original-2253-cover.webp": "d6fa9570445ac4342c1e810aea2c68031d611b044603c39e3c5028a513a5cecf",
-             "original-2253-scene.webp": "e892e2b875a472638de44ba867a9604d0e9c39bf21d31f42059f91227edae2d5",
-             "original-2253-detail.webp": "97b9816fe7df7df6cf5fd0359daf56752e32c17d4d601d52dcc93dc4f5d7c5d5",
-             "original-2254-cover.webp": "28b3b7011e21ce8361ccff01a2a3694537644d04a4d1aef96795bc11f05a3867",
-             "original-2254-scene.webp": "0fb44e68860d240ab8799a5a248ca8d265cd68d3064548a9312730af794e6a1c",
-             "original-2254-detail.webp": "7ffb5cf20f197ed91c8ae91c460c99d8e24c05db4c8bbf5f912311e877d7f246",
-             "original-2255-cover.webp": "ca906c3db737f0cb566003cdec7d68830c614d1926dabc8d8bc4a8e34fdc4aa8",
-             "original-2255-scene.webp": "f955411d3bb7fa339a00fefc63f947b7d77244f7f7a47dfe661a053bbf6506ba",
-             "original-2255-detail.webp": "4df84f069173e6ec273f6697c5ec7f6194d5773b3b94052bc873532311bf806a",
-             "original-2256-cover.webp": "9d5fc4141ddf6e33a44a5e6236dbb175719e4feb04ba772e1d58b5b63fdc6c51",
-             "original-2256-scene.webp": "21634a27761dd2806670243f6ba01f715d7b1b1928ac5e86a167ce7bfb09b39a",
-             "original-2256-detail.webp": "ce31478aa81523c6efdb7308510841ed0152c58e52d4fecfdcc4568756b72545",
-             "original-2257-cover.webp": "e9e8b17a42e36d35afe49e2a8a7c09a7a708e1b4e48ca8117f45a937cdd8dd96",
-             "original-2257-scene.webp": "217d37f45e56e6b2b3430a0b682594800a42955930e67d350477929b6971e1cd",
-             "original-2257-detail.webp": "5803816d1c083949a8a399666c785efc89be014c31d3607ffafca31a74fb94d5",
-             "original-2258-cover.webp": "b01955a6d6bf4e4b151fcd91c502ba992b44c5aee259742ea61578c0e563e0f8",
-             "original-2258-scene.webp": "1abb2877df17bd20c24a99c20e6d465dab7d52193047219a57f79b652c9b6e77",
-             "original-2258-detail.webp": "65e1bc019c4f1afe363d0504cdc565eaa79acee6052b31ef674328695501a4b3"
-            }
-            def sha(x):return hashlib.sha256(x).hexdigest()
-            class NoRedirect(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self,req,fp,code,msg,hdrs,newurl):return None
-            def up(name):
-                obj='campus/hcm/activity-261223/'+name
-                f=folder/name
-                body=f.read_bytes()
-                digest=sha(body)
-                if digest!=manifest[name] or body[8:12]!=b'WEBP':return 'invalid'
-                uri='/'+bucket+'/'+obj
-                ts=datetime.datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-                scope=ts[:8]+'/auto/s3/aws4_request'
-                headers={'host':host,'content-type':'image/webp','if-none-match':'*','x-amz-content-sha256':digest,'x-amz-date':ts}
-                signed=';'.join(sorted(headers))
-                canonical='PUT\n'+uri+'\n\n'+''.join(k+':'+headers[k]+'\n' for k in sorted(headers))+'\n'+signed+'\n'+digest
-                sign='AWS4-HMAC-SHA256\n'+ts+'\n'+scope+'\n'+sha(canonical.encode())
-                key=('AWS4'+setting('SecretAccessKey')).encode()
-                for value in scope.split('/'):key=hmac.digest(key,value.encode(),'sha256')
-                headers['Authorization']='AWS4-HMAC-SHA256 Credential='+setting('AccessKeyId')+'/'+scope+', SignedHeaders='+signed+', Signature='+hmac.new(key,sign.encode(),'sha256').hexdigest()
-                opener=urllib.request.build_opener(NoRedirect)
-                try:
-                    with opener.open(urllib.request.Request('https://'+host+uri,data=body,headers=headers,method='PUT'),timeout=15) as response:
-                        if response.status!=200:return 'put status '+str(response.status)
-                except urllib.error.HTTPError as err:
-                    if err.code!=412:return 'put '+str(err.code)
-                return 'ok'
-            def checked(name):
-                try:return up(name)
-                except Exception as e:return type(e).__name__
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool: results=dict(zip(manifest,pool.map(checked,manifest)))
-            print(json.dumps(dict(assets=len(manifest),status=dict(collections.Counter(results.values())),failures=[k for k,v in results.items() if v!='ok'][:8])))
-            if any(v!='ok' for v in results.values()):raise SystemExit(1)
-            for name in manifest:(folder/name).unlink()
-            for parent in [folder,folder.parent,folder.parent.parent]:
-                try:parent.rmdir()
-                except OSError:pass
-
+            query=r'''
+            USE ClubReportHub_Activity;
+            SET XACT_ABORT ON;
+            SET NOCOUNT ON;
+            SET LOCK_TIMEOUT 8000;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+            CREATE TABLE #prior(id int PRIMARY KEY,title nvarchar(200),cover nvarchar(1000));
+            INSERT #prior VALUES
+            (2230,N'Nhập môn Vovinam cho người mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fvc.webp'),
+            (2231,N'Hẹn nhau trên sân năm người',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ffc.webp'),
+            (2232,N'Ba đấu ba sau giờ học',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbc.webp'),
+            (2233,N'Giữ nhịp ba chạm',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fvb.webp'),
+            (2234,N'Một vòng dây đàn',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fti.webp'),
+            (2235,N'Tám nhịp đầu tiên',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbk.webp'),
+            (2236,N'Sân khấu mộc của F#',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fshp.webp'),
+            (2237,N'Bước chân theo bass',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fsty.webp'),
+            (2238,N'Kể chuyện trong sáu mươi giây',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/mec.webp'),
+            (2239,N'Bưu thiếp từ một góc trường',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fac.webp'),
+            (2240,N'Chuyển đội hình trong 16 nhịp',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/udc.webp'),
+            (2241,N'Bình tĩnh trước email lạ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fia.webp'),
+            (2242,N'Một buổi ráp máy cùng HNF',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/hnf.webp'),
+            (2243,N'Tổng duyệt trước giờ G',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fev.webp'),
+            (2244,N'Ba khung hình kể một chuyện',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/khung.webp'),
+            (2246,N'Gian hàng mùa lễ hội Nhật',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/jsc.webp'),
+            (2247,N'Prototype Jam – Mượn thiết bị trong trường',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/prototype.webp'),
+            (2248,N'Nói sao để đồng đội hiểu',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/skil.webp'),
+            (2249,N'Một phút mở lời',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fps.webp'),
+            (2250,N'Giải mã thế cờ tàn',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fcc.webp'),
+            (2251,N'Bàn chơi cho người mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/fbg.webp'),
+            (2252,N'Gói vở gửi em',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/siti.webp'),
+            (2253,N'UX Clinic – Tìm phòng trống',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ux.webp'),
+            (2254,N'Lập lịch sinh hoạt đầu kỳ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/keep.webp'),
+            (2255,N'Buổi bàn giao cho ban điều hành mới',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/vice.webp'),
+            (2256,N'Xếp lại góc sinh hoạt',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/pause.webp'),
+            (2257,N'Robot đi theo vạch',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/bb.webp'),
+            (2258,N'Đọc đội hình qua ba vòng đấu',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/six.webp'),
+            (2229,N'Buổi đấu bài cho tân binh',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/duel.webp'),
+            (2225,N'Đèn bàn biết trời tối',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/tech.webp'),
+            (2226,N'Đọc nhịp thư viện qua biểu đồ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/ai.webp'),
+            (2227,N'Vườn nhỏ từ chai cũ',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/green.webp'),
+            (2228,N'Viết báo lỗi dễ tái hiện',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/test.webp'),
+            (2245,N'Nghịch sáng – Thử đèn màu trong phòng chụp',N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/launch-261223/light.webp');
+            DECLARE @prefix nvarchar(300)=N'https://pub-3092f35e8d664b8caf203e269232769a.r2.dev/campus/hcm/activity-261223/';
+            IF (SELECT COUNT(*) FROM Activities a JOIN #prior p ON p.id=a.Id AND p.title=a.Title AND p.cover=a.CoverImageUrl JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM')<>34
+            OR EXISTS(SELECT 1 FROM ActivityResource r JOIN #prior p ON p.id=r.ActivityId WHERE r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL)
+            THROW 51000,'Seed: old activity cover, title or gallery changed',1;
+            UPDATE a SET a.CoverImageUrl=CONCAT(@prefix,'original-',a.Id,'-cover.webp'),a.Version=NEWID(),a.UpdatedAtUtc=SYSUTCDATETIME()
+            FROM Activities a JOIN #prior p ON p.id=a.Id;
+            IF @@ROWCOUNT<>34 THROW 51000,'Seed: wrong old-activity count',1;
+            INSERT ActivityResource(Id,ActivityId,Kind,Title,Visibility,Url,Provider,Position,Version,UploadedByUserId,CreatedAtUtc,UpdatedAtUtc,FileName,MimeType)
+            SELECT NEWID(),a.Id,'MEDIA',x.title,'PUBLIC',CONCAT(@prefix,'original-',a.Id,x.suffix,'.webp'),'EXTERNAL',x.pos,NEWID(),a.CreatedByUserId,SYSUTCDATETIME(),SYSUTCDATETIME(),CONCAT('original-',a.Id,x.suffix,'.webp'),'image/webp'
+            FROM Activities a JOIN #prior p ON p.id=a.Id CROSS JOIN (VALUES(0,'-scene',N'Không gian và cách tổ chức'),(1,'-detail',N'Thao tác và dụng cụ minh họa'))x(pos,suffix,title);
+            IF @@ROWCOUNT<>68 THROW 51000,'Seed: incomplete old galleries',1;
+            IF EXISTS(SELECT 1 FROM Activities a JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM' WHERE a.CoverImageUrl IS NULL OR a.CoverImageUrl=c.CoverImageUrl OR (SELECT COUNT(*) FROM ActivityResource r WHERE r.ActivityId=a.Id AND r.Kind='MEDIA' AND r.DetachedAtUtc IS NULL) NOT BETWEEN 2 AND 3)
+            THROW 51000,'Seed: a club activity still shares its club cover or lacks gallery images',1;
+            COMMIT TRANSACTION;
+            SELECT (SELECT COUNT(*) activities,(SELECT COUNT(*) FROM ActivityResource WHERE Kind='MEDIA' AND DetachedAtUtc IS NULL) galleryImages,@@TRANCOUNT transactions FROM Activities FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            '''
+            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
+            for line in result.stdout.splitlines():
+                line=line.strip()
+                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
+                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
+            if result.returncode:raise SystemExit(1)
             PY
