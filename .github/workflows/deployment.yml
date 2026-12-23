@@ -2,6 +2,11 @@ name: Observe production recommendation service
 
 on:
   workflow_dispatch:
+    inputs:
+      start_existing_mongo:
+        description: Start the existing stopped recommendation Mongo container with its named volume
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,8 @@ jobs:
     steps:
       - name: Read recommendation runtime status and counts
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          START_EXISTING_MONGO: ${{ inputs.start_existing_mongo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -26,13 +33,17 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
+          envs: START_EXISTING_MONGO
           script: |
             set -eu
             python3 -B - <<'PY'
             import json
             import collections
+            import os
             import platform
+            import shutil
             import subprocess
+            import time
 
             def run(*args, **kwargs):
                 return subprocess.run(args, text=True, capture_output=True, timeout=55, **kwargs)
@@ -68,6 +79,25 @@ jobs:
             service_id = selected_container('recommendation-service')
             mongo_id = selected_container('recommendation-mongo')
             admin, service, mongo = map(inspect, (admin_id, service_id, mongo_id))
+
+            has_expected_volume = any(mount.get('Name') == 'fptux-recommendation-mongo'
+                                      and mount.get('Destination') == '/data/db'
+                                      and mount.get('RW') is True for mount in mongo.get('Mounts', []))
+            if os.environ.get('START_EXISTING_MONGO') == 'true':
+                if mongo.get('State', {}).get('Running') and has_expected_volume:
+                    print(json.dumps({'mongoStart': 'already-running'}))
+                elif has_expected_volume and mongo.get('State', {}).get('Status') == 'exited':
+                    attempt = run('docker', 'start', mongo_id)
+                    print(json.dumps({'mongoStart': 'started' if attempt.returncode == 0 else 'failed',
+                                      'exit': attempt.returncode, 'errorMarkers': classify(attempt.stderr)}))
+                    for _ in range(12):
+                        mongo = inspect(mongo_id)
+                        state = mongo.get('State', {})
+                        if state.get('Health', {}).get('Status') == 'healthy' or state.get('Status') == 'exited':
+                            break
+                        time.sleep(5)
+                else:
+                    print(json.dumps({'mongoStart': 'skipped-unexpected-state-or-volume'}))
             for name, info in (('admin', admin), ('recommendation', service), ('mongo', mongo)):
                 state = info.get('State', {})
                 print(json.dumps({'container': name, 'present': bool(info), 'status': state.get('Status'),
@@ -75,6 +105,7 @@ jobs:
                                   'oom': state.get('OOMKilled'), 'restarts': info.get('RestartCount'),
                                   'image': info.get('Config', {}).get('Image'),
                                   'exit': state.get('ExitCode'), 'stateErrorPresent': bool(state.get('Error')),
+                                  'finishedAt': state.get('FinishedAt'),
                                   'stateErrorMarkers': classify(state.get('Error') or '')}))
             print(json.dumps({'kernelRelease': platform.release(),
                               'arch': platform.machine(),
@@ -94,7 +125,7 @@ jobs:
                 'tokenPresentOnBoth': min(len(admin_token), len(service_token)) >= 32,
                 'tokenMatches': bool(admin_token) and admin_token == service_token,
                 'sharedApiNetwork': bool(set(admin_networks) & set(service_networks)),
-                'diskAvailableMiB': __import__('shutil').disk_usage('/').free // (1024 * 1024),
+                'diskAvailableMiB': shutil.disk_usage('/').free // (1024 * 1024),
             }))
 
             markers = {
