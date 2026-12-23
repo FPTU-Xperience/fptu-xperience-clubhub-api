@@ -64,10 +64,10 @@ jobs:
                    WHERE s.IsActive=1 OR s.EndDate>=@now GROUP BY s.SemesterCode FOR JSON PATH,ROOT('roster'));
             SELECT (SELECT SemesterId semester,Environment environment,Scope scope,COUNT(*) versions
                    FROM ApprovedExperiencePolicies GROUP BY SemesterId,Environment,Scope FOR JSON PATH,ROOT('approvedPolicyVersions'));
-            SELECT (SELECT (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1) bookableVenues,
-                   (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1) equipmentTypes,
-                   (SELECT COUNT(*) FROM CampusBookingPolicy WHERE CampusCode='HCM') bookingPolicies,
-                   (SELECT COUNT(*) FROM ActivityClosingPolicy WHERE CampusCode='HCM') closingPolicies,
+            SELECT (SELECT (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusVenue WHERE CampusCode='HCM' AND IsBookable=1) bookableVenues,
+                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1) equipmentTypes,
+                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.CampusBookingPolicy WHERE CampusCode='HCM') bookingPolicies,
+                   (SELECT COUNT(*) FROM ClubReportHub_Activity.dbo.ActivityClosingPolicy WHERE CampusCode='HCM') closingPolicies,
                    (SELECT COUNT(*) FROM Quests WHERE CampusCode='HCM') campusQuests,
                    (SELECT COUNT(*) FROM CampusRewards WHERE CampusCode='HCM') campusRewards,
                    (SELECT COUNT(*) FROM ClubRewardRedemptions) rewardRedemptions,
