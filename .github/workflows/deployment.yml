@@ -1,10 +1,10 @@
-name: Campus launch backup
+name: HCM rehearsal
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Back up and restore isolated rehearsal copies
+        description: Rehearse on LaunchCheck26 databases only
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Verify SQL backups and isolated rehearsal databases
+      - name: Validate HCM launch on isolated restore and roll back
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -72,77 +72,198 @@ jobs:
                     line=line.strip()
                     if line.startswith('{'):print(json.dumps(json.loads(line),ensure_ascii=False))
                     elif line.startswith('Msg '):print(json.dumps(dict(msg=line[:110])))
-                    elif line.startswith(('Launch:', 'Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
+                    elif line.startswith(('Violation of','The UPDATE statement','String or binary','Conversion failed','An explicit','Launch:', 'Invalid column','Invalid object','Incorrect syntax','Must declare','Cannot insert the value NULL','The INSERT statement conflicted','The DELETE statement conflicted')):print(json.dumps(dict(reason=line[:180])))
                 if result.returncode: raise SystemExit(1)
-            if shutil.disk_usage("/").free<11500*1048576:raise SystemExit(2)
+            if shutil.disk_usage("/").free<3500*1048576:raise SystemExit(2)
             sql(r"""
-            USE master;
-            IF (SELECT COUNT(*) FROM sys.databases WHERE name like 'ClubReportHub[_]%')<>8 THROW 51000,'Launch: unexpected service inventory',1;
-            IF DB_ID('LaunchCheck26_Activity') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Activity.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Activity' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Admin') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Admin.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Admin' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Auth') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Auth] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Auth.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Auth.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Auth' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Club') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Club.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Club' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Export') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Export] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Export.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Export.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Export' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Finance') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Finance] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Finance.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Finance.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Finance' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Notification') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Notification] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Notification.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Notification.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Notification' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            IF DB_ID('LaunchCheck26_Report') IS NOT NULL THROW 51000,'Launch: rehearsal already exists',1;
-            BACKUP DATABASE [ClubReportHub_Report] TO DISK=N'/var/opt/mssql/data/launch_20261223_v1_Report.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/launch_20261223_v1_Report.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Report' verified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreActivity nvarchar(max);
-            SELECT @restoreActivity=N'RESTORE DATABASE [LaunchCheck26_Activity] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Activity.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Activity_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Activity');
-            EXEC(@restoreActivity);
-            SELECT (SELECT 'Activity' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreAdmin nvarchar(max);
-            SELECT @restoreAdmin=N'RESTORE DATABASE [LaunchCheck26_Admin] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Admin.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Admin_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Admin');
-            EXEC(@restoreAdmin);
-            SELECT (SELECT 'Admin' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreAuth nvarchar(max);
-            SELECT @restoreAuth=N'RESTORE DATABASE [LaunchCheck26_Auth] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Auth.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Auth_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Auth');
-            EXEC(@restoreAuth);
-            SELECT (SELECT 'Auth' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreClub nvarchar(max);
-            SELECT @restoreClub=N'RESTORE DATABASE [LaunchCheck26_Club] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Club.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Club_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Club');
-            EXEC(@restoreClub);
-            SELECT (SELECT 'Club' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreExport nvarchar(max);
-            SELECT @restoreExport=N'RESTORE DATABASE [LaunchCheck26_Export] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Export.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Export_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Export');
-            EXEC(@restoreExport);
-            SELECT (SELECT 'Export' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreFinance nvarchar(max);
-            SELECT @restoreFinance=N'RESTORE DATABASE [LaunchCheck26_Finance] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Finance.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Finance_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Finance');
-            EXEC(@restoreFinance);
-            SELECT (SELECT 'Finance' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreNotification nvarchar(max);
-            SELECT @restoreNotification=N'RESTORE DATABASE [LaunchCheck26_Notification] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Notification.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Notification_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Notification');
-            EXEC(@restoreNotification);
-            SELECT (SELECT 'Notification' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            DECLARE @restoreReport nvarchar(max);
-            SELECT @restoreReport=N'RESTORE DATABASE [LaunchCheck26_Report] FROM DISK=N''/var/opt/mssql/data/launch_20261223_v1_Report.bak'' WITH CHECKSUM,'+STRING_AGG(N'MOVE '+QUOTENAME(name,'''')+N' TO N''/var/opt/mssql/data/LaunchCheck26_Report_'+CAST(file_id AS nvarchar(10))+CASE WHEN type=1 THEN '.ldf' ELSE '.mdf' END+'''',',') FROM sys.master_files WHERE database_id=DB_ID('ClubReportHub_Report');
-            EXEC(@restoreReport);
-            SELECT (SELECT 'Report' restored FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SET XACT_ABORT ON;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@period varchar(20)='FALL2026',@sem uniqueidentifier,@end datetimeoffset,@policy uniqueidentifier,@policyjson nvarchar(max);
+            USE LaunchCheck26_Admin;
+            SELECT @sem=Id,@end=EndDate FROM Semesters WHERE IsActive=1 AND SemesterCode=@period AND @now BETWEEN StartDate AND EndDate;
+            IF @sem IS NULL OR (SELECT COUNT(*) FROM Semesters WHERE IsActive=1)<>1 THROW 51000,'Launch: invalid semester',1;
+            IF (SELECT COUNT(*) FROM ApprovedExperiencePolicies WHERE SemesterId=@period AND Environment='PROJECT' AND Scope IN ('PERIOD','CUMULATIVE') AND COALESCE(EffectiveAt,ApprovedAt)<=@now AND JSON_VALUE(SnapshotJson,'$.policy.semesterId')=@period)<>2 THROW 51000,'Launch: invalid policy',1;
+            SELECT @policy=Id,@policyjson=JSON_QUERY(SnapshotJson,'$.policy') FROM ApprovedExperiencePolicies WHERE SemesterId=@period AND Environment='PROJECT' AND Scope='PERIOD';
+            IF @policy IS NULL OR JSON_VALUE(@policyjson,'$.approvalStatus')<>'APPROVED' THROW 51000,'Launch: unapproved policy',1;
+            IF NOT EXISTS (SELECT 1 FROM AcademicCalendars WHERE CampusCode='HCM' AND SemesterId=@sem AND TermStartDate='2026-08-15' AND Block10StartDate='2026-08-17' AND Block3StartDate='2026-10-26') THROW 51000,'Launch: invalid HCM academic calendar',1;
+            SELECT x.* INTO #access FROM SemesterRoster r JOIN SemesterRosterRow x ON x.RevisionId=r.RevisionId WHERE r.SemesterId=@sem;
+            SELECT * INTO #login FROM LaunchCheck26_Auth.dbo.Users;
+            SELECT * INTO #roles FROM LaunchCheck26_Auth.dbo.UserRoles;
+            IF (SELECT COUNT(*) FROM #login)<>651 OR (SELECT COUNT(*) FROM #access)<>130 THROW 51000,'Launch: login inventory changed',1;
+            SELECT u.Id uid,u.Username,u.FullName,u.Email,r.Name actor,a.StudentCode,a.RevisionId,ro.Version rosterVersion INTO #h
+            FROM #login u JOIN #roles ur ON ur.UserId=u.Id JOIN LaunchCheck26_Auth.dbo.Roles r ON r.Id=ur.RoleId
+            LEFT JOIN #access a ON a.UserId=u.Id AND a.Email=u.Email AND a.Active=1 AND a.CampusCode=u.CampusCode
+            LEFT JOIN SemesterRoster ro ON ro.RevisionId=a.RevisionId
+            WHERE u.IsActive=1 AND u.IsLocked=0 AND u.CampusCode='HCM' AND u.Username LIKE 'fulldemo.%' AND u.Email LIKE '%@fpt.edu.vn' AND u.PasswordHash IS NOT NULL
+            AND (r.Name='STUDENT_AFFAIRS_ADMIN' OR a.UserId IS NOT NULL);
+            IF (SELECT COUNT(*) FROM #h WHERE actor='CLUB_MANAGER')<>2 OR (SELECT COUNT(*) FROM #h WHERE actor='CLUB_MEMBER')<>20 OR (SELECT COUNT(*) FROM #h WHERE actor='STUDENT_AFFAIRS_ADMIN')<>2 THROW 51000,'Launch: HCM actor set mismatch',1;
+            DECLARE @review int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv03'),@review2 int=(SELECT uid FROM #h WHERE Username='fulldemo.ctsv04');
+            IF @review IS NULL OR @review2 IS NULL THROW 51000,'Launch: missing reviewer',1;
+            IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs)<>88 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.Activities)<>152 OR (SELECT COUNT(*) FROM LaunchCheck26_Activity.dbo.ActivityApplication)<>69 THROW 51000,'Launch: source changed or already refreshed',1;
 
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityApplicationHistory];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityAttendances];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBookingEquipment];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBookingVenue];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificate];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificateDisplay];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityClosingPolicy];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityClosingReport];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCompletionResource];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestScores];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestSubmissionFiles];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityExecutionAudit];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityFinalRole];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityFundingCandidate];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityHandover];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityHeldXp];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityParticipants];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecapFeedback];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitmentApplication];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityReminderPreferences];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRescheduleRequest];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResourceAudit];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResourceFile];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ApiOperationReceipt];
+            DELETE FROM LaunchCheck26_Activity.dbo.[AttendanceQrCodes];
+            DELETE FROM LaunchCheck26_Activity.dbo.[CampusActivityDuty];
+            DELETE FROM LaunchCheck26_Activity.dbo.[CampusBookingPolicy];
+            DELETE FROM LaunchCheck26_Activity.dbo.[EditorialFiles];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ExperienceInbox];
+            DELETE FROM LaunchCheck26_Activity.dbo.[SessionAudits];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityActionCompletion];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityBooking];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityCertificateDefinition];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContestSubmissions];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityResource];
+            DELETE FROM LaunchCheck26_Activity.dbo.[EditorialContent];
+            DELETE FROM LaunchCheck26_Activity.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityContests];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityStaffAssignment];
+            DELETE FROM LaunchCheck26_Activity.dbo.[Sessions];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitmentPosition];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityActionRule];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityRecruitment];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityExecution];
+            DELETE FROM LaunchCheck26_Activity.dbo.[Activities];
+            DELETE FROM LaunchCheck26_Activity.dbo.[ActivityApplication];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ActivityContestGrants];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ApiOperationReceipt];
+            DELETE FROM LaunchCheck26_Admin.dbo.[CampusRewardGrants];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCosmeticOwnerships];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCreditWallets];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewardAudits];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionDecisions];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionEvidence];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionUpgradeRequests];
+            DELETE FROM LaunchCheck26_Admin.dbo.[DiscoveryInteractions];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceInbox];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceLedgerAllocations];
+            DELETE FROM LaunchCheck26_Admin.dbo.[InvalidatedExperienceSources];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ManualAttendanceRequests];
+            DELETE FROM LaunchCheck26_Admin.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ProfileAvatarFrames];
+            DELETE FROM LaunchCheck26_Admin.dbo.[QuestCompletionRecords];
+            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingEntry];
+            DELETE FROM LaunchCheck26_Admin.dbo.[SelfDeclarations];
+            DELETE FROM LaunchCheck26_Admin.dbo.[VerificationAssignments];
+            DELETE FROM LaunchCheck26_Admin.dbo.[XpAnomalies];
+            DELETE FROM LaunchCheck26_Admin.dbo.[XpLedgerEntries];
+            DELETE FROM LaunchCheck26_Admin.dbo.[CampusRewards];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubCosmeticDefinitions];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewardRedemptions];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ExperienceLedgerEffects];
+            DELETE FROM LaunchCheck26_Admin.dbo.[QuestParticipants];
+            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingReservation];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ClubRewards];
+            DELETE FROM LaunchCheck26_Admin.dbo.[ContributionRevisions];
+            DELETE FROM LaunchCheck26_Admin.dbo.[Quests];
+            DELETE FROM LaunchCheck26_Admin.dbo.[RawFundingAccount];
+            DELETE FROM LaunchCheck26_Admin.dbo.[Contributions];
+            DELETE FROM LaunchCheck26_Auth.dbo.[ApiOperationReceipt];
+            DELETE FROM LaunchCheck26_Auth.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Auth.dbo.[StudyScheduleCells];
+            DELETE FROM LaunchCheck26_Auth.dbo.[StudyScheduleBlocks];
+            DELETE FROM LaunchCheck26_Club.dbo.[ApiOperationReceipt];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubCreationApplications];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubDisbandRequests];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubEmergencyNomination];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceAuditEvent];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceLeadershipEvent];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceMemberChange];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceReport];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubManagerAssignments];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubOwnershipTransfers];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubRolloverPreview];
+            DELETE FROM LaunchCheck26_Club.dbo.[MembershipActions];
+            DELETE FROM LaunchCheck26_Club.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Club.dbo.[PlanRevisions];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceRevision];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubSemesterTransition];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubViceAppointment];
+            DELETE FROM LaunchCheck26_Club.dbo.[SemesterPlans];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubGovernanceTerm];
+            DELETE FROM LaunchCheck26_Club.dbo.[ClubMemberships];
+            DELETE FROM LaunchCheck26_Export.dbo.[ApiOperationReceipt];
+            DELETE FROM LaunchCheck26_Export.dbo.[ClubExperienceReports];
+            DELETE FROM LaunchCheck26_Export.dbo.[ExportFiles];
+            DELETE FROM LaunchCheck26_Export.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Export.dbo.[ExportRequests];
+            DELETE FROM LaunchCheck26_Finance.dbo.[ManualFinanceAdjustments];
+            DELETE FROM LaunchCheck26_Finance.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Finance.dbo.[Settlements];
+            DELETE FROM LaunchCheck26_Finance.dbo.[BudgetProposals];
+            DELETE FROM LaunchCheck26_Finance.dbo.[FinanceTransactions];
+            DELETE FROM LaunchCheck26_Notification.dbo.[MobilePushDeliveries];
+            DELETE FROM LaunchCheck26_Notification.dbo.[NotificationReadReceipts];
+            DELETE FROM LaunchCheck26_Notification.dbo.[Notifications];
+            DELETE FROM LaunchCheck26_Report.dbo.[OutboxMessages];
+            DELETE FROM LaunchCheck26_Report.dbo.[ReportAttachments];
+            DELETE FROM LaunchCheck26_Report.dbo.[ReportFeedback];
+            DELETE FROM LaunchCheck26_Report.dbo.[ReportUploadedFiles];
+            DELETE FROM LaunchCheck26_Report.dbo.[ReportDetails];
+            DELETE FROM LaunchCheck26_Report.dbo.[Reports];
+            USE LaunchCheck26_Club;
+            -- Startup reconciles all 73 registry codes. Keep only their inactive code reservations.
+            DELETE FROM Clubs WHERE Code NOT IN ('FU-SWO','FU-ISKT','FU-VVIN','FU-FOOT','FU-VOL','FU-BADM','FU-GYM','FPTU-FC','FU-TAEK','FU-NUNCH','FU-TTEN','FU-MUAY','HCM-FVC','HCM-FFC','HCM-FBC','HCM-FVB','DN-FBC','DN-FVC','FU-HEBE','FU-MELD','FU-GUIT','FU-HIPH','FU-YOSA','FU-FTIC','FU-CINE','FU-SOLE','HCM-FTI','HCM-FBK','HCM-FSHP','HCM-FSTY','HCM-MEC','HCM-FAC','HCM-UDC','DN-DFP','DN-NYS','F-CODE','FU-JSCL','FU-AICL','HCM-FIA','HCM-HNF','DN-DEVR','FU-DESG','FU-PHOT','HCM-FEV','HCM-CSG','DN-FUM','DN-EVO','FU-CHIN','FU-MAYM','FU-ENGC','FU-DANG','HCM-JSC','DN-EFLM','FU-BUSN','FU-FSIC','HCM-BEC','HCM-SKIL','FU-NOSH','FU-BOOK','FU-DEBT','FU-PSYC','HCM-FPS','FU-ESPT','FU-GOCL','FU-CHES','HCM-FCC','HCM-FBG','FU-IGO','FU-QVC','FU-STUA','HCM-SITI','FU-UNIC','FU-COLR');
+            UPDATE Clubs SET IsActive=0,IsRecruiting=0,DeletedAtUtc=@now,DeletedByUserId=NULL,LogoUrl=NULL,CoverImageUrl=NULL,ScheduleJson=NULL,TagSelectionJson=NULL,SocialUrl='',WebsiteUrl='',ScheduleLabel=NULL,Tagline='',MembershipRequirements='',Rules='',MajorEvents='',ExpectedLocation='',EquipmentNeeds='',Description='',ContactEmail='',ContactPhone='',PausedReason=NULL,PausedAtUtc=NULL,ConcurrencyToken=NEWID();
+            IF (SELECT COUNT(*) FROM Clubs)<>73 THROW 51000,'Launch: registry missing',1;
+
+            USE LaunchCheck26_Admin;
+            ;WITH duplicates AS (SELECT *,ROW_NUMBER() OVER(ORDER BY UpdatedAtUtc DESC,Id) rn FROM PlatformSettings)
+            DELETE FROM duplicates WHERE rn>1;
+            IF NOT EXISTS(SELECT 1 FROM PlatformSettings WHERE GoogleDomain='fpt.edu.vn' AND InAppNotifications=1) THROW 51000,'Launch: settings unavailable',1;
+            -- Keep active login rosters and all their immutable import lineage. Remove the two historical demo copies.
+            DELETE x FROM SemesterRosterRow x JOIN SemesterRosterRevision v ON v.Id=x.RevisionId JOIN SemesterRoster r ON r.Id=v.RosterId WHERE r.SemesterId<>@sem AND v.Source='DEMO_ADMIN_20261201';
+            DELETE v FROM SemesterRosterRevision v JOIN SemesterRoster r ON r.Id=v.RosterId WHERE r.SemesterId<>@sem AND v.Source='DEMO_ADMIN_20261201';
+            DELETE r FROM SemesterRoster r WHERE SemesterId<>@sem AND NOT EXISTS(SELECT 1 FROM SemesterRosterRevision v WHERE v.RosterId=r.Id);
+            DELETE FROM SemesterBenchmarkConfigs WHERE IsActive=0 AND Id NOT IN(SELECT BenchmarkId FROM ApprovedExperiencePolicies);
+            IF (SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.ClubCategories WHERE Code IN ('TECHNOLOGY','ARTS','SPORTS','VOLUNTEER','ACADEMIC','BUSINESS','OTHER'))<>7 THROW 51000,'Launch: missing categories',1;
+            USE LaunchCheck26_Report;
+            DELETE FROM ReportingDeadlines WHERE Period NOT IN (SELECT SemesterCode FROM LaunchCheck26_Admin.dbo.Semesters);
+            UPDATE ReportingDeadlines SET DueDate=CONVERT(date,@end),IsActive=1 WHERE Period=@period;
+            USE LaunchCheck26_Activity;
+            DELETE FROM CampusVenue WHERE Code LIKE 'E2E-%' OR Code LIKE 'QA-%' OR Code LIKE 'DEMO-%';
+            DELETE FROM CampusEquipment WHERE Code LIKE 'E2E-%' OR Code LIKE 'QA-%' OR Code LIKE 'DEMO-%';
+            INSERT CampusVenue(CampusCode,Code,Name,VenueType,Building,Floor,Capacity,IsBookable) VALUES
+            ('HCM','S201',N'Phòng sáng tạo S201',N'Phòng',N'Nhà S','2',32,1),
+            ('HCM','S202',N'Phòng máy S202',N'Phòng',N'Nhà S','2',24,1),
+            ('HCM','S105',N'Phòng thảo luận S105',N'Phòng',N'Nhà S','1',16,1),
+            ('HCM','A101',N'Hội trường A101',N'Hội trường',N'Nhà A','1',120,1);
+            INSERT CampusEquipment(CampusCode,Code,Name,Quantity,IsBookable) VALUES
+            ('HCM','PJ',N'Máy chiếu di động và cáp HDMI',3,1),('HCM','MIC',N'Bộ micro không dây',4,1),('HCM','TRI',N'Chân máy ảnh',6,1),('HCM','LED',N'Đèn LED kèm chân đỡ',4,1);
+            INSERT CampusBookingPolicy(CampusCode,CutoffDay,CutoffTime) VALUES('HCM',5,'17:00');
+            INSERT ActivityClosingPolicy(CampusCode,ReportDays,UpdatedBy,EffectiveAtUtc) VALUES('HCM',3,@review,DATEADD(day,-35,@now));
+            IF (SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR (SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM' AND IsBookable=1)<>4 OR EXISTS(SELECT 1 FROM LaunchCheck26_Club.dbo.Clubs WHERE DeletedAtUtc IS NULL) OR EXISTS(SELECT 1 FROM Activities) OR EXISTS(SELECT 1 FROM LaunchCheck26_Admin.dbo.ExperienceLedgerEffects) THROW 51000,'Launch: baseline mismatch',1;
+            SELECT (SELECT 'HCM' bootstrap,@period semester,(SELECT COUNT(*) FROM #access) preservedRoster,(SELECT COUNT(*) FROM #h) hcmActors,(SELECT COUNT(*) FROM CampusVenue WHERE CampusCode='HCM') venues,(SELECT COUNT(*) FROM CampusEquipment WHERE CampusCode='HCM') equipment,(SELECT COUNT(*) FROM Activities) activities,(SELECT COUNT(*) FROM LaunchCheck26_Club.dbo.Clubs WHERE IsActive=1) clubs,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.PlatformSettings) settings,(SELECT COUNT(*) FROM LaunchCheck26_Admin.dbo.ApprovedExperiencePolicies) policies FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            IF EXISTS(SELECT * FROM #login EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.Users) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.Users EXCEPT SELECT * FROM #login) OR EXISTS(SELECT * FROM #roles EXCEPT SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles) OR EXISTS(SELECT * FROM LaunchCheck26_Auth.dbo.UserRoles EXCEPT SELECT * FROM #roles) THROW 51000,'Launch: login or role change',1;
+            IF EXISTS(SELECT * FROM #access EXCEPT SELECT x.* FROM LaunchCheck26_Admin.dbo.SemesterRoster r JOIN LaunchCheck26_Admin.dbo.SemesterRosterRow x ON x.RevisionId=r.RevisionId WHERE r.SemesterId=@sem) THROW 51000,'Launch: login roster change',1;
+            SELECT (SELECT COUNT(*) unchangedLogins, SUM(IIF(Email=Username+'@fpt.edu.vn' AND CampusCode='HCM' AND Username LIKE 'fulldemo.%',1,0)) emailConvention FROM #login FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+
+            ROLLBACK;
             """)
+
 
             PY
