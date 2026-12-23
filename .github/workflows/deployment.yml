@@ -1,14 +1,10 @@
-name: Apply approved demo student password rotation
+name: Check student demo aliases
 
 on:
   workflow_dispatch:
     inputs:
-      sealed_batch:
-        description: One-time encrypted student batch
-        type: string
-        required: true
-      rotate_demo:
-        description: Rotate eligible demo students only and revoke existing refresh sessions
+      inventory_demo:
+        description: Check scoped student aliases with current roster
         type: boolean
         default: false
 
@@ -26,11 +22,10 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Verify roles and rotate demo student credentials atomically
+      - name: Compare demo profiles and current roster
         uses: appleboy/ssh-action@v1.0.3
         env:
-          SEALED_BATCH: ${{ inputs.sealed_batch }}
-          INVENTORY_DEMO: ${{ inputs.rotate_demo && 'true' || 'false' }}
+          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
@@ -38,7 +33,7 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO,SEALED_BATCH
+          envs: INVENTORY_DEMO
           script: |
             set -eu
             python3 -B - <<'PY'
@@ -54,16 +49,25 @@ jobs:
                 return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            import base64, hashlib, tempfile, re
-            from pathlib import Path
+            import re,unicodedata
+            def words(name):
+                name=unicodedata.normalize('NFD',name.lower().replace('Đ','D').replace('đ','d')).encode("ascii","ignore").decode()
+                name=re.sub(r'\b(sinh vien|sinhvien|full demo|demo|sv|hcm|dan|han|student|fulldemo|fpt|fptu|test|member|club|user|campus|account|hoc vien|tester|tai khoan|ho chi minh|da nang|ha noi)\b',' ',name)
+                return re.findall('[a-z]{2,}',name)
             def sql(query):
                 result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
                 for line in result.stdout.splitlines():
                     line=line.strip()
-                    if line.startswith('{'):print(json.dumps(json.loads(line)))
-                    elif line.startswith(('Msg ', 'Roster:')):print(json.dumps(dict(error=line[:80])))
+                    if line.startswith('{'):
+                        v=json.loads(line)
+                        if 'person' in v:
+                            a=words(v['person'])
+                            b=words(v.get('display') or '')
+                            print(json.dumps(dict(seq=v['seq'],campus=v['campus'],alias='.'.join(a[:4]),displayAlias='.'.join(b[:4]))))
+                        else: print(json.dumps(v))
+                    elif line.startswith(('Msg ','Roster:')):print(json.dumps(dict(error=line[:80])))
                 if result.returncode:raise SystemExit(1)
-            scope=r'''
+            sql(r'''
             USE ClubReportHub_Auth;
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 6000;
@@ -71,11 +75,11 @@ jobs:
             SET XACT_ABORT ON;
             SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
             BEGIN TRANSACTION;
-            SELECT Id, Username,CampusCode, Email,PasswordHash,SecurityVersion,IsActive,IsLocked,GoogleSubject INTO #original FROM dbo.Users WITH(UPDLOCK,HOLDLOCK);
+            SELECT Id, Username,CampusCode, Email,SecurityVersion,IsActive,IsLocked,GoogleSubject INTO #original FROM dbo.Users WITH(UPDLOCK,HOLDLOCK);
             SELECT u.Id,u.Username,u.CampusCode,RIGHT(u.Username,3) AS num,CASE
             WHEN u.IsActive=0 OR u.IsLocked=1 THEN 'inactive'
             WHEN u.GoogleSubject IS NOT NULL THEN 'google'
-            WHEN u.PasswordHash IS NULL OR LEN(u.PasswordHash)=0 THEN 'noLocalPassword'
+            WHEN NOT EXISTS(SELECT 1 FROM Users h WHERE h.Id=u.Id AND LEN(h.PasswordHash)>0) THEN 'noLocalPassword'
             WHEN u.Email<>CONCAT(u.Username,'@fpt.edu.vn') THEN 'email'
             WHEN NOT EXISTS(SELECT 1 FROM dbo.UserRoles ur JOIN dbo.Roles r ON r.Id=ur.RoleId WHERE ur.UserId=u.Id AND r.Name='CLUB_MEMBER')
              OR (SELECT COUNT(*) FROM dbo.UserRoles ur WHERE ur.UserId=u.Id)<>1 THEN 'role'
@@ -84,49 +88,17 @@ jobs:
             ELSE 'student' END scope
             INTO #scope FROM #original u
             WHERE u.Username COLLATE Latin1_General_100_BIN2 LIKE 'fulldemo.student[0-9][0-9][0-9]' AND TRY_CONVERT(int,RIGHT(u.Username,3)) BETWEEN 1 AND 100;
-            SELECT (SELECT z.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM (SELECT CampusCode campus,scope, COUNT(*) qty,STRING_AGG(num,',') WITHIN GROUP(ORDER BY num) students FROM #scope GROUP BY CampusCode,scope) z;
-            '''
-            folder=Path('/tmp/demo-student-key-523_jmzt')
-            key=folder/'once.pem'
-            sealed=os.environ.get('SEALED_BATCH','')
-            if hashlib.sha256(sealed.encode()).hexdigest()!='e11e165c80682122dcfe276ab2ce2f2b9df23e274c808f8f2329dfd939ba15df' or len(sealed.split('.'))!=87:raise SystemExit(1)
-            if not key.is_file() or key.is_symlink() or folder.is_symlink() or key.stat().st_uid!=os.getuid() or time.time()-key.stat().st_mtime>1800:raise SystemExit(2)
-            values=[]
-            for item in sealed.split('.'):
-                plain=subprocess.run(['openssl','pkeyutl','-decrypt','-inkey',str(key),'-pkeyopt','rsa_padding_mode:oaep','-pkeyopt','rsa_oaep_md:sha256','-pkeyopt','rsa_mgf1_md:sha256'],input=base64.b64decode(item,validate=True),capture_output=True,timeout=6)
-                if plain.returncode:raise SystemExit(3)
-                match=re.fullmatch(r'([0-9]{3}):([A-Za-z0-9+/]{82}==)',plain.stdout.decode('ascii'))
-                if not match or len(base64.b64decode(match[2],validate=True))!=61:raise SystemExit(4)
-                values.append("('%s',N'%s')"%match.groups())
-            print(json.dumps(dict(verifiedBatch=len(values))))
-            sql(scope + r"""
-                        IF (SELECT COUNT(*) FROM #scope)<>100 OR (SELECT COUNT(*) FROM #scope WHERE scope='student')<>87 OR
-            (SELECT COUNT(*) FROM #scope WHERE scope='manager')<>5 OR (SELECT COUNT(*) FROM #scope WHERE scope='officer')<>8
-            THROW 51000,'Roster: membership changed',1;
-            CREATE TABLE #new(num nvarchar(8) PRIMARY KEY,h nvarchar(140) COLLATE Latin1_General_100_BIN2 UNIQUE NOT NULL);
-            INSERT #new(num,h) VALUES ##VALUES##;
-            IF (SELECT COUNT(*) FROM #new)<>87 OR EXISTS(SELECT num FROM #scope WHERE scope='student' EXCEPT SELECT num FROM #new)
-             OR EXISTS(SELECT 1 FROM #new WHERE DATALENGTH(num)<>6 OR DATALENGTH(h)<>168 OR LEN(h)<>84 OR LEFT(h,7)<>'AQAAAAI')
-            THROW 51000,'Roster: invalid hash set',1;
-            IF EXISTS(SELECT 1 FROM #original o JOIN #scope s ON s.Id=o.Id JOIN #new n ON n.num=s.num WHERE o.PasswordHash COLLATE Latin1_General_100_BIN2=n.h)
-            THROW 51000,'Roster: replay blocked',1;
-            DECLARE @revoked int,@changed int;
-            UPDATE t SET t.RevokedAtUtc=SYSUTCDATETIME(),t.RevokedByIp=NULL FROM dbo.RefreshTokens t JOIN #scope s ON s.Id=t.UserId WHERE s.scope='student' AND t.RevokedAtUtc IS NULL;
-            SET @revoked=@@ROWCOUNT;
-            UPDATE u SET u.PasswordHash=n.h,u.SecurityVersion=u.SecurityVersion+1
-            FROM dbo.Users u JOIN #scope s ON s.Id=u.Id JOIN #new n ON n.num=s.num WHERE s.scope='student';
-            SET @changed=@@ROWCOUNT;
-            IF @changed<>87 OR (SELECT COUNT(*) FROM dbo.Users u JOIN #scope s ON u.Id=s.Id JOIN #new n ON n.num=s.num JOIN #original o ON u.Id=o.Id WHERE s.scope='student' AND u.PasswordHash COLLATE Latin1_General_100_BIN2=n.h AND o.SecurityVersion+1=u.SecurityVersion)<>87
-             OR EXISTS(SELECT 1 FROM dbo.RefreshTokens t JOIN #scope s ON t.UserId=s.Id WHERE s.scope='student' AND t.RevokedAtUtc IS NULL)
-             OR EXISTS(SELECT o.Id,o.PasswordHash COLLATE Latin1_General_100_BIN2,o.SecurityVersion FROM #original o WHERE NOT EXISTS(SELECT 1 FROM #scope s WHERE s.Id=o.Id AND s.scope='student') EXCEPT SELECT Id,PasswordHash COLLATE Latin1_General_100_BIN2,SecurityVersion FROM dbo.Users)
-             OR EXISTS(SELECT Id, Username,Email,CampusCode,GoogleSubject,IsActive,IsLocked FROM #original EXCEPT SELECT Id,Username,Email,CampusCode,GoogleSubject,IsActive,IsLocked FROM dbo.Users)
-            THROW 51000,'Roster: verification failed',1;
-            COMMIT TRANSACTION;
-            SELECT (SELECT @changed changed,@revoked revoked,(SELECT COUNT(*) FROM #original)-@changed untouched,(SELECT COUNT(DISTINCT u.PasswordHash COLLATE Latin1_General_100_BIN2) FROM dbo.Users u JOIN #scope s ON s.Id=u.Id WHERE s.scope='student') uniqueHashes,@@TRANCOUNT transactions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
-            """.replace('##VALUES##',',\n'.join(values)))
-            key.unlink()
-            folder.rmdir()
-            print(json.dumps(dict(temporaryKeyRemoved=True)))
+            IF (SELECT COUNT(*) FROM #scope WHERE scope='student')<>87 THROW 51000,'Roster: unexpected scope',1;
+            SELECT s.num,s.Id uid,r.Id rid,r.RevisionId rev,r.Email oldEmail,r.CampusCode campus INTO #eligible FROM #scope s
+            JOIN #original o ON o.Id=s.Id
+            JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.UserId=s.Id AND r.Email=o.Email AND r.CampusCode=s.CampusCode AND r.Active=1
+            JOIN ClubReportHub_Admin.dbo.SemesterRoster ro ON ro.RevisionId=r.RevisionId AND ro.CampusCode=r.CampusCode
+            JOIN ClubReportHub_Admin.dbo.Semesters se ON se.Id=ro.SemesterId AND se.IsActive=1 WHERE s.scope='student';
+            IF (SELECT COUNT(*) FROM #eligible)<>87 OR (SELECT COUNT(DISTINCT uid) FROM #eligible)<>87 THROW 51000,'Roster: account linkage changed',1;
 
+            SELECT (SELECT e.num seq,e.campus campus,u.FullName person,p.DisplayName display FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) FROM #eligible e JOIN Users u ON u.Id=e.uid LEFT JOIN UserProfiles p ON p.UserId=u.Id ORDER BY e.num;
+            ROLLBACK;
+
+            ''')
             PY
