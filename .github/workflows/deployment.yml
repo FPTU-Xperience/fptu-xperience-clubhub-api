@@ -30,6 +30,8 @@ jobs:
             set -eu
             python3 -B - <<'PY'
             import json
+            import collections
+            import platform
             import subprocess
 
             def run(*args, **kwargs):
@@ -50,6 +52,18 @@ jobs:
             def environment(info):
                 return dict(value.split('=', 1) for value in info.get('Config', {}).get('Env', []) if '=' in value)
 
+            startup_markers = (
+                'permission denied', 'operation not permitted', 'read-only file system',
+                'no space left', 'no such file', 'invalid argument', 'oci runtime',
+                'address already in use', 'sysctl', 'apparmor', 'seccomp',
+                'tcmalloc', 'kernel version', '6.19', 'avx',
+                'illegal instruction', 'fatal assertion', 'wiredtiger', 'chown',
+                'failed to create shim task', '/data/db', 'restart policy',
+            )
+            def classify(message):
+                content = message.lower()
+                return [marker for marker in startup_markers if marker in content]
+
             admin_id = 'clubreporthub-admin'
             service_id = selected_container('recommendation-service')
             mongo_id = selected_container('recommendation-mongo')
@@ -59,7 +73,14 @@ jobs:
                 print(json.dumps({'container': name, 'present': bool(info), 'status': state.get('Status'),
                                   'healthy': state.get('Health', {}).get('Status'),
                                   'oom': state.get('OOMKilled'), 'restarts': info.get('RestartCount'),
-                                  'image': info.get('Config', {}).get('Image')}))
+                                  'image': info.get('Config', {}).get('Image'),
+                                  'exit': state.get('ExitCode'), 'stateErrorPresent': bool(state.get('Error')),
+                                  'stateErrorMarkers': classify(state.get('Error') or '')}))
+            print(json.dumps({'kernelRelease': platform.release(),
+                              'arch': platform.machine(),
+                              'stableMongoDataVolume': any(mount.get('Name') == 'fptux-recommendation-mongo'
+                                                           and mount.get('Destination') == '/data/db'
+                                                           for mount in mongo.get('Mounts', []))}))
 
             admin_env = environment(admin)
             service_env = environment(service)
@@ -93,6 +114,23 @@ jobs:
                     print(json.dumps({'logMarkers': label, 'counts': {
                         marker: bounded.count(marker.lower()) for marker in markers[label]
                     }}))
+            if mongo_id:
+                recent = run('docker', 'logs', '--tail', '150', mongo_id)
+                raw = recent.stdout + recent.stderr
+                event_ids = collections.Counter()
+                for line in raw.splitlines():
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get('s') in ('F', 'E') and isinstance(event.get('id'), int):
+                        event_ids[event['id']] += 1
+                image = mongo.get('Image')
+                meta = run('docker', 'image', 'inspect', image) if image else None
+                image_env = environment(json.loads(meta.stdout)[0]) if meta and meta.returncode == 0 else {}
+                mongo_version = image_env.get('MONGO_VERSION')
+                print(json.dumps({'mongoLogLines': len(raw.splitlines()), 'mongoLogStartupMarkers': classify(raw),
+                                  'mongoLogErrorIds': dict(event_ids), 'mongoVersion': mongo_version}))
 
             if service.get('State', {}).get('Running'):
                 probe = """
