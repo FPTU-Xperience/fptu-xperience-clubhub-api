@@ -114,7 +114,9 @@ public static class ClubMappers
             managers,
             club.CampusCode)
         {
-            DiscoveryTags = DiscoveryTags.ForClub(club.TagSelectionJson, club.Category)
+            DiscoveryTags = DiscoveryTags.ForClub(club.TagSelectionJson, club.Category),
+            CoverImageUrl = club.CoverImageUrl,
+            Tagline = club.Tagline
         };
     }
 

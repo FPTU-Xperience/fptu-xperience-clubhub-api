@@ -64,7 +64,7 @@ jobs:
     if: >-
       always() && needs.validate.result == 'success' &&
       (needs.validate-rcm.result == 'success' || needs.validate-rcm.result == 'skipped') &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/cuongnk/implement-api-contract')
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/stage1-club-directory-covers')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Required-reviewer protection can be configured for this environment in repository settings.

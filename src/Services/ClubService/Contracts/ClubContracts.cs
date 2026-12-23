@@ -21,6 +21,8 @@ public sealed record ClubDirectoryResponse(
     string CampusCode = ClubReportHub.Shared.Auth.CampusCodes.Hanoi)
 {
     public IReadOnlyList<DiscoveryTag> DiscoveryTags { get; init; } = [];
+    public string? CoverImageUrl { get; init; }
+    public string Tagline { get; init; } = string.Empty;
 }
 
 public sealed record PublicLeaderResponse(
