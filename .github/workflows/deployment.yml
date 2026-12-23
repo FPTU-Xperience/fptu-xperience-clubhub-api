@@ -293,8 +293,8 @@ jobs:
             SELECT (SELECT p.i num,p.cid clubId,c.contest,p.title,p.phase,p.act activity,p.app application,p.bid booking,p.sid session,p.starts,p.ends,p.meetingStart,p.meetingEnd,p.place FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
             FROM #plan p JOIN #catalog c ON p.i=c.n ORDER BY p.i;
 
-            ROLLBACK TRANSACTION;
-            SELECT (SELECT @@TRANCOUNT transactions,'test' [mode] FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            COMMIT TRANSACTION;
+            SELECT (SELECT @@TRANCOUNT transactions,'apply' [mode] FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
