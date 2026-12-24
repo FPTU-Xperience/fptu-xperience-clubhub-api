@@ -39,8 +39,10 @@ public sealed partial class ActivityActionContractTests
     private static readonly Guid CampusPolicyVersion = Guid.Parse("04040404-0404-0404-0404-040404040404");
     private static readonly DateTimeOffset Instant = new(2026, 10, 22, 8, 0, 0, TimeSpan.Zero);
 
-    [Fact]
-    public async Task FixedClosingReportFreezesObjectiveResultsAndQueuesOnlyVerifiedActionXp()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(17)]
+    public async Task FixedClosingReportFreezesObjectiveResultsAndQueuesOnlyVerifiedActionXp(int attendanceXp)
     {
         await using var f = await Fixture.Create();
         var (_, activityId) = await f.Approved();
@@ -70,7 +72,7 @@ public sealed partial class ActivityActionContractTests
                 new ActivityStaffAssignment { ActivityId = activityId, ActionRuleId = workRule.Id, UserId = 902, AssignmentKind = "STAFF" }
             };
             db.AddRange(assignments);
-            var checkIn = plan.Actions![0] with { ClientId = "check-in", Name = "Check-in", BasePoints = 17, VerificationMethod = "ATTENDANCE", ExpectedPeople = 1 };
+            var checkIn = plan.Actions![0] with { ClientId = "check-in", Name = "Check-in", BasePoints = attendanceXp, VerificationMethod = "ATTENDANCE", ExpectedPeople = 1 };
             db.Add(new ActivityActionRule { ActivityId = activityId, ClientId = checkIn.ClientId,
                 DefinitionJson = JsonSerializer.Serialize(checkIn, ActivityActionHelpers.Json) });
             await db.SaveChangesAsync();
@@ -93,8 +95,8 @@ public sealed partial class ActivityActionContractTests
         var version = (await Json(submitted)).GetProperty("version").GetGuid();
         var preview = (await Json(await reviewer.GetAsync(path))).GetProperty("xpProposal");
         Assert.Equal(67m, preview.GetProperty("budget").GetDecimal());
-        Assert.Equal(84m, preview.GetProperty("proposed").GetDecimal());
-        Assert.Equal(17m, preview.GetProperty("shortfall").GetDecimal());
+        Assert.Equal(attendanceXp == 0 ? 50m : 84m, preview.GetProperty("proposed").GetDecimal());
+        Assert.Equal(attendanceXp == 0 ? 0m : 17m, preview.GetProperty("shortfall").GetDecimal());
         var approved = await Send(reviewer, HttpMethod.Post, $"{path}/approve", new { expectedVersion = version }, "fixed-approve-report");
         Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
         var report = (await Json(await reviewer.GetAsync(path))).GetProperty("report").GetProperty("objectives");
@@ -104,8 +106,8 @@ public sealed partial class ActivityActionContractTests
         {
             var awards = (await db.OutboxMessages.Where(x => x.EventType == ExperienceRoutingKeys.ClosingDutyXp).ToArrayAsync())
                 .Select(x => JsonSerializer.Deserialize<ClosingDutyXpEvent>(x.Payload, ActivityActionHelpers.Json)!).OrderBy(x => x.UserId).ToArray();
-            Assert.Equal(new[] { 100, 102, 901 }, awards.Select(x => x.UserId));
-            Assert.Equal(new decimal?[] { 17, 17, 50 }, awards.Select(x => x.Source.FixedRawPoints));
+            Assert.Equal(attendanceXp == 0 ? [901] : new[] { 100, 102, 901 }, awards.Select(x => x.UserId));
+            Assert.Equal(attendanceXp == 0 ? [50m] : new decimal?[] { 17, 17, 50 }, awards.Select(x => x.Source.FixedRawPoints));
         });
     }
 
@@ -817,9 +819,10 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FixedApplicationWithOnlyHostCanSubmitWithOrWithoutXp(bool withoutXp)
+    [InlineData(false, 50, 250)]
+    [InlineData(false, 0, 150)]
+    [InlineData(true, 0, 0)]
+    public async Task FixedApplicationWithOnlyHostCanSubmitWithOrWithoutXp(bool withoutXp, int attendanceXp, int expectedBudget)
     {
         await using var f = await Fixture.Create();
         using var manager = f.Client(200);
@@ -837,6 +840,7 @@ public sealed partial class ActivityActionContractTests
         var checkIn = payload["actions"]![0]!;
         checkIn["contributionRole"] = "Participant";
         checkIn["verificationMethod"] = "ATTENDANCE";
+        checkIn["basePoints"] = attendanceXp;
         var host = checkIn.DeepClone();
         host["clientId"] = "lead";
         host["verificationMethod"] = "WORK_REVIEW";
@@ -883,8 +887,9 @@ public sealed partial class ActivityActionContractTests
         else
         {
             Assert.Equal(CampusPolicyVersion, result.GetProperty("policyVersion").GetGuid());
-            Assert.Equal(250m, result.GetProperty("rawBudget").GetDecimal());
+            Assert.Equal(expectedBudget, result.GetProperty("rawBudget").GetDecimal());
         }
+        Assert.Equal(attendanceXp, result.GetProperty("actions")[0].GetProperty("basePoints").GetDecimal());
         Assert.Equal(1, result.GetProperty("actions")[1].GetProperty("maxAwardCount").GetInt32());
         Assert.Equal(1, result.GetProperty("actions")[2].GetProperty("maxAwardCount").GetInt32());
         Assert.Equal(2, result.GetProperty("objectives").GetArrayLength());

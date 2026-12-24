@@ -179,8 +179,11 @@ internal static class ActivityActionHelpers
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var action in value.Actions!)
         {
+            var allowsZeroXp = value.FixedActionXp && action.VerificationMethod == "ATTENDANCE";
             Require(!string.IsNullOrWhiteSpace(action.ClientId) && action.ClientId.Length <= 80 && ids.Add(action.ClientId)
-                && action.Name?.Length <= 200 && (value.WithoutXp ? action.BasePoints == 0 : action.BasePoints is > 0 and <= 100000)
+                && action.Name?.Length <= 200 && (value.WithoutXp
+                    ? action.BasePoints == 0
+                    : action.BasePoints is >= 0 and <= 100000 && (allowsZeroXp || action.BasePoints > 0))
                 && decimal.Round(action.BasePoints, 4) == action.BasePoints
                 && ContributionRoles.All.Contains(action.ContributionRole)
                 && action.ScaleSource is "ACTIVITY" or "OVERRIDE"
@@ -189,7 +192,7 @@ internal static class ActivityActionHelpers
                 && action.MaxAwardsPerPerson is >= 1 and <= 1000 && action.MaxAwardCount is >= 1 and <= 1000000
                 && action.VerificationMethod is "ATTENDANCE" or "WORK_REVIEW"
                 && action.CompletionMode == "FULL_ONLY" && action.StackingRule == "ADDITIVE",
-                400, "INVALID_ACTION", "Use distinct action IDs, canonical codes, four-decimal positive points and bounded counts.");
+                400, "INVALID_ACTION", "Check action IDs, action type, XP and participant counts. An attendance action may use 0 XP.");
         }
         if (value.FixedActionXp && submit)
         {
