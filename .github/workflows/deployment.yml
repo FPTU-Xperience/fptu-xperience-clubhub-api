@@ -50,11 +50,24 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE [ClubReportHub_Activity];
+            USE ClubReportHub_Activity;
             SET NOCOUNT ON;
-            IF OBJECT_ID('dbo.ActivityContestSubmissions') IS NULL THROW 51000,'Seed: prior contest schema is missing',1;
-            SELECT (SELECT TOP(5) MigrationId migration, ProductVersion version FROM dbo.__EFMigrationsHistory ORDER BY MigrationId DESC FOR JSON PATH,ROOT('migrations'));
-            SELECT (SELECT COUNT(*) contests, SUM(CASE WHEN Enabled=1 THEN 1 ELSE 0 END) enabled FROM dbo.ActivityContests FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SET XACT_ABORT ON;
+            SET LOCK_TIMEOUT 10000;
+            IF NOT EXISTS(SELECT 1 FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261211213400_ActivityContestSubmissions')
+             THROW 51000,'Seed: prerequisite contest submissions migration missing',1;
+            IF EXISTS(SELECT 1 FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode')
+             OR COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') IS NOT NULL
+             THROW 51000,'Seed: migration already present or schema differs',1;
+            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/contest_attendance_20261224_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/contest_attendance_20261224_Activity.bak' WITH CHECKSUM;
+            SELECT (SELECT 'ClubReportHub_Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            BEGIN TRANSACTION;
+            ALTER TABLE dbo.ActivityContests ADD RequiresAttendance bit NULL;
+            INSERT dbo.__EFMigrationsHistory(MigrationId,ProductVersion) VALUES(N'20261224073640_ContestAttendanceMode',N'8.0.18');
+            COMMIT TRANSACTION;
+            SELECT (SELECT MigrationId migration,ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
+             FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
