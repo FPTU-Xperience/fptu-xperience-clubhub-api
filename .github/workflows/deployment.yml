@@ -60,32 +60,15 @@ jobs:
             SET ARITHABORT ON;
             SET NUMERIC_ROUNDABORT OFF;
             SET XACT_ABORT ON;
-            SET LOCK_TIMEOUT 8000;
-            DECLARE @now datetimeoffset=SYSUTCDATETIME(), @uid int,@full nvarchar(200),@club int,@clubName nvarchar(200),@host int;
-            SELECT @uid=Id,@full=FullName FROM ClubReportHub_Auth.dbo.Users WHERE Email='le.ha.my@fpt.edu.vn' AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0 AND Username='le.ha.my';
-            SELECT @club=c.Id,@clubName=c.Name,@host=a.CreatedByUserId FROM Activities a
-            JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId WHERE a.Id=2521 AND c.CampusCode='HCM';
-            IF @uid IS NULL OR @club IS NULL THROW 51000,'Seed: scoped test identity or campus club missing',1;
-            DECLARE @prefix nvarchar(60)=N'[QA Cuộc thi 20261224] ';
-            IF EXISTS (SELECT 1 FROM Activities WHERE Title LIKE @prefix+N'%') THROW 51000,'Seed: contest test fixtures already exist',1;
-            DECLARE @new TABLE(Id int PRIMARY KEY, Title nvarchar(200));
-            BEGIN TRANSACTION;
-            INSERT dbo.Activities(ClubId,ClubName,Title,Description,StartTimeUtc,EndTimeUtc,MeetingDaysCsv,Location,Status,
-             CreatedByUserId,CreatedAtUtc,UpdatedAtUtc,Capacity,EffortTier,Eligibility,PillarWeightsJson,PublicationStatus,IsInternal,
-             RegistrationClosesAt,RegistrationOpensAt,Scale,SemesterId,Version,DiscoveryVisibility,RegisteredCount)
-            OUTPUT inserted.Id,inserted.Title INTO @new
-            SELECT @club,@clubName,@prefix+s.label,N'Hồ sơ kiểm thử triển khai chế độ điểm danh.',DATEADD(minute,-15,@now),DATEADD(hour,2,@now),
-             '',s.location,'Scheduled',@host,DATEADD(day,-2,@now),@now,10,'T1','CAMPUS_PUBLIC','[]','PUBLISHED',0,DATEADD(minute,-16,@now),
-             DATEADD(day,-1,@now),'Campus','FALL2026',NEWID(),'CAMPUS_PUBLIC',1
-            FROM (VALUES (N'Nộp bài trực tuyến',N'Trực tuyến'),(N'Yêu cầu điểm danh',N'Phòng sáng tạo S201'))s(label,location);
-            INSERT dbo.ActivityContests(ActivityId,Version,Enabled,RequiresAttendance,AttendancePoints,VerifiedActionPoints,MaxJudgePoints,PrizesJson,ResultsJson,UpdatedBy,UpdatedAt)
-            SELECT Id,NEWID(),1,IIF(Title=@prefix+N'Yêu cầu điểm danh',1,0),0,0,100,'[]','[]',@host,@now FROM @new;
-            INSERT dbo.ActivityParticipants(ActivityId,UserId,FullName,AttendanceStatus,RegisteredAtUtc,Version)
-            SELECT Id,@uid,@full,'Registered',DATEADD(minute,-20,@now),NEWID() FROM @new;
-            INSERT dbo.ActivityContestScores(ActivityId,UserId,ActionKey,Kind,Score,Reason,Evidence,ActorId,CreatedAt)
-            SELECT Id,@uid,'qa-round-1','ROUND_RESULT',42,N'Điểm mẫu kiểm thử phát hành',N'QA release',@host,@now FROM @new;
-            COMMIT TRANSACTION;
-            SELECT (SELECT n.Id activityId,n.Title title,t.RequiresAttendance requiresAttendance FROM @new n JOIN ActivityContests t ON t.ActivityId=n.Id FOR JSON PATH,ROOT('fixture'));
+            DECLARE @uid int,@id int,@name nvarchar(200),@now datetimeoffset=SYSUTCDATETIME();
+            SELECT @uid=Id,@name=FullName FROM ClubReportHub_Auth.dbo.Users WHERE Email='le.ha.my@fpt.edu.vn' AND Username='le.ha.my' AND CampusCode='HCM';
+            SELECT @id=a.Id FROM Activities a JOIN ActivityContests c ON c.ActivityId=a.Id
+            WHERE a.Title=N'[QA Cuộc thi 20261224] Yêu cầu điểm danh' AND c.RequiresAttendance=1 AND a.EndTimeUtc>@now;
+            IF @id IS NULL OR @uid IS NULL OR NOT EXISTS(SELECT 1 FROM ActivityParticipants WHERE ActivityId=@id AND UserId=@uid AND CancelledAtUtc IS NULL)
+             OR EXISTS(SELECT 1 FROM ActivityAttendances WHERE ActivityId=@id) THROW 51000,'Seed: offline QA fixture no longer matches',1;
+            INSERT ActivityAttendances(ActivityId,UserId,FullName,AttendanceDate,Status,CheckedInAtUtc,CheckedInByUserId,CreatedAtUtc,RecognitionStatus,VerificationMethod,VerificationStatus,Version)
+            VALUES(@id,@uid,@name,CONVERT(date,SWITCHOFFSET(@now,'+07:00')),'Present',@now,@uid,@now,'NOT_REQUESTED','MANUAL_REVIEW','VERIFIED',NEWID());
+            SELECT (SELECT @id activityId,'VERIFIED' attendance FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
 
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
