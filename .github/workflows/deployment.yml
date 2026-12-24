@@ -52,25 +52,11 @@ jobs:
             query=r'''
             USE ClubReportHub_Activity;
             SET NOCOUNT ON;
-            SET QUOTED_IDENTIFIER ON;
-            SET ANSI_NULLS ON;
-            SET ANSI_PADDING ON;
-            SET ANSI_WARNINGS ON;
-            SET CONCAT_NULL_YIELDS_NULL ON;
-            SET ARITHABORT ON;
-            SET NUMERIC_ROUNDABORT OFF;
-            SET XACT_ABORT ON;
-            DECLARE @prefix nvarchar(60)=N'[QA Cuộc thi 20261224] ';
-            DECLARE @ids TABLE(Id int PRIMARY KEY);
-            INSERT @ids SELECT a.Id FROM Activities a JOIN ActivityContests c ON c.ActivityId=a.Id
-            WHERE a.Description=N'Hồ sơ kiểm thử triển khai chế độ điểm danh.' AND
-              ((a.Title=@prefix+N'Nộp bài trực tuyến' AND c.RequiresAttendance=0) OR
-               (a.Title=@prefix+N'Yêu cầu điểm danh' AND c.RequiresAttendance=1));
-            IF (SELECT COUNT(*) FROM @ids)<>2 THROW 51000,'Seed: QA archive selection did not match exactly two activities',1;
-            UPDATE a SET Status='Cancelled',PublicationStatus='CANCELLED',Version=NEWID(),UpdatedAtUtc=SYSUTCDATETIME()
-            FROM Activities a JOIN @ids t ON t.Id=a.Id;
-            SELECT (SELECT a.Id activityId,a.Status status FROM Activities a JOIN @ids t ON t.Id=a.Id FOR JSON PATH,ROOT('archivedFixtures'));
-
+            SELECT (SELECT MigrationId migration, ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
+            FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT a.Id activityId,a.Status status,a.PublicationStatus publication,c.RequiresAttendance requiresAttendance
+            FROM dbo.Activities a JOIN dbo.ActivityContests c ON c.ActivityId=a.Id
+            WHERE a.Id IN (2523,2524) AND a.Title LIKE N'[[]QA Cuộc thi 20261224] %' ORDER BY a.Id FOR JSON PATH,ROOT('verifiedFixtures'));
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
