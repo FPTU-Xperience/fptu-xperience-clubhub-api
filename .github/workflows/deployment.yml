@@ -50,71 +50,33 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/hcm_spring2027_before_pool_transfer_Admin.bak' WITH CHECKSUM; USE ClubReportHub_Admin;
+            USE ClubReportHub_Admin;
             SET NOCOUNT ON;
-            SET XACT_ABORT ON;
             SET LOCK_TIMEOUT 8000;
-            SET QUOTED_IDENTIFIER ON;
-            SET ANSI_NULLS ON;
-            SET ANSI_PADDING ON;
-            SET ANSI_WARNINGS ON;
-            SET CONCAT_NULL_YIELDS_NULL ON;
-            SET ARITHABORT ON;
-            SET NUMERIC_ROUNDABORT OFF;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            DECLARE @campus varchar(40)='HCM',@period varchar(40)='SPRING2027';
 
-            DECLARE @campus varchar(40)='HCM', @period varchar(40)='SPRING2027',
-             @now datetimeoffset(7)=SYSUTCDATETIME(), @total decimal(18,4),
-             @reason nvarchar(1000)=N'Tập trung ngân sách SPRING2027 về quỹ tổng HCM do CTSV duyệt theo hoạt động.';
-
-            BEGIN TRANSACTION;
-            IF NOT EXISTS(SELECT 1 FROM Semesters WHERE SemesterCode=@period AND IsActive=0 AND StartDate>@now)
-             OR EXISTS(SELECT 1 FROM RawFundingAccount WHERE SemesterId=@period AND (CampusCode<>@campus OR ClubId=0))
-             OR EXISTS(SELECT 1 FROM RawFundingReservation WHERE SemesterId=@period)
-             OR EXISTS(SELECT 1 FROM RawFundingEntry WHERE SemesterId=@period AND (Kind<>'GRANT' OR CampusCode<>@campus))
-             THROW 51000,'Seed: SPRING2027 funding changed or is already in use',1;
-
-            SELECT a.ClubId,a.Granted amount INTO #opening
-            FROM RawFundingAccount a JOIN RawFundingEntry e ON e.ClubId=a.ClubId AND e.CampusCode=a.CampusCode AND e.SemesterId=a.SemesterId
-             AND e.OperationKey=CONCAT('launch:hcm:spring2027:grant:',a.ClubId)
-            WHERE a.CampusCode=@campus AND a.SemesterId=@period AND a.ClubId>0 AND a.Granted=1000
-             AND a.Granted=a.Available AND a.Reserved=0 AND a.Spent=0 AND e.Kind='GRANT'
-             AND e.GrantedDelta=a.Granted AND e.AvailableDelta=a.Available AND e.ReservedDelta=0 AND e.SpentDelta=0;
-            SELECT @total=SUM(amount) FROM #opening;
-            IF (SELECT COUNT(*) FROM #opening)<>88 OR @total<>88000
-             OR (SELECT COUNT(*) FROM RawFundingAccount WHERE SemesterId=@period)<>88
-             OR (SELECT COUNT(*) FROM RawFundingEntry WHERE SemesterId=@period)<>88
-             THROW 51000,'Seed: existing SPRING2027 allocations do not reconcile to 88,000',1;
-
-            INSERT RawFundingAccount(ClubId,CampusCode,SemesterId,Granted,Available,Reserved,Spent,Version)
-            VALUES(0,@campus,@period,@total,@total,0,0,NEWID());
-            INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
-            VALUES(NEWID(),0,@campus,@period,'launch:hcm:spring2027:centralize','POOL_TRANSFER_IN',@total,@total,0,0,NULL,@now,@reason);
-
-            UPDATE a SET Granted=0,Available=0,Version=NEWID()
-            FROM RawFundingAccount a JOIN #opening x ON x.ClubId=a.ClubId
-            WHERE a.CampusCode=@campus AND a.SemesterId=@period;
-            IF @@ROWCOUNT<>88 THROW 51000,'Seed: unexpected number of funding accounts updated',1;
-            INSERT RawFundingEntry(Id,ClubId,CampusCode,SemesterId,OperationKey,Kind,GrantedDelta,AvailableDelta,ReservedDelta,SpentDelta,ActorId,RecordedAt,Reason)
-            SELECT NEWID(),ClubId,@campus,@period,CONCAT('launch:hcm:spring2027:transfer-out:',ClubId),'POOL_TRANSFER_OUT',
-             -amount,-amount,0,0,NULL,@now,@reason FROM #opening;
-            IF @@ROWCOUNT<>88 THROW 51000,'Seed: unexpected number of transfer-out entries',1;
-
-            IF EXISTS (
-             SELECT 1 FROM RawFundingAccount a
-             LEFT JOIN (SELECT ClubId,SUM(GrantedDelta) granted,SUM(AvailableDelta) available,SUM(ReservedDelta) reserved,SUM(SpentDelta) spent
-                       FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period GROUP BY ClubId) e ON e.ClubId=a.ClubId
-             WHERE a.CampusCode=@campus AND a.SemesterId=@period
-             AND (e.ClubId IS NULL OR a.Granted<>e.granted OR a.Available<>e.available OR a.Reserved<>e.reserved OR a.Spent<>e.spent)
-            ) THROW 51000,'Seed: shared pool and club balances do not match their ledgers',1;
-
-            INSERT AuditRecords(Id,ActorSubjectId,ActorRolesJson,Action,ResourceType,ResourceId,CorrelationId,TimestampUtc,Outcome,MetadataJson)
-            VALUES(NEWID(),'SYSTEM','[]','CENTRALIZE_RAW_FUNDING','Semester',@period,'launch-hcm-spring2027-centralize',@now,'SUCCEEDED',
-             N'{"campus":"HCM","movedRawPoints":"88000","sourceAccounts":"88"}');
-
-            SELECT (SELECT @period semester,@campus campus,@total pointsMoved,88 sourceAccounts,'commit' mode FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            COMMIT TRANSACTION;
-            SELECT (SELECT @@TRANCOUNT openTransactions,COUNT(*) campusPoolRows FROM RawFundingAccount WHERE ClubId=0 AND CampusCode=@campus AND SemesterId=@period FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT SemesterCode semester,IsActive active FROM Semesters
+             WHERE SemesterCode IN('FALL2026',@period) ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
+            SELECT (SELECT SemesterId semester,CampusCode campus,IIF(ClubId=0,'CAMPUS','CLUB') ownerType,COUNT(*) accounts,
+             SUM(Granted) granted,SUM(Available) available,SUM(Reserved) reserved,SUM(Spent) spent
+             FROM RawFundingAccount WHERE CampusCode=@campus AND SemesterId IN('FALL2026',@period)
+             GROUP BY SemesterId,CampusCode,IIF(ClubId=0,'CAMPUS','CLUB') FOR JSON PATH,ROOT('balances'));
+            SELECT (SELECT Kind kind,COUNT(*) entries,SUM(GrantedDelta) grantedDelta,SUM(AvailableDelta) availableDelta
+             FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period GROUP BY Kind FOR JSON PATH,ROOT('springLedger'));
+            IF NOT EXISTS(SELECT 1 FROM RawFundingAccount WHERE ClubId=0 AND CampusCode=@campus AND SemesterId=@period
+              AND Granted=88000 AND Available=88000 AND Reserved=0 AND Spent=0)
+             OR (SELECT COUNT(*) FROM RawFundingAccount WHERE ClubId>0 AND CampusCode=@campus AND SemesterId=@period AND Granted=0 AND Available=0 AND Reserved=0 AND Spent=0)<>88
+             OR (SELECT COUNT(*) FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period AND Kind='POOL_TRANSFER_OUT' AND GrantedDelta=-1000)<>88
+             OR (SELECT COUNT(*) FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period AND ClubId=0 AND Kind='POOL_TRANSFER_IN' AND GrantedDelta=88000)<>1
+             OR EXISTS(SELECT 1 FROM RawFundingEntry WHERE SemesterId='FALL2026' AND Kind IN('POOL_TRANSFER_IN','POOL_TRANSFER_OUT'))
+             THROW 51000,'Seed: centralized SPRING2027 pool or preservation of FALL2026 failed verification',1;
+            SELECT N'{"centralPoolVerified":true}';
+            SELECT (SELECT u.Email demoEmail,c.Id clubId,c.Code clubCode
+             FROM ClubReportHub_Auth.dbo.Users u
+             JOIN ClubReportHub_Club.dbo.ClubManagerAssignments m ON m.ManagerUserId=u.Id AND m.IsActive=1
+             JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=m.ClubId AND c.CampusCode=@campus AND c.IsActive=1
+             WHERE u.Username='fulldemo.student061' AND u.CampusCode=@campus AND u.IsActive=1 AND u.IsLocked=0
+             FOR JSON PATH,ROOT('demoFundingRead'));
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
