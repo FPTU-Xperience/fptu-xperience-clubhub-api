@@ -380,19 +380,32 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
 public sealed partial class ClubManagerSqlIntegrityTests
 {
     [ClubManagerSqlFact]
-    public async Task ClubManager_SqlServerLastSeatRaceAcceptsOneAndReloadKeepsCapacityAndReceipt()
+    public async Task ClubManager_SqlServerConcurrentRegistrationsCanExceedEstimateAndKeepOneReceiptPerStudent()
     {
         await using var database = await ManagerSqlDatabase.CreateAsync();
         await using var app = await CrossServiceWorkflowAuthorizationTests.CreateManagerSessionAppAsync(database.ConnectionString, false);
         using var first = app.GetTestClient(); using var second = app.GetTestClient();
         first.DefaultRequestHeaders.Authorization = new("Bearer", CrossServiceWorkflowAuthorizationTests.ManagerTestToken(104));
         second.DefaultRequestHeaders.Authorization = new("Bearer", CrossServiceWorkflowAuthorizationTests.ManagerTestToken(105));
-        first.DefaultRequestHeaders.Add("Idempotency-Key", "last-seat-a"); second.DefaultRequestHeaders.Add("Idempotency-Key", "last-seat-b");
-        var responses = await Task.WhenAll(first.PostAsJsonAsync("/api/activities/1/participants", new RegisterActivityParticipantRequest(null, null)),
-            second.PostAsJsonAsync("/api/activities/1/participants", new RegisterActivityParticipantRequest(null, null)));
-        Assert.Single(responses, x => x.StatusCode == HttpStatusCode.OK); Assert.Single(responses, x => x.StatusCode == HttpStatusCode.Conflict);
+        first.DefaultRequestHeaders.Add("Idempotency-Key", "registration-a");
+        second.DefaultRequestHeaders.Add("Idempotency-Key", "registration-b");
+        const string path = "/api/activities/1/participants";
+        var request = new RegisterActivityParticipantRequest(null, null);
+        var clients = new[] { first, second };
+        var responses = await Task.WhenAll(clients.Select(client => client.PostAsJsonAsync(path, request)));
+        Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.OK);
+        for (var i = 0; i < responses.Length; i++)
+        {
+            using var response = responses[i];
+            Assert.True(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict);
+            using var retry = await clients[i].PostAsJsonAsync(path, request);
+            Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        }
         await using var db = new ActivityDbContext(new DbContextOptionsBuilder<ActivityDbContext>().UseSqlServer(database.ConnectionString).Options);
-        Assert.Equal(1, await db.ActivityParticipants.CountAsync()); Assert.Equal(1, (await db.Activities.SingleAsync()).RegisteredCount);
-        Assert.Equal(1, await db.Set<ClubReportHub.Shared.Data.ApiOperationReceipt>().CountAsync());
+        var activity = await db.Activities.SingleAsync();
+        Assert.Equal(1, activity.Capacity);
+        Assert.Equal(2, activity.RegisteredCount);
+        Assert.Equal(new[] { 104, 105 }, await db.ActivityParticipants.OrderBy(row => row.UserId).Select(row => row.UserId).ToArrayAsync());
+        Assert.Equal(new[] { 104, 105 }, await db.Set<ApiOperationReceipt>().OrderBy(row => row.ActorId).Select(row => row.ActorId).ToArrayAsync());
     }
 }
