@@ -50,163 +50,28 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE ClubReportHub_Auth;
+            USE ClubReportHub_Activity;
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 8000;
-            SET QUOTED_IDENTIFIER ON;
-            SET ANSI_NULLS ON;
-            SET ANSI_PADDING ON;
-            SET ANSI_WARNINGS ON;
-            SET CONCAT_NULL_YIELDS_NULL ON;
-            SET ARITHABORT ON;
-            SET NUMERIC_ROUNDABORT OFF;
-            CREATE TABLE #aliases(
-             UserId int PRIMARY KEY,
-             OldUsername nvarchar(100) COLLATE DATABASE_DEFAULT NOT NULL,
-             OldEmail nvarchar(200) COLLATE DATABASE_DEFAULT NOT NULL,
-             OldName nvarchar(200) COLLATE DATABASE_DEFAULT NOT NULL,
-             Username nvarchar(100) COLLATE DATABASE_DEFAULT UNIQUE NOT NULL,
-             Email nvarchar(200) COLLATE DATABASE_DEFAULT UNIQUE NOT NULL,
-             FullName nvarchar(200) COLLATE DATABASE_DEFAULT NOT NULL
-            );
-            INSERT #aliases VALUES
-            (2126,N'fulldemo.admin01',N'fulldemo.admin01@fpt.edu.vn',N'Đỗ Quang Huy',N'do.thanh.bach',N'do.thanh.bach@fpt.edu.vn',N'Đỗ Thanh Bách'),
-            (2127,N'fulldemo.admin02',N'fulldemo.admin02@fpt.edu.vn',N'Hồ Quang Huy',N'ho.nguyen.khang',N'ho.nguyen.khang@fpt.edu.vn',N'Hồ Nguyên Khang'),
-            (2120,N'fulldemo.ctsv01',N'fulldemo.ctsv01@fpt.edu.vn',N'Lê Quang Huy',N'le.thuy.an',N'le.thuy.an@fpt.edu.vn',N'Lê Thùy An'),
-            (2121,N'fulldemo.ctsv02',N'fulldemo.ctsv02@fpt.edu.vn',N'Phạm Quang Huy',N'pham.minh.thien',N'pham.minh.thien@fpt.edu.vn',N'Phạm Minh Thiện'),
-            (2122,N'fulldemo.ctsv03',N'fulldemo.ctsv03@fpt.edu.vn',N'Hoàng Quang Huy',N'hoang.ngoc.han',N'hoang.ngoc.han@fpt.edu.vn',N'Hoàng Ngọc Hân'),
-            (2123,N'fulldemo.ctsv04',N'fulldemo.ctsv04@fpt.edu.vn',N'Vũ Quang Huy',N'vu.khanh.vy',N'vu.khanh.vy@fpt.edu.vn',N'Vũ Khánh Vy'),
-            (2124,N'fulldemo.ctsv05',N'fulldemo.ctsv05@fpt.edu.vn',N'Đặng Quang Huy',N'dang.trung.kien',N'dang.trung.kien@fpt.edu.vn',N'Đặng Trung Kiên'),
-            (2125,N'fulldemo.ctsv06',N'fulldemo.ctsv06@fpt.edu.vn',N'Bùi Quang Huy',N'bui.ha.phuong',N'bui.ha.phuong@fpt.edu.vn',N'Bùi Hà Phương'),
-            (2108,N'fulldemo.manager01',N'fulldemo.manager01@fpt.edu.vn',N'Nguyễn Minh Anh',N'nguyen.duc.tin',N'nguyen.duc.tin@fpt.edu.vn',N'Nguyễn Đức Tín'),
-            (2109,N'fulldemo.manager02',N'fulldemo.manager02@fpt.edu.vn',N'Trần Minh Anh',N'tran.thanh.truc',N'tran.thanh.truc@fpt.edu.vn',N'Trần Thanh Trúc'),
-            (2110,N'fulldemo.manager03',N'fulldemo.manager03@fpt.edu.vn',N'Lê Minh Anh',N'le.tuong.vi',N'le.tuong.vi@fpt.edu.vn',N'Lê Tường Vi'),
-            (2111,N'fulldemo.manager04',N'fulldemo.manager04@fpt.edu.vn',N'Phạm Minh Anh',N'pham.trong.nghia',N'pham.trong.nghia@fpt.edu.vn',N'Phạm Trọng Nghĩa'),
-            (2112,N'fulldemo.manager05',N'fulldemo.manager05@fpt.edu.vn',N'Hoàng Minh Anh',N'hoang.bao.chau',N'hoang.bao.chau@fpt.edu.vn',N'Hoàng Bảo Châu'),
-            (2113,N'fulldemo.manager06',N'fulldemo.manager06@fpt.edu.vn',N'Vũ Minh Anh',N'vu.quoc.dat',N'vu.quoc.dat@fpt.edu.vn',N'Vũ Quốc Đạt'),
-            (2114,N'fulldemo.manager07',N'fulldemo.manager07@fpt.edu.vn',N'Đặng Minh Anh',N'dang.mai.chi',N'dang.mai.chi@fpt.edu.vn',N'Đặng Mai Chi'),
-            (2115,N'fulldemo.manager08',N'fulldemo.manager08@fpt.edu.vn',N'Bùi Minh Anh',N'bui.hai.nam',N'bui.hai.nam@fpt.edu.vn',N'Bùi Hải Nam'),
-            (2116,N'fulldemo.manager09',N'fulldemo.manager09@fpt.edu.vn',N'Đỗ Minh Anh',N'do.minh.thu',N'do.minh.thu@fpt.edu.vn',N'Đỗ Minh Thư'),
-            (2117,N'fulldemo.manager10',N'fulldemo.manager10@fpt.edu.vn',N'Hồ Minh Anh',N'ho.gia.han',N'ho.gia.han@fpt.edu.vn',N'Hồ Gia Hân'),
-            (2118,N'fulldemo.manager11',N'fulldemo.manager11@fpt.edu.vn',N'Nguyễn Quang Huy',N'nguyen.tan.phuc',N'nguyen.tan.phuc@fpt.edu.vn',N'Nguyễn Tấn Phúc'),
-            (2119,N'fulldemo.manager12',N'fulldemo.manager12@fpt.edu.vn',N'Trần Quang Huy',N'tran.nhat.le',N'tran.nhat.le@fpt.edu.vn',N'Trần Nhật Lệ'),
-            (2008,N'fulldemo.student001',N'fulldemo.student001@fpt.edu.vn',N'Nguyễn Minh Anh',N'nguyen.minh.anh',N'nguyen.minh.anh@fpt.edu.vn',N'Nguyễn Minh Anh'),
-            (2009,N'fulldemo.student002',N'fulldemo.student002@fpt.edu.vn',N'Trần Minh Anh',N'tran.minh.anh',N'tran.minh.anh@fpt.edu.vn',N'Trần Minh Anh'),
-            (2010,N'fulldemo.student003',N'fulldemo.student003@fpt.edu.vn',N'Lê Minh Anh',N'le.minh.anh',N'le.minh.anh@fpt.edu.vn',N'Lê Minh Anh'),
-            (2011,N'fulldemo.student004',N'pham.minh.anh.demo004@fpt.edu.vn',N'Phạm Minh Anh',N'pham.minh.anh',N'pham.minh.anh@fpt.edu.vn',N'Phạm Minh Anh'),
-            (2012,N'fulldemo.student005',N'hoang.minh.anh.demo005@fpt.edu.vn',N'Hoàng Minh Anh',N'hoang.minh.anh',N'hoang.minh.anh@fpt.edu.vn',N'Hoàng Minh Anh'),
-            (2013,N'fulldemo.student006',N'fulldemo.student006@fpt.edu.vn',N'Vũ Minh Anh',N'vu.minh.anh',N'vu.minh.anh@fpt.edu.vn',N'Vũ Minh Anh'),
-            (2014,N'fulldemo.student007',N'dang.minh.anh.demo007@fpt.edu.vn',N'Đặng Minh Anh',N'dang.minh.anh',N'dang.minh.anh@fpt.edu.vn',N'Đặng Minh Anh'),
-            (2015,N'fulldemo.student008',N'bui.minh.anh.demo008@fpt.edu.vn',N'Bùi Minh Anh',N'bui.minh.anh',N'bui.minh.anh@fpt.edu.vn',N'Bùi Minh Anh'),
-            (2016,N'fulldemo.student009',N'do.minh.anh.demo009@fpt.edu.vn',N'Đỗ Minh Anh',N'do.minh.anh',N'do.minh.anh@fpt.edu.vn',N'Đỗ Minh Anh'),
-            (2017,N'fulldemo.student010',N'ho.minh.anh.demo010@fpt.edu.vn',N'Hồ Minh Anh',N'ho.minh.anh',N'ho.minh.anh@fpt.edu.vn',N'Hồ Minh Anh'),
-            (2018,N'fulldemo.student011',N'fulldemo.student011@fpt.edu.vn',N'Nguyễn Quang Huy',N'nguyen.quang.huy',N'nguyen.quang.huy@fpt.edu.vn',N'Nguyễn Quang Huy'),
-            (2019,N'fulldemo.student012',N'tran.quang.huy.demo012@fpt.edu.vn',N'Trần Quang Huy',N'tran.quang.huy',N'tran.quang.huy@fpt.edu.vn',N'Trần Quang Huy'),
-            (2020,N'fulldemo.student013',N'le.quang.huy.demo013@fpt.edu.vn',N'Lê Quang Huy',N'le.quang.huy',N'le.quang.huy@fpt.edu.vn',N'Lê Quang Huy'),
-            (2021,N'fulldemo.student014',N'pham.quang.huy.demo014@fpt.edu.vn',N'Phạm Quang Huy',N'pham.quang.huy',N'pham.quang.huy@fpt.edu.vn',N'Phạm Quang Huy'),
-            (2022,N'fulldemo.student015',N'hoang.quang.huy.demo015@fpt.edu.vn',N'Hoàng Quang Huy',N'hoang.quang.huy',N'hoang.quang.huy@fpt.edu.vn',N'Hoàng Quang Huy'),
-            (2023,N'fulldemo.student016',N'fulldemo.student016@fpt.edu.vn',N'Vũ Quang Huy',N'vu.quang.huy',N'vu.quang.huy@fpt.edu.vn',N'Vũ Quang Huy'),
-            (2024,N'fulldemo.student017',N'dang.quang.huy.demo017@fpt.edu.vn',N'Đặng Quang Huy',N'dang.quang.huy',N'dang.quang.huy@fpt.edu.vn',N'Đặng Quang Huy'),
-            (2025,N'fulldemo.student018',N'bui.quang.huy.demo018@fpt.edu.vn',N'Bùi Quang Huy',N'bui.quang.huy',N'bui.quang.huy@fpt.edu.vn',N'Bùi Quang Huy'),
-            (2026,N'fulldemo.student019',N'do.quang.huy.demo019@fpt.edu.vn',N'Đỗ Quang Huy',N'do.quang.huy',N'do.quang.huy@fpt.edu.vn',N'Đỗ Quang Huy'),
-            (2027,N'fulldemo.student020',N'ho.quang.huy.demo020@fpt.edu.vn',N'Hồ Quang Huy',N'ho.quang.huy',N'ho.quang.huy@fpt.edu.vn',N'Hồ Quang Huy'),
-            (2028,N'fulldemo.student021',N'fulldemo.student021@fpt.edu.vn',N'Nguyễn Thảo Linh',N'nguyen.thao.linh',N'nguyen.thao.linh@fpt.edu.vn',N'Nguyễn Thảo Linh'),
-            (2029,N'fulldemo.student022',N'tran.thao.linh.demo022@fpt.edu.vn',N'Trần Thảo Linh',N'tran.thao.linh',N'tran.thao.linh@fpt.edu.vn',N'Trần Thảo Linh'),
-            (2030,N'fulldemo.student023',N'le.thao.linh.demo023@fpt.edu.vn',N'Lê Thảo Linh',N'le.thao.linh',N'le.thao.linh@fpt.edu.vn',N'Lê Thảo Linh'),
-            (2031,N'fulldemo.student024',N'pham.thao.linh.demo024@fpt.edu.vn',N'Phạm Thảo Linh',N'pham.thao.linh',N'pham.thao.linh@fpt.edu.vn',N'Phạm Thảo Linh'),
-            (2032,N'fulldemo.student025',N'hoang.thao.linh.demo025@fpt.edu.vn',N'Hoàng Thảo Linh',N'hoang.thao.linh',N'hoang.thao.linh@fpt.edu.vn',N'Hoàng Thảo Linh'),
-            (2033,N'fulldemo.student026',N'fulldemo.student026@fpt.edu.vn',N'Vũ Thảo Linh',N'vu.thao.linh',N'vu.thao.linh@fpt.edu.vn',N'Vũ Thảo Linh'),
-            (2034,N'fulldemo.student027',N'dang.thao.linh.demo027@fpt.edu.vn',N'Đặng Thảo Linh',N'dang.thao.linh',N'dang.thao.linh@fpt.edu.vn',N'Đặng Thảo Linh'),
-            (2035,N'fulldemo.student028',N'bui.thao.linh.demo028@fpt.edu.vn',N'Bùi Thảo Linh',N'bui.thao.linh',N'bui.thao.linh@fpt.edu.vn',N'Bùi Thảo Linh'),
-            (2036,N'fulldemo.student029',N'do.thao.linh.demo029@fpt.edu.vn',N'Đỗ Thảo Linh',N'do.thao.linh',N'do.thao.linh@fpt.edu.vn',N'Đỗ Thảo Linh'),
-            (2037,N'fulldemo.student030',N'ho.thao.linh.demo030@fpt.edu.vn',N'Hồ Thảo Linh',N'ho.thao.linh',N'ho.thao.linh@fpt.edu.vn',N'Hồ Thảo Linh'),
-            (2038,N'fulldemo.student031',N'fulldemo.student031@fpt.edu.vn',N'Nguyễn Đức Duy',N'nguyen.duc.duy',N'nguyen.duc.duy@fpt.edu.vn',N'Nguyễn Đức Duy'),
-            (2039,N'fulldemo.student032',N'tran.duc.duy.demo032@fpt.edu.vn',N'Trần Đức Duy',N'tran.duc.duy',N'tran.duc.duy@fpt.edu.vn',N'Trần Đức Duy'),
-            (2040,N'fulldemo.student033',N'le.duc.duy.demo033@fpt.edu.vn',N'Lê Đức Duy',N'le.duc.duy',N'le.duc.duy@fpt.edu.vn',N'Lê Đức Duy'),
-            (2041,N'fulldemo.student034',N'pham.duc.duy.demo034@fpt.edu.vn',N'Phạm Đức Duy',N'pham.duc.duy',N'pham.duc.duy@fpt.edu.vn',N'Phạm Đức Duy'),
-            (2042,N'fulldemo.student035',N'hoang.duc.duy.demo035@fpt.edu.vn',N'Hoàng Đức Duy',N'hoang.duc.duy',N'hoang.duc.duy@fpt.edu.vn',N'Hoàng Đức Duy'),
-            (2043,N'fulldemo.student036',N'fulldemo.student036@fpt.edu.vn',N'Vũ Đức Duy',N'vu.duc.duy',N'vu.duc.duy@fpt.edu.vn',N'Vũ Đức Duy'),
-            (2044,N'fulldemo.student037',N'dang.duc.duy.demo037@fpt.edu.vn',N'Đặng Đức Duy',N'dang.duc.duy',N'dang.duc.duy@fpt.edu.vn',N'Đặng Đức Duy'),
-            (2045,N'fulldemo.student038',N'bui.duc.duy.demo038@fpt.edu.vn',N'Bùi Đức Duy',N'bui.duc.duy',N'bui.duc.duy@fpt.edu.vn',N'Bùi Đức Duy'),
-            (2046,N'fulldemo.student039',N'do.duc.duy.demo039@fpt.edu.vn',N'Đỗ Đức Duy',N'do.duc.duy',N'do.duc.duy@fpt.edu.vn',N'Đỗ Đức Duy'),
-            (2047,N'fulldemo.student040',N'ho.duc.duy.demo040@fpt.edu.vn',N'Hồ Đức Duy',N'ho.duc.duy',N'ho.duc.duy@fpt.edu.vn',N'Hồ Đức Duy'),
-            (2048,N'fulldemo.student041',N'nguyen.khanh.vy.demo041@fpt.edu.vn',N'Nguyễn Khánh Vy',N'nguyen.khanh.vy',N'nguyen.khanh.vy@fpt.edu.vn',N'Nguyễn Khánh Vy'),
-            (2049,N'fulldemo.student042',N'tran.khanh.vy.demo042@fpt.edu.vn',N'Trần Khánh Vy',N'tran.khanh.vy',N'tran.khanh.vy@fpt.edu.vn',N'Trần Khánh Vy'),
-            (2050,N'fulldemo.student043',N'le.khanh.vy.demo043@fpt.edu.vn',N'Lê Khánh Vy',N'le.khanh.vy',N'le.khanh.vy@fpt.edu.vn',N'Lê Khánh Vy'),
-            (2051,N'fulldemo.student044',N'pham.khanh.vy.demo044@fpt.edu.vn',N'Phạm Khánh Vy',N'pham.khanh.vy',N'pham.khanh.vy@fpt.edu.vn',N'Phạm Khánh Vy'),
-            (2052,N'fulldemo.student045',N'hoang.khanh.vy.demo045@fpt.edu.vn',N'Hoàng Khánh Vy',N'hoang.khanh.vy',N'hoang.khanh.vy@fpt.edu.vn',N'Hoàng Khánh Vy'),
-            (2053,N'fulldemo.student046',N'vu.khanh.vy.demo046@fpt.edu.vn',N'Vũ Khánh Vy',N'vu.khanh.vy2',N'vu.khanh.vy2@fpt.edu.vn',N'Vũ Khánh Vy'),
-            (2054,N'fulldemo.student047',N'dang.khanh.vy.demo047@fpt.edu.vn',N'Đặng Khánh Vy',N'dang.khanh.vy',N'dang.khanh.vy@fpt.edu.vn',N'Đặng Khánh Vy'),
-            (2055,N'fulldemo.student048',N'bui.khanh.vy.demo048@fpt.edu.vn',N'Bùi Khánh Vy',N'bui.khanh.vy',N'bui.khanh.vy@fpt.edu.vn',N'Bùi Khánh Vy'),
-            (2056,N'fulldemo.student049',N'do.khanh.vy.demo049@fpt.edu.vn',N'Đỗ Khánh Vy',N'do.khanh.vy',N'do.khanh.vy@fpt.edu.vn',N'Đỗ Khánh Vy'),
-            (2057,N'fulldemo.student050',N'ho.khanh.vy.demo050@fpt.edu.vn',N'Hồ Khánh Vy',N'ho.khanh.vy',N'ho.khanh.vy@fpt.edu.vn',N'Hồ Khánh Vy'),
-            (2058,N'fulldemo.student051',N'nguyen.gia.bao.demo051@fpt.edu.vn',N'Nguyễn Gia Bảo',N'nguyen.gia.bao',N'nguyen.gia.bao@fpt.edu.vn',N'Nguyễn Gia Bảo'),
-            (2059,N'fulldemo.student052',N'tran.gia.bao.demo052@fpt.edu.vn',N'Trần Gia Bảo',N'tran.gia.bao',N'tran.gia.bao@fpt.edu.vn',N'Trần Gia Bảo'),
-            (2060,N'fulldemo.student053',N'le.gia.bao.demo053@fpt.edu.vn',N'Lê Gia Bảo',N'le.gia.bao',N'le.gia.bao@fpt.edu.vn',N'Lê Gia Bảo'),
-            (2061,N'fulldemo.student054',N'pham.gia.bao.demo054@fpt.edu.vn',N'Phạm Gia Bảo',N'pham.gia.bao',N'pham.gia.bao@fpt.edu.vn',N'Phạm Gia Bảo'),
-            (2062,N'fulldemo.student055',N'hoang.gia.bao.demo055@fpt.edu.vn',N'Hoàng Gia Bảo',N'hoang.gia.bao',N'hoang.gia.bao@fpt.edu.vn',N'Hoàng Gia Bảo'),
-            (2063,N'fulldemo.student056',N'vu.gia.bao.demo056@fpt.edu.vn',N'Vũ Gia Bảo',N'vu.gia.bao',N'vu.gia.bao@fpt.edu.vn',N'Vũ Gia Bảo'),
-            (2064,N'fulldemo.student057',N'dang.gia.bao.demo057@fpt.edu.vn',N'Đặng Gia Bảo',N'dang.gia.bao',N'dang.gia.bao@fpt.edu.vn',N'Đặng Gia Bảo'),
-            (2065,N'fulldemo.student058',N'bui.gia.bao.demo058@fpt.edu.vn',N'Bùi Gia Bảo',N'bui.gia.bao',N'bui.gia.bao@fpt.edu.vn',N'Bùi Gia Bảo'),
-            (2066,N'fulldemo.student059',N'do.gia.bao.demo059@fpt.edu.vn',N'Đỗ Gia Bảo',N'do.gia.bao',N'do.gia.bao@fpt.edu.vn',N'Đỗ Gia Bảo'),
-            (2067,N'fulldemo.student060',N'ho.gia.bao.demo060@fpt.edu.vn',N'Hồ Gia Bảo',N'ho.gia.bao',N'ho.gia.bao@fpt.edu.vn',N'Hồ Gia Bảo'),
-            (2068,N'fulldemo.student061',N'fulldemo.student061@fpt.edu.vn',N'Nguyễn Hà My',N'nguyen.ha.my',N'nguyen.ha.my@fpt.edu.vn',N'Nguyễn Hà My'),
-            (2069,N'fulldemo.student062',N'fulldemo.student062@fpt.edu.vn',N'Trần Hà My',N'tran.ha.my',N'tran.ha.my@fpt.edu.vn',N'Trần Hà My'),
-            (2070,N'fulldemo.student063',N'le.ha.my.demo063@fpt.edu.vn',N'Lê Hà My',N'le.ha.my',N'le.ha.my@fpt.edu.vn',N'Lê Hà My'),
-            (2071,N'fulldemo.student064',N'pham.ha.my.demo064@fpt.edu.vn',N'Phạm Hà My',N'pham.ha.my',N'pham.ha.my@fpt.edu.vn',N'Phạm Hà My'),
-            (2072,N'fulldemo.student065',N'hoang.ha.my.demo065@fpt.edu.vn',N'Hoàng Hà My',N'hoang.ha.my',N'hoang.ha.my@fpt.edu.vn',N'Hoàng Hà My'),
-            (2073,N'fulldemo.student066',N'vu.ha.my.demo066@fpt.edu.vn',N'Vũ Hà My',N'vu.ha.my',N'vu.ha.my@fpt.edu.vn',N'Vũ Hà My'),
-            (2074,N'fulldemo.student067',N'dang.ha.my.demo067@fpt.edu.vn',N'Đặng Hà My',N'dang.ha.my',N'dang.ha.my@fpt.edu.vn',N'Đặng Hà My'),
-            (2075,N'fulldemo.student068',N'bui.ha.my.demo068@fpt.edu.vn',N'Bùi Hà My',N'bui.ha.my',N'bui.ha.my@fpt.edu.vn',N'Bùi Hà My'),
-            (2076,N'fulldemo.student069',N'do.ha.my.demo069@fpt.edu.vn',N'Đỗ Hà My',N'do.ha.my',N'do.ha.my@fpt.edu.vn',N'Đỗ Hà My'),
-            (2077,N'fulldemo.student070',N'ho.ha.my.demo070@fpt.edu.vn',N'Hồ Hà My',N'ho.ha.my',N'ho.ha.my@fpt.edu.vn',N'Hồ Hà My'),
-            (2078,N'fulldemo.student071',N'nguyen.tuan.kiet.demo071@fpt.edu.vn',N'Nguyễn Tuấn Kiệt',N'nguyen.tuan.kiet',N'nguyen.tuan.kiet@fpt.edu.vn',N'Nguyễn Tuấn Kiệt'),
-            (2079,N'fulldemo.student072',N'tran.tuan.kiet.demo072@fpt.edu.vn',N'Trần Tuấn Kiệt',N'tran.tuan.kiet',N'tran.tuan.kiet@fpt.edu.vn',N'Trần Tuấn Kiệt'),
-            (2080,N'fulldemo.student073',N'le.tuan.kiet.demo073@fpt.edu.vn',N'Lê Tuấn Kiệt',N'le.tuan.kiet',N'le.tuan.kiet@fpt.edu.vn',N'Lê Tuấn Kiệt'),
-            (2081,N'fulldemo.student074',N'pham.tuan.kiet.demo074@fpt.edu.vn',N'Phạm Tuấn Kiệt',N'pham.tuan.kiet',N'pham.tuan.kiet@fpt.edu.vn',N'Phạm Tuấn Kiệt'),
-            (2082,N'fulldemo.student075',N'hoang.tuan.kiet.demo075@fpt.edu.vn',N'Hoàng Tuấn Kiệt',N'hoang.tuan.kiet',N'hoang.tuan.kiet@fpt.edu.vn',N'Hoàng Tuấn Kiệt'),
-            (2083,N'fulldemo.student076',N'vu.tuan.kiet.demo076@fpt.edu.vn',N'Vũ Tuấn Kiệt',N'vu.tuan.kiet',N'vu.tuan.kiet@fpt.edu.vn',N'Vũ Tuấn Kiệt'),
-            (2084,N'fulldemo.student077',N'dang.tuan.kiet.demo077@fpt.edu.vn',N'Đặng Tuấn Kiệt',N'dang.tuan.kiet',N'dang.tuan.kiet@fpt.edu.vn',N'Đặng Tuấn Kiệt'),
-            (2085,N'fulldemo.student078',N'bui.tuan.kiet.demo078@fpt.edu.vn',N'Bùi Tuấn Kiệt',N'bui.tuan.kiet',N'bui.tuan.kiet@fpt.edu.vn',N'Bùi Tuấn Kiệt'),
-            (2086,N'fulldemo.student079',N'do.tuan.kiet.demo079@fpt.edu.vn',N'Đỗ Tuấn Kiệt',N'do.tuan.kiet',N'do.tuan.kiet@fpt.edu.vn',N'Đỗ Tuấn Kiệt'),
-            (2087,N'fulldemo.student080',N'ho.tuan.kiet.demo080@fpt.edu.vn',N'Hồ Tuấn Kiệt',N'ho.tuan.kiet',N'ho.tuan.kiet@fpt.edu.vn',N'Hồ Tuấn Kiệt'),
-            (2088,N'fulldemo.student081',N'fulldemo.student081@fpt.edu.vn',N'Nguyễn Ngọc Mai',N'nguyen.ngoc.mai',N'nguyen.ngoc.mai@fpt.edu.vn',N'Nguyễn Ngọc Mai'),
-            (2089,N'fulldemo.student082',N'tran.ngoc.mai.demo082@fpt.edu.vn',N'Trần Ngọc Mai',N'tran.ngoc.mai',N'tran.ngoc.mai@fpt.edu.vn',N'Trần Ngọc Mai'),
-            (2090,N'fulldemo.student083',N'le.ngoc.mai.demo083@fpt.edu.vn',N'Lê Ngọc Mai',N'le.ngoc.mai',N'le.ngoc.mai@fpt.edu.vn',N'Lê Ngọc Mai'),
-            (2091,N'fulldemo.student084',N'pham.ngoc.mai.demo084@fpt.edu.vn',N'Phạm Ngọc Mai',N'pham.ngoc.mai',N'pham.ngoc.mai@fpt.edu.vn',N'Phạm Ngọc Mai'),
-            (2092,N'fulldemo.student085',N'hoang.ngoc.mai.demo085@fpt.edu.vn',N'Hoàng Ngọc Mai',N'hoang.ngoc.mai',N'hoang.ngoc.mai@fpt.edu.vn',N'Hoàng Ngọc Mai'),
-            (2093,N'fulldemo.student086',N'vu.ngoc.mai.demo086@fpt.edu.vn',N'Vũ Ngọc Mai',N'vu.ngoc.mai',N'vu.ngoc.mai@fpt.edu.vn',N'Vũ Ngọc Mai'),
-            (2094,N'fulldemo.student087',N'dang.ngoc.mai.demo087@fpt.edu.vn',N'Đặng Ngọc Mai',N'dang.ngoc.mai',N'dang.ngoc.mai@fpt.edu.vn',N'Đặng Ngọc Mai'),
-            (2095,N'fulldemo.student088',N'bui.ngoc.mai.demo088@fpt.edu.vn',N'Bùi Ngọc Mai',N'bui.ngoc.mai',N'bui.ngoc.mai@fpt.edu.vn',N'Bùi Ngọc Mai'),
-            (2096,N'fulldemo.student089',N'do.ngoc.mai.demo089@fpt.edu.vn',N'Đỗ Ngọc Mai',N'do.ngoc.mai',N'do.ngoc.mai@fpt.edu.vn',N'Đỗ Ngọc Mai'),
-            (2097,N'fulldemo.student090',N'ho.ngoc.mai.demo090@fpt.edu.vn',N'Hồ Ngọc Mai',N'ho.ngoc.mai',N'ho.ngoc.mai@fpt.edu.vn',N'Hồ Ngọc Mai'),
-            (2098,N'fulldemo.student091',N'nguyen.nhat.minh.demo091@fpt.edu.vn',N'Nguyễn Nhật Minh',N'nguyen.nhat.minh',N'nguyen.nhat.minh@fpt.edu.vn',N'Nguyễn Nhật Minh'),
-            (2099,N'fulldemo.student092',N'tran.nhat.minh.demo092@fpt.edu.vn',N'Trần Nhật Minh',N'tran.nhat.minh',N'tran.nhat.minh@fpt.edu.vn',N'Trần Nhật Minh'),
-            (2100,N'fulldemo.student093',N'le.nhat.minh.demo093@fpt.edu.vn',N'Lê Nhật Minh',N'le.nhat.minh',N'le.nhat.minh@fpt.edu.vn',N'Lê Nhật Minh'),
-            (2101,N'fulldemo.student094',N'pham.nhat.minh.demo094@fpt.edu.vn',N'Phạm Nhật Minh',N'pham.nhat.minh',N'pham.nhat.minh@fpt.edu.vn',N'Phạm Nhật Minh'),
-            (2102,N'fulldemo.student095',N'hoang.nhat.minh.demo095@fpt.edu.vn',N'Hoàng Nhật Minh',N'hoang.nhat.minh',N'hoang.nhat.minh@fpt.edu.vn',N'Hoàng Nhật Minh'),
-            (2103,N'fulldemo.student096',N'vu.nhat.minh.demo096@fpt.edu.vn',N'Vũ Nhật Minh',N'vu.nhat.minh',N'vu.nhat.minh@fpt.edu.vn',N'Vũ Nhật Minh'),
-            (2104,N'fulldemo.student097',N'dang.nhat.minh.demo097@fpt.edu.vn',N'Đặng Nhật Minh',N'dang.nhat.minh',N'dang.nhat.minh@fpt.edu.vn',N'Đặng Nhật Minh'),
-            (2105,N'fulldemo.student098',N'bui.nhat.minh.demo098@fpt.edu.vn',N'Bùi Nhật Minh',N'bui.nhat.minh',N'bui.nhat.minh@fpt.edu.vn',N'Bùi Nhật Minh'),
-            (2106,N'fulldemo.student099',N'do.nhat.minh.demo099@fpt.edu.vn',N'Đỗ Nhật Minh',N'do.nhat.minh',N'do.nhat.minh@fpt.edu.vn',N'Đỗ Nhật Minh'),
-            (2107,N'fulldemo.student100',N'ho.nhat.minh.demo100@fpt.edu.vn',N'Hồ Nhật Minh',N'ho.nhat.minh',N'ho.nhat.minh@fpt.edu.vn',N'Hồ Nhật Minh');
-
-            SELECT (SELECT COUNT(*) total,COUNT(DISTINCT u.Id) verifiedAccounts,
-              SUM(IIF(u.Id IS NULL,1,0)) missingMappings
-              FROM #aliases a LEFT JOIN dbo.Users u ON u.Id=a.UserId AND u.Username=a.Username AND u.Email=a.Email
-               AND u.FullName=a.FullName AND u.CampusCode='HCM' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) oldIdentities FROM dbo.Users
-             WHERE LOWER(Username) LIKE 'fulldemo.%' OR LOWER(Username) LIKE 'full.demo.%'
-               OR LOWER(Email) LIKE 'fulldemo.%@fpt.edu.vn' OR LOWER(Email) LIKE 'full.demo.%@fpt.edu.vn'
-             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) currentRosterRows,
-              SUM(IIF(r.Email=a.Email,0,1)) staleRows
-              FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r
-              ON r.RevisionId=h.RevisionId JOIN #aliases a ON a.UserId=r.UserId FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT COUNT(*) staleMemberships FROM ClubReportHub_Club.dbo.ClubMemberships m
-              JOIN #aliases a ON a.UserId=m.UserId
-              WHERE m.IsDeleted=0 AND m.Email<>a.Email AND (m.Email=a.OldEmail OR LOWER(m.Email) LIKE 'fulldemo.%'
-                OR LOWER(m.Email) LIKE 'full.demo.%') FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn',@uid int;
+            SELECT @uid=Id FROM ClubReportHub_Auth.dbo.Users WHERE Email=@email AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0;
+            IF @uid IS NULL THROW 51000,'Seed: target account not found or unavailable',1;
+            SELECT (SELECT @now checkedAt,@uid userId,COUNT(*) registrations FROM ActivityParticipants WHERE UserId=@uid AND CancelledAtUtc IS NULL FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT a.Id id,a.Title title,c.Code club,a.Status status,a.StartTimeUtc starts,a.EndTimeUtc ends,
+             IIF(a.StartTimeUtc>@now,'UPCOMING','LIVE') phase,
+             CAST(IIF(t.Enabled=1,1,0) AS bit) contest,t.FinalizedAt finalized,
+             p.Id existing,p.CancelledAtUtc cancelled,a.IsInternal internalActivity,a.Eligibility eligibility,a.RegisteredCount registered,a.Capacity capacity,
+             a.RegistrationOpensAt opens,a.RegistrationClosesAt closes,
+             s.id sessionId,s.startAt sessionStarts,s.endAt sessionEnds,
+             IIF(a.CoverImageUrl LIKE '%/activity-261223/%',1,0) demo
+             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
+            FROM Activities a JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM'
+            LEFT JOIN ActivityContests t ON t.ActivityId=a.Id
+            LEFT JOIN ActivityParticipants p ON p.ActivityId=a.Id AND p.UserId=@uid
+            OUTER APPLY (SELECT TOP(1) s.Id id,s.StartTimeUtc startAt,s.EndTimeUtc endAt FROM Sessions s
+             WHERE s.ActivityId=a.Id AND s.Status='SCHEDULED' AND s.EndTimeUtc>@now ORDER BY s.StartTimeUtc,s.Id) s
+            WHERE a.PublicationStatus='PUBLISHED' AND a.EndTimeUtc>@now AND a.Status NOT IN('Completed','Cancelled','Postponed')
+            ORDER BY IIF(a.StartTimeUtc>@now,1,0),IIF(t.Enabled=1,0,1),a.StartTimeUtc,a.Id;
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
