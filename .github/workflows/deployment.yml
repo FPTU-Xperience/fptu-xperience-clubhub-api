@@ -50,18 +50,16 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            BACKUP DATABASE [ClubReportHub_Auth] TO DISK=N'/var/opt/mssql/data/demo_identity_20261224_Auth.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/demo_identity_20261224_Auth.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Auth' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            BACKUP DATABASE [ClubReportHub_Admin] TO DISK=N'/var/opt/mssql/data/demo_identity_20261224_Admin.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/demo_identity_20261224_Admin.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Admin' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            BACKUP DATABASE [ClubReportHub_Club] TO DISK=N'/var/opt/mssql/data/demo_identity_20261224_Club.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/demo_identity_20261224_Club.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Club' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Auth;
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 8000;
+            SET QUOTED_IDENTIFIER ON;
+            SET ANSI_NULLS ON;
+            SET ANSI_PADDING ON;
+            SET ANSI_WARNINGS ON;
+            SET CONCAT_NULL_YIELDS_NULL ON;
+            SET ARITHABORT ON;
+            SET NUMERIC_ROUNDABORT OFF;
             CREATE TABLE #aliases(
              UserId int PRIMARY KEY,
              OldUsername nvarchar(100) COLLATE DATABASE_DEFAULT NOT NULL,
