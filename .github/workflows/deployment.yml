@@ -190,78 +190,23 @@ jobs:
             (2105,N'fulldemo.student098',N'bui.nhat.minh.demo098@fpt.edu.vn',N'Bùi Nhật Minh',N'bui.nhat.minh',N'bui.nhat.minh@fpt.edu.vn',N'Bùi Nhật Minh'),
             (2106,N'fulldemo.student099',N'do.nhat.minh.demo099@fpt.edu.vn',N'Đỗ Nhật Minh',N'do.nhat.minh',N'do.nhat.minh@fpt.edu.vn',N'Đỗ Nhật Minh'),
             (2107,N'fulldemo.student100',N'ho.nhat.minh.demo100@fpt.edu.vn',N'Hồ Nhật Minh',N'ho.nhat.minh',N'ho.nhat.minh@fpt.edu.vn',N'Hồ Nhật Minh');
-            SET XACT_ABORT ON;
-            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-            BEGIN TRANSACTION;
-            SELECT Id,Username,Email,FullName,CampusCode,IsActive,IsLocked,GoogleSubject,PasswordHash,SecurityVersion
-            INTO #original FROM dbo.Users WITH (UPDLOCK,HOLDLOCK);
-            IF EXISTS(SELECT Id,Username,Email FROM #original WHERE LOWER(Username) LIKE 'fulldemo.%' OR LOWER(Username) LIKE 'full.demo.%'
-                OR LOWER(Email) LIKE 'fulldemo.%@fpt.edu.vn' OR LOWER(Email) LIKE 'full.demo.%@fpt.edu.vn'
-                EXCEPT SELECT UserId,OldUsername,OldEmail FROM #aliases)
-             OR EXISTS(SELECT UserId,OldUsername,OldEmail,OldName FROM #aliases
-                EXCEPT SELECT Id,Username,Email,FullName FROM #original)
-             OR EXISTS(SELECT 1 FROM #aliases a JOIN #original u ON u.Id<>a.UserId AND
-                (a.Username=u.Username OR a.Username=u.Email OR a.Email=u.Username OR a.Email=u.Email))
-            THROW 51000,'Seed: demo inventory changed or identity collision',1;
-            SELECT ur.UserId,ur.RoleId INTO #roles FROM dbo.UserRoles ur JOIN #aliases a ON a.UserId=ur.UserId;
 
-            SELECT h.Id,h.RevisionId PreviousId,NEWID() NextId,NEWID() NextVersion INTO #rosters
-            FROM ClubReportHub_Admin.dbo.SemesterRoster h WITH (UPDLOCK,HOLDLOCK)
-            WHERE EXISTS(SELECT 1 FROM ClubReportHub_Admin.dbo.SemesterRosterRow r
-              JOIN #aliases a ON a.UserId=r.UserId AND a.Email<>r.Email WHERE r.RevisionId=h.RevisionId);
-            IF EXISTS(SELECT 1 FROM #rosters v JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=v.PreviousId
-             JOIN #aliases a ON a.Email=r.Email AND a.UserId<>r.UserId)
-            THROW 51000,'Seed: demo email belongs to a different current roster row',1;
-            INSERT ClubReportHub_Admin.dbo.SemesterRosterRevision(Id,RosterId,Version,SourceRevisionId,Source,ActorId,ImportedAt)
-            SELECT NextId,Id,NextVersion,PreviousId,'DEMO_EMAIL_SYNC',0,SYSUTCDATETIME() FROM #rosters;
-            INSERT ClubReportHub_Admin.dbo.SemesterRosterRow(RevisionId,UserId,Email,StudentCode,CampusCode,Active)
-            SELECT v.NextId,r.UserId,COALESCE(a.Email,r.Email),r.StudentCode,r.CampusCode,r.Active
-            FROM #rosters v JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=v.PreviousId
-            LEFT JOIN #aliases a ON a.UserId=r.UserId;
-            DECLARE @rows int=@@ROWCOUNT,@revisions int=(SELECT COUNT(*) FROM #rosters),@members int,@profiles int,@users int,@tokens int;
-            IF @rows<>(SELECT COUNT(*) FROM #rosters v JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=v.PreviousId)
-            THROW 51000,'Seed: roster copy incomplete',1;
-            UPDATE h SET RevisionId=v.NextId,Version=v.NextVersion
-            FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN #rosters v ON v.Id=h.Id AND h.RevisionId=v.PreviousId;
-            IF @@ROWCOUNT<>@revisions THROW 51000,'Seed: roster revision changed',1;
-
-            UPDATE m SET
-             Email=CASE WHEN m.Email=a.OldEmail OR LOWER(m.Email) LIKE 'fulldemo.%' OR LOWER(m.Email) LIKE 'full.demo.%'
-                        THEN a.Email ELSE m.Email END,
-             FullName=CASE WHEN m.FullName=a.OldName THEN a.FullName ELSE m.FullName END,
-             ConcurrencyToken=NEWID()
-            FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #aliases a ON a.UserId=m.UserId
-            WHERE m.IsDeleted=0 AND (
-             (m.Email<>a.Email AND (m.Email=a.OldEmail OR LOWER(m.Email) LIKE 'fulldemo.%' OR LOWER(m.Email) LIKE 'full.demo.%'))
-             OR (m.FullName=a.OldName AND m.FullName<>a.FullName));
-            SET @members=@@ROWCOUNT;
-            UPDATE p SET DisplayName=a.FullName,Version=NEWID(),UpdatedAtUtc=SYSUTCDATETIME()
-            FROM dbo.UserProfiles p JOIN #aliases a ON a.UserId=p.UserId WHERE p.DisplayName<>a.FullName;
-            SET @profiles=@@ROWCOUNT;
-            UPDATE t SET RevokedAtUtc=SYSUTCDATETIME(),RevokedByIp=NULL
-            FROM dbo.RefreshTokens t JOIN #aliases a ON a.UserId=t.UserId WHERE t.RevokedAtUtc IS NULL;
-            SET @tokens=@@ROWCOUNT;
-            UPDATE u SET Username=a.Username,Email=a.Email,FullName=a.FullName,SecurityVersion=u.SecurityVersion+1
-            FROM dbo.Users u JOIN #aliases a ON a.UserId=u.Id;
-            SET @users=@@ROWCOUNT;
-
-            IF @users<>(SELECT COUNT(*) FROM #aliases)
-             OR EXISTS(SELECT UserId,Username,Email,FullName FROM #aliases EXCEPT SELECT Id,Username,Email,FullName FROM dbo.Users)
-             OR EXISTS(SELECT UserId,RoleId FROM #roles EXCEPT SELECT UserId,RoleId FROM dbo.UserRoles)
-             OR EXISTS(SELECT ur.UserId,ur.RoleId FROM dbo.UserRoles ur JOIN #aliases a ON a.UserId=ur.UserId EXCEPT SELECT UserId,RoleId FROM #roles)
-             OR EXISTS(SELECT Id, CampusCode, IsActive, IsLocked, GoogleSubject, PasswordHash COLLATE Latin1_General_100_BIN2 FROM #original
-                    EXCEPT SELECT Id, CampusCode, IsActive, IsLocked, GoogleSubject, PasswordHash COLLATE Latin1_General_100_BIN2 FROM dbo.Users)
-             OR EXISTS(SELECT o.Id,o.Username,o.Email,o.FullName,o.SecurityVersion FROM #original o
-                    WHERE NOT EXISTS(SELECT 1 FROM #aliases a WHERE a.UserId=o.Id)
-                    EXCEPT SELECT Id,Username,Email,FullName,SecurityVersion FROM dbo.Users)
-             OR EXISTS(SELECT 1 FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=h.RevisionId JOIN #aliases a ON a.UserId=r.UserId WHERE r.Email<>a.Email)
-             OR EXISTS(SELECT 1 FROM ClubReportHub_Club.dbo.ClubMemberships m JOIN #aliases a ON a.UserId=m.UserId WHERE m.IsDeleted=0 AND m.Email<>a.Email
-              AND (m.Email=a.OldEmail OR LOWER(m.Email) LIKE 'fulldemo.%' OR LOWER(m.Email) LIKE 'full.demo.%'))
-            THROW 51000,'Seed: demo identity reconciliation failed',1;
-            SELECT (SELECT @users renamed,@revisions rosterRevisions,@rows rosterRows,
-             @members memberships,@profiles profiles,@tokens revokedSessions FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-
-            COMMIT TRANSACTION;
+            SELECT (SELECT COUNT(*) total,COUNT(DISTINCT u.Id) verifiedAccounts,
+              SUM(IIF(u.Id IS NULL,1,0)) missingMappings
+              FROM #aliases a LEFT JOIN dbo.Users u ON u.Id=a.UserId AND u.Username=a.Username AND u.Email=a.Email
+               AND u.FullName=a.FullName AND u.CampusCode='HCM' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) oldIdentities FROM dbo.Users
+             WHERE LOWER(Username) LIKE 'fulldemo.%' OR LOWER(Username) LIKE 'full.demo.%'
+               OR LOWER(Email) LIKE 'fulldemo.%@fpt.edu.vn' OR LOWER(Email) LIKE 'full.demo.%@fpt.edu.vn'
+             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) currentRosterRows,
+              SUM(IIF(r.Email=a.Email,0,1)) staleRows
+              FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r
+              ON r.RevisionId=h.RevisionId JOIN #aliases a ON a.UserId=r.UserId FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(*) staleMemberships FROM ClubReportHub_Club.dbo.ClubMemberships m
+              JOIN #aliases a ON a.UserId=m.UserId
+              WHERE m.IsDeleted=0 AND m.Email<>a.Email AND (m.Email=a.OldEmail OR LOWER(m.Email) LIKE 'fulldemo.%'
+                OR LOWER(m.Email) LIKE 'full.demo.%') FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
