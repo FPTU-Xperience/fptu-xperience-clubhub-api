@@ -53,30 +53,29 @@ jobs:
             USE ClubReportHub_Admin;
             SET NOCOUNT ON;
             SET LOCK_TIMEOUT 8000;
-            DECLARE @campus varchar(40)='HCM',@period varchar(40)='SPRING2027';
-
-            SELECT (SELECT SemesterCode semester,IsActive active FROM Semesters
-             WHERE SemesterCode IN('FALL2026',@period) ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
-            SELECT (SELECT SemesterId semester,CampusCode campus,IIF(ClubId=0,'CAMPUS','CLUB') ownerType,COUNT(*) accounts,
-             SUM(Granted) granted,SUM(Available) available,SUM(Reserved) reserved,SUM(Spent) spent
-             FROM RawFundingAccount WHERE CampusCode=@campus AND SemesterId IN('FALL2026',@period)
-             GROUP BY SemesterId,CampusCode,IIF(ClubId=0,'CAMPUS','CLUB') FOR JSON PATH,ROOT('balances'));
-            SELECT (SELECT Kind kind,COUNT(*) entries,SUM(GrantedDelta) grantedDelta,SUM(AvailableDelta) availableDelta
-             FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period GROUP BY Kind FOR JSON PATH,ROOT('springLedger'));
-            IF NOT EXISTS(SELECT 1 FROM RawFundingAccount WHERE ClubId=0 AND CampusCode=@campus AND SemesterId=@period
-              AND Granted=88000 AND Available=88000 AND Reserved=0 AND Spent=0)
-             OR (SELECT COUNT(*) FROM RawFundingAccount WHERE ClubId>0 AND CampusCode=@campus AND SemesterId=@period AND Granted=0 AND Available=0 AND Reserved=0 AND Spent=0)<>88
-             OR (SELECT COUNT(*) FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period AND Kind='POOL_TRANSFER_OUT' AND GrantedDelta=-1000)<>88
-             OR (SELECT COUNT(*) FROM RawFundingEntry WHERE CampusCode=@campus AND SemesterId=@period AND ClubId=0 AND Kind='POOL_TRANSFER_IN' AND GrantedDelta=88000)<>1
-             OR EXISTS(SELECT 1 FROM RawFundingEntry WHERE SemesterId='FALL2026' AND Kind IN('POOL_TRANSFER_IN','POOL_TRANSFER_OUT'))
-             THROW 51000,'Seed: centralized SPRING2027 pool or preservation of FALL2026 failed verification',1;
-            SELECT N'{"centralPoolVerified":true}';
-            SELECT (SELECT u.Email demoEmail,c.Id clubId,c.Code clubCode
-             FROM ClubReportHub_Auth.dbo.Users u
-             JOIN ClubReportHub_Club.dbo.ClubManagerAssignments m ON m.ManagerUserId=u.Id AND m.IsActive=1
-             JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=m.ClubId AND c.CampusCode=@campus AND c.IsActive=1
-             WHERE u.Username='fulldemo.student061' AND u.CampusCode=@campus AND u.IsActive=1 AND u.IsLocked=0
-             FOR JSON PATH,ROOT('demoFundingRead'));
+            DECLARE @id uniqueidentifier,@starts datetimeoffset,@now datetimeoffset=SYSUTCDATETIME();
+            SELECT @id=Id,@starts=StartDate FROM Semesters WHERE SemesterCode='SPRING2027';
+            SELECT (SELECT SemesterCode code,StartDate starts,EndDate ends,IsActive active,
+                   DATEADD(day,-14,StartDate) preparationStarts
+                   FROM Semesters WHERE SemesterCode IN('FALL2026','SPRING2027') ORDER BY StartDate FOR JSON PATH,ROOT('semesters'));
+            SELECT (SELECT ResourceType resourceType,Action action,TimestampUtc occurredAt,
+                   JSON_VALUE(MetadataJson,'$.campus') campus,TRY_CONVERT(int,JSON_VALUE(MetadataJson,'$.recipients')) recipients
+                   FROM AuditRecords WHERE CorrelationId=LOWER(CONVERT(varchar(36),@id))
+                    AND Action IN('SEMESTER_PREPARATION_NOTIFIED','SEMESTER_PREPARATION_REVIEWED','SEMESTER_AUTO_STARTED')
+                   ORDER BY TimestampUtc FOR JSON PATH,ROOT('transitionAudit'));
+            SELECT (SELECT COUNT(*) delivered,COUNT(DISTINCT RecipientUserId) recipients,
+                   SUM(IIF(TargetPath='/ctsv/semesters?view=rollover',1,0)) correctLinks
+                   FROM ClubReportHub_Notification.dbo.Notifications
+                   WHERE EventType='SEMESTER_TRANSITION_PREPARATION' AND Title LIKE '%SPRING2027%' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT COUNT(DISTINCT u.Id) expectedRecipients
+                   FROM ClubReportHub_Auth.dbo.Users u JOIN ClubReportHub_Auth.dbo.UserRoles ur ON ur.UserId=u.Id
+                   JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
+                   WHERE u.IsActive=1 AND u.IsLocked=0 AND (r.Name='ADMIN' OR (r.Name='STUDENT_AFFAIRS_ADMIN' AND u.CampusCode='HCM'))
+                   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT Granted granted,Available available,Reserved reserved,Spent spent
+                   FROM RawFundingAccount WHERE SemesterId='SPRING2027' AND CampusCode='HCM' AND ClubId=0 FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF @now < @starts AND EXISTS(SELECT 1 FROM Semesters WHERE Id=@id AND IsActive=1)
+             THROW 51000,'Seed: SPRING2027 was activated before its start',1;
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
