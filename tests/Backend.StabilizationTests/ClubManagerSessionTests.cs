@@ -10,6 +10,7 @@ using ActivityService.Services;
 using AdminService.Contracts;
 using AdminService.Data;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Events;
 using ClubReportHub.Shared.Experience;
 using Microsoft.AspNetCore.Builder;
