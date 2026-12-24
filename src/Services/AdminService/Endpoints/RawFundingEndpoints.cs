@@ -32,6 +32,16 @@ public static class RawFundingEndpoints
         db.Set<RawFundingEntry>().AnyAsync(x => x.ClubId == 0 && x.CampusCode == campus && x.SemesterId == semester
             && x.Kind == "POOL_TRANSFER_IN", ct);
 
+    private static bool CampusPreparation(int clubId, string campus, Semester semester, HttpContext http)
+    {
+        var clock = http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        var now = clock.GetUtcNow();
+        var configuration = http.RequestServices.GetRequiredService<IConfiguration>();
+        var configuredCampus = configuration["SemesterTransition:Campus"] ?? CampusCodes.HoChiMinh;
+        return clubId == 0 && campus == configuredCampus && !semester.IsActive &&
+            semester.StartDate is { } starts && now >= starts.AddDays(-SemesterTransition.PreparationDays) && now < starts;
+    }
+
     private static async Task<Scope> Access(int clubId, string? campus, HttpContext http, CancellationToken ct)
     {
         var actorId = http.User.GetUserId();
@@ -92,7 +102,8 @@ public static class RawFundingEndpoints
             granted = account?.Granted ?? 0, available = account?.Available ?? 0, reserved = account?.Reserved ?? 0, spent = account?.Spent ?? 0,
             entries = entries.Select(x => new { x.Id, x.Kind, x.GrantedDelta, x.AvailableDelta, x.ReservedDelta, x.SpentDelta, x.ReservationId, x.ContributionId, x.ExperienceEffectId, x.ActorId, x.RecordedAt, x.Reason }),
             reservations = reservations.Select(x => new { x.Id, x.SourceKey, x.SourceVersion, x.ActivityId, x.PolicyVersion, x.Budget, x.Spent, x.Status, x.Version, x.ReservedAt }),
-            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = canReadLedger && scope.Reviewer && scope.OrganizationActive && semester.IsActive, canReconcile = canReadLedger && scope.Reviewer, canSettle = canReadLedger && scope.Reviewer },
+            page = current, pageSize = 20, total, reservationTotal, capabilities = new { canGrant = canReadLedger && scope.Reviewer && scope.OrganizationActive &&
+                (semester.IsActive || CampusPreparation(clubId, scope.Campus, semester, http)), canReconcile = canReadLedger && scope.Reviewer, canSettle = canReadLedger && scope.Reviewer },
             basis = "IMMUTABLE_RAW_LEDGER", unit = "RAW_POINTS"
         });
     }
@@ -108,14 +119,17 @@ public static class RawFundingEndpoints
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             var current = await Access(clubId, input.Campus, http, ct); var semester = await Semester(db, input.SemesterId, ct);
-            Require(current.Reviewer && current.OrganizationActive && semester.IsActive, "RAW_GRANT_DENIED", "Grants require an active organization, active semester and current campus staff.", 403);
+            var preparing = CampusPreparation(clubId, current.Campus, semester, http);
+            Require(current.Reviewer && current.OrganizationActive && (semester.IsActive || preparing), "RAW_GRANT_DENIED",
+                "Cấp quỹ trong kỳ đang hoạt động hoặc chuẩn bị quỹ tổng trong giai đoạn chuyển kỳ.", 403);
             Require(clubId == 0 || !await UsesCampusPool(db, current.Campus, semester.SemesterCode, ct),
                 "CAMPUS_RAW_POOL_REQUIRED", "Cấp quỹ điểm vào quỹ tổng campus. CTSV phân bổ khi duyệt từng hoạt động.");
             var account = await db.Set<RawFundingAccount>().SingleOrDefaultAsync(x => x.ClubId == clubId && x.CampusCode == current.Campus && x.SemesterId == semester.SemesterCode, ct);
             Require(input.ExpectedVersion == (account?.Version ?? Guid.Empty), "STALE_RAW_ACCOUNT", "Reload the current raw funding balance.");
+            var kind = preparing && account is null ? "POOL_TRANSFER_IN" : "GRANT";
             if (account is null) { account = new RawFundingAccount { ClubId = clubId, CampusCode = current.Campus, SemesterId = semester.SemesterCode }; db.Add(account); }
             else await Reconcile(db, account, ct);
-            Append(db, account, $"grant:{Guid.NewGuid():N}", "GRANT", input.Amount, input.Amount, 0, 0, current.Actor.Id, input.Reason.Trim());
+            Append(db, account, $"grant:{Guid.NewGuid():N}", kind, input.Amount, input.Amount, 0, 0, current.Actor.Id, input.Reason.Trim());
             return Results.Ok(new { account.Version, account.Granted, account.Available, account.Reserved, account.Spent });
         }, ct);
     }

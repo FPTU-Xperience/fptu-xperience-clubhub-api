@@ -682,6 +682,7 @@ public sealed class RedisStreamNotificationConsumer : BackgroundService
 
         var path = GetString(root, "targetPath");
         var kind = GetString(root, "kind");
+        if (kind == "SEMESTER_TRANSITION_PREPARATION" && path == "/ctsv/semesters?view=rollover") return path;
         if (path is "/my-clubs" or "/v2/my-clubs")
             return kind.StartsWith("EMERGENCY_", StringComparison.Ordinal) ? "/my-clubs?section=nominations" :
                 kind == "CLUB_INVITATION" ? "/my-clubs?section=applications" : "/my-clubs";

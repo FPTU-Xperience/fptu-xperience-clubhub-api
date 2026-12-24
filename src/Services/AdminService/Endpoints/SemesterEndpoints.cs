@@ -1,3 +1,4 @@
+using System.Globalization;
 using AdminService.Auditing;
 using AdminService.Contracts;
 using AdminService.Data;
@@ -158,13 +159,15 @@ public static class SemesterEndpoints
         }
 
         var startDate = ParseDate(request.Start);
-        var endDate = ParseDate(request.End);
+        var endDate = ParseDate(request.End, endOfDay: true);
         if (startDate.HasValue && endDate.HasValue && startDate >= endDate)
         {
             return Results.BadRequest(new { message = "End date must be after start date." });
         }
 
         var isActive = request.IsActive ?? false;
+        if (isActive && startDate > DateTimeOffset.UtcNow)
+            return Results.Conflict(new { message = "Học kỳ sẽ tự kích hoạt vào ngày bắt đầu." });
         if (isActive)
         {
             await db.Semesters
@@ -245,7 +248,7 @@ public static class SemesterEndpoints
         }
         if (request.End is not null)
         {
-            semester.EndDate = ParseDate(request.End);
+            semester.EndDate = ParseDate(request.End, endOfDay: true);
         }
         if (request.Threshold.HasValue)
         {
@@ -259,6 +262,11 @@ public static class SemesterEndpoints
         {
             semester.RankingsEnabled = request.Rankings.Value;
         }
+
+        if (request.IsActive == true && semester.StartDate > DateTimeOffset.UtcNow)
+            return Results.Conflict(new { message = "Học kỳ sẽ tự kích hoạt vào ngày bắt đầu." });
+        if (semester.StartDate is { } starts && semester.EndDate is { } ends && starts >= ends)
+            return Results.BadRequest(new { message = "End date must be after start date." });
 
         if (request.IsActive.HasValue && request.IsActive.Value && !semester.IsActive)
         {
@@ -303,9 +311,11 @@ public static class SemesterEndpoints
             s.CreatedAtUtc,
             s.UpdatedAtUtc);
 
-    private static DateTimeOffset? ParseDate(string? dateString)
+    private static DateTimeOffset? ParseDate(string? dateString, bool endOfDay = false)
     {
         if (string.IsNullOrWhiteSpace(dateString)) return null;
+        if (DateOnly.TryParseExact(dateString, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var localDate))
+            return new DateTimeOffset(localDate.ToDateTime(endOfDay ? TimeOnly.MaxValue : TimeOnly.MinValue), TimeSpan.FromHours(7));
         if (DateTimeOffset.TryParse(dateString, out var dto)) return dto;
         if (DateTime.TryParse(dateString, out var dt)) return new DateTimeOffset(dt, TimeSpan.Zero);
         return null;

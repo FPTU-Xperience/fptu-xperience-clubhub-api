@@ -13,6 +13,19 @@ public static class SchoolAccountEndpoints
 {
     public static void MapSchoolAccountEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/api/internal/semester-transition/recipients/{campus}", async (
+            string campus, HttpContext http, AuthDbContext db, IConfiguration configuration, CancellationToken ct) =>
+        {
+            if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+            if (!CampusCodes.FiveCampuses.Contains(campus)) return Results.BadRequest();
+            var recipients = await db.Users.AsNoTracking()
+                .Where(user => user.IsActive && !user.IsLocked && user.UserRoles.Any(role =>
+                    role.Role.Name == AuthRoles.Admin ||
+                    (role.Role.Name == AuthRoles.StudentAffairsAdmin && user.CampusCode == campus)))
+                .Select(user => user.Id).ToArrayAsync(ct);
+            return Results.Ok(recipients);
+        }).AllowAnonymous().ExcludeFromDescription();
+
         app.MapPost("/api/internal/semester-roster/accounts/resolve", async (HttpContext http, AuthDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();

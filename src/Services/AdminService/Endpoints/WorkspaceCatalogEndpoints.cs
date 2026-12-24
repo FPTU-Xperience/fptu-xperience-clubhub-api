@@ -2,6 +2,7 @@ using System.Text.Json;
 using AdminService.Contracts;
 using AdminService.Data;
 using AdminService.Security;
+using AdminService.Services;
 using ClubReportHub.Shared.Data;
 using ClubReportHub.Shared.Experience;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,9 @@ public static class WorkspaceCatalogEndpoints
         var now = http.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow;
         var rows = await db.Semesters.AsNoTracking().OrderByDescending(x => x.StartDate).ThenBy(x => x.SemesterCode).ToListAsync(ct);
         var activeCount = rows.Count(x => x.IsActive);
+        var startedIds = (await db.AuditRecords.AsNoTracking()
+            .Where(row => row.Action == SemesterTransition.StartedAction && row.ActorSubjectId == "SYSTEM")
+            .Select(row => row.CorrelationId).ToArrayAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var currentAvailability = activeCount == 1 ? "AVAILABLE" : activeCount == 0 ? "UNCONFIGURED" : "AMBIGUOUS";
         var semesters = rows.Select(x =>
         {
@@ -31,6 +35,16 @@ public static class WorkspaceCatalogEndpoints
             var term = alias["Term"] is "SP" or "SU" or "FA" ? alias["Term"] : null;
             var reportPeriod = alias["ReportPeriod"]?.Trim();
             if (string.IsNullOrEmpty(reportPeriod) || reportPeriod.Length > 20) reportPeriod = null;
+            var automaticallyStarted = startedIds.Contains(x.Id.ToString("D"));
+            if (automaticallyStarted)
+            {
+                if (year is null && term is null && SemesterAliasResolver.TryResolve(x, configuration, out var derivedYear, out var derivedTerm))
+                {
+                    year = derivedYear;
+                    term = derivedTerm;
+                }
+                reportPeriod ??= x.SemesterCode;
+            }
             var isCurrent = x.IsActive && activeCount == 1;
             var validBounds = x.StartDate.HasValue && x.EndDate >= x.StartDate;
             // A catalog read does not confer authority or invent a governance/report mutation window.
@@ -38,6 +52,13 @@ public static class WorkspaceCatalogEndpoints
                 System.Globalization.DateTimeStyles.AssumeUniversal, out var opens);
             var closesParsed = DateTimeOffset.TryParse(alias["EditableUntilUtc"], System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.AssumeUniversal, out var closes);
+            // The activation transaction grants the default term window; explicit operator configuration still wins.
+            if (automaticallyStarted && validBounds && alias["EditableFromUtc"] is null && alias["EditableUntilUtc"] is null)
+            {
+                opens = x.StartDate!.Value;
+                closes = x.EndDate!.Value;
+                opensParsed = closesParsed = true;
+            }
             var hasEditWindow = opensParsed && closesParsed
                 && opens < closes && validBounds && opens >= x.StartDate && closes <= x.EndDate;
             var editable = isCurrent && hasEditWindow && now >= opens && now < closes;

@@ -1,4 +1,5 @@
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Experience;
 using Microsoft.EntityFrameworkCore;
 using ReportService.Clients;
 using ReportService.Contracts;
@@ -29,6 +30,36 @@ public static class DeadlineEndpoints
         app.MapGet("/api/deadlines/me", GetMyDeadlines)
             .WithTags("Deadlines")
             .RequireAuthorization(AuthPolicies.BusinessAccess);
+
+        app.MapGet("/api/internal/semester-transition/deadlines/{period}", (
+            string period, HttpContext http, IConfiguration configuration, ReportDbContext db, CancellationToken ct) =>
+            VerifiedExperienceRules.InternalRequest(http, configuration)
+                ? GetDeadline(period, db, ct)
+                : Task.FromResult<IResult>(Results.Forbid()))
+            .AllowAnonymous().ExcludeFromDescription();
+        app.MapPost("/api/internal/semester-transition/deadlines", EnsureTransitionDeadline)
+            .AllowAnonymous().ExcludeFromDescription();
+    }
+
+    private static async Task<IResult> EnsureTransitionDeadline(DeadlineRequest request, HttpContext http,
+        IConfiguration configuration, ReportDbContext db, CancellationToken ct)
+    {
+        if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+        if (string.IsNullOrWhiteSpace(request.Period) || request.Period.Length > 40 || request.DueDate == DateOnly.MinValue)
+            return Results.BadRequest();
+        var exists = await db.ReportingDeadlines.AnyAsync(row => row.Period == request.Period, ct);
+        if (exists) return Results.NoContent();
+
+        var deadline = new ReportingDeadline { Period = request.Period, DueDate = request.DueDate, IsActive = true };
+        db.ReportingDeadlines.Add(deadline);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException)
+        {
+            // A staff update or another scheduler may have created it after our read.
+            db.Entry(deadline).State = EntityState.Detached;
+            if (!await db.ReportingDeadlines.AnyAsync(row => row.Period == request.Period, ct)) throw;
+        }
+        return Results.NoContent();
     }
 
     private static async Task<IResult> GetDeadlines(ReportDbContext db)
