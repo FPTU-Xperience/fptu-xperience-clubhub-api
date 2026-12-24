@@ -128,6 +128,7 @@ internal static class ClosingReportXpGate
         foreach (var rule in rules)
         {
             var definition = JsonSerializer.Deserialize<ActivityActionInput>(rule.DefinitionJson, Json)!;
+            if (definition.BasePoints <= 0) continue;
             var candidates = definition.VerificationMethod == "ATTENDANCE"
                 ? attendance.Where(x => x.CheckedInAtUtc <= cutoff).Select(x => (x.UserId, x.SessionId))
                 : completions.Where(x => x.ActionRuleId == rule.Id && x.VerifiedAt <= cutoff).OrderBy(x => x.VerifiedAt).ThenBy(x => x.UserId)
