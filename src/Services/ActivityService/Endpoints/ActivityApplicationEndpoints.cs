@@ -234,7 +234,7 @@ public static class ActivityApplicationEndpoints
             Expected(input.ExpectedVersion, row.Version);
             Require(row.Status is "DRAFT" or "REVISION_REQUESTED", 409, "APPLICATION_LOCKED", "Only an editable draft can be submitted.");
             var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)!;
-            Require(!content.FixedActionXp || content.MapPoint is not null || content.VenueIds is { Length: > 0 },
+            Require(!content.FixedActionXp || content is { IsContest: true, ContestRequiresAttendance: false } || content.MapPoint is not null || content.VenueIds is { Length: > 0 },
                 400, "APPLICATION_LOCATION_REQUIRED", "Ghim địa điểm trên Google Maps hoặc chọn phòng campus trước khi gửi duyệt.");
             content = ApplyActivityType(content);
             content = await ResolveVenues(content, row.CampusCode, db, ct);
@@ -344,6 +344,7 @@ public static class ActivityApplicationEndpoints
                     {
                         ActivityId = activity.Id,
                         Enabled = true,
+                        RequiresAttendance = content.ContestRequiresAttendance,
                         UpdatedBy = row.CreatedBy,
                         UpdatedAt = Now(http)
                     });

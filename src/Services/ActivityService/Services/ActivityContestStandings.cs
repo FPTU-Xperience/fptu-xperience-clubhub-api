@@ -16,7 +16,7 @@ public static class ActivityContestStandings
             .Where(x => x.ActivityId == contest.ActivityId && x.CancelledAtUtc == null).ToArrayAsync(ct);
         var scores = await db.Set<ActivityContestScore>().AsNoTracking().Where(x => x.ActivityId == contest.ActivityId).ToArrayAsync(ct);
         var latest = scores.GroupBy(x => new { x.UserId, x.Kind, x.ActionKey }).Select(x => x.MaxBy(y => y.Id)!).ToArray();
-        var attendance = contest.AttendancePoints == 0 ? [] : await db.ActivityAttendances.AsNoTracking()
+        var attendance = contest.AttendancePoints == 0 && contest.RequiresAttendance != true ? [] : await db.ActivityAttendances.AsNoTracking()
             .Where(x => x.ActivityId == contest.ActivityId && x.VerificationStatus == "VERIFIED" && x.Status == "Present").ToArrayAsync(ct);
         var completed = contest.VerifiedActionPoints == 0 ? [] : await db.Set<ActivityActionCompletion>().AsNoTracking()
             .Where(x => x.ActivityId == contest.ActivityId && x.Status == "VERIFIED").ToArrayAsync(ct);
@@ -29,7 +29,8 @@ public static class ActivityContestStandings
             {
                 p.UserId,
                 p.FullName,
-                Scored = manual.Length > 0 || attended > 0 || verified > 0,
+                Scored = (contest.RequiresAttendance != true || attended > 0)
+                    && (manual.Length > 0 || attended > 0 && contest.AttendancePoints > 0 || verified > 0),
                 Score = manual.Sum(s => s.Score) + attended * contest.AttendancePoints + verified * contest.VerifiedActionPoints
             };
         }).ToArray();

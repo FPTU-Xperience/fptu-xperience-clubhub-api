@@ -115,7 +115,7 @@ internal static class ActivityActionHelpers
         Title = value.Title?.Trim() ?? "",
         Description = value.Description?.Trim() ?? "",
         Objective = value.Objective?.Trim() ?? "",
-        Location = string.IsNullOrWhiteSpace(value.Location) && value.MapPoint is { } point
+        Location = value is { IsContest: true, ContestRequiresAttendance: false } ? "Trực tuyến" : string.IsNullOrWhiteSpace(value.Location) && value.MapPoint is { } point
             ? FormattableString.Invariant($"Tọa độ · {point.Latitude:F6}, {point.Longitude:F6}")
             : value.Location?.Trim() ?? "",
         ExpectedVersion = null,
@@ -127,6 +127,13 @@ internal static class ActivityActionHelpers
     };
     internal static void Validate(ActivityApplicationInput value, bool submit, HttpContext http)
     {
+        Require(value.ContestRequiresAttendance is null || value.IsContest == true,
+            400, "INVALID_CONTEST_ATTENDANCE", "Chỉ chọn yêu cầu điểm danh cho cuộc thi.");
+        var onlineContest = value is { IsContest: true, ContestRequiresAttendance: false };
+        if (onlineContest)
+            Require(value.MapPoint is null && value.VenueIds is not { Length: > 0 }
+                && value.Actions?.All(action => action.VerificationMethod != "ATTENDANCE") == true,
+                400, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi không yêu cầu điểm danh dùng bài nộp trực tuyến và không đặt phòng.");
         Require(!value.WithoutXp || value.FixedActionXp && !value.RawBudget.HasValue && !value.PolicyVersion.HasValue && value.FundingAttributes is null,
             400, "INVALID_UNSCORED_PLAN", "Use the activity plan without an XP reservation.");
         Require(value.MapPoint is null || (value.VenueIds is not { Length: > 0 }
@@ -186,14 +193,18 @@ internal static class ActivityActionHelpers
         }
         if (value.FixedActionXp && submit)
         {
-            var checkIns = value.Actions.Where(action => action.VerificationMethod == "ATTENDANCE").ToArray();
+            var participants = value.Actions.Where(action => onlineContest
+                ? action.ContributionRole == "Participant" && action.VerificationMethod == "WORK_REVIEW"
+                : action.VerificationMethod == "ATTENDANCE").ToArray();
             var hosts = value.Actions.Where(action => action.ContributionRole == "Leader").ToArray();
             var staff = value.Actions.Where(action => action.ContributionRole == "Organizer").ToArray();
-            Require(checkIns.Length == 1 && checkIns[0].ContributionRole == "Participant" && hosts.Length == 1
+            Require(participants.Length == 1 && participants[0].ContributionRole == "Participant" && hosts.Length == 1
                 && hosts[0].VerificationMethod == "WORK_REVIEW" && staff.Length == (value.IncludeStaff ? 1 : 0)
                 && staff.All(action => action.VerificationMethod == "WORK_REVIEW"),
-                400, "INVALID_FIXED_ACTION_PLAN", "Cần một phần việc Check-in, một phần việc Host và phần việc Staff nếu đã bật Staff.");
-            var attendees = checkIns[0].ExpectedPeople;
+                400, "INVALID_FIXED_ACTION_PLAN", onlineContest
+                    ? "Cần phần việc nộp bài, Host và Staff nếu đã bật Staff."
+                    : "Cần phần việc điểm danh, Host và Staff nếu đã bật Staff.");
+            var attendees = participants[0].ExpectedPeople;
             foreach (var action in hosts.Concat(staff))
             {
                 var suggested = Math.Max(1, (int)Math.Ceiling(attendees / (action.ContributionRole == "Leader" ? 200m : 100m)));
@@ -284,6 +295,7 @@ internal static class ActivityActionHelpers
             content.Title,
             content.ActivityType,
             content.IsContest,
+            content.ContestRequiresAttendance,
             activityTypeLabel = content.ActivityType is { } type ? RadarPillars.GetVietnameseName(type) : null,
             content.Description,
             content.Objective,

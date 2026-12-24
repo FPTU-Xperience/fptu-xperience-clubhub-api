@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ActivityService.Data;
 using ActivityService.Models;
 using ActivityService.Services;
@@ -57,6 +58,77 @@ public sealed partial class ActivityActionContractTests
         var rows = ActivityContestStandings.Rank([(3, "Third", 10m), (2, "Tie", 20m), (1, "First", 20m)]);
         Assert.Equal(new[] { 1, 2, 3 }, rows.Select(x => x.UserId));
         Assert.Equal(new[] { 1, 1, 3 }, rows.Select(x => x.Rank));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApprovedContestAppliesAttendanceModeToRankings(bool requiresAttendance)
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        using var student = f.Client(100);
+        var payload = JsonSerializer.SerializeToNode(Payload(title: "Student contest"))!;
+        payload["contestRequiresAttendance"] = requiresAttendance;
+        payload["isContest"] = true;
+        payload["isInternal"] = false;
+        payload["fixedActionXp"] = true;
+        payload["withoutXp"] = true;
+        payload["objectives"] = new JsonArray("Nộp bài thi");
+        payload["mapPoint"] = requiresAttendance ? new JsonObject { ["latitude"] = 21.0, ["longitude"] = 105.0 } : null;
+        var participant = payload["actions"]![0]!;
+        participant["contributionRole"] = "Participant";
+        participant["verificationMethod"] = requiresAttendance ? "ATTENDANCE" : "WORK_REVIEW";
+        var host = participant.DeepClone();
+        host["clientId"] = "host";
+        host["contributionRole"] = "Leader";
+        host["verificationMethod"] = "WORK_REVIEW";
+        host["expectedPeople"] = 1;
+        payload["actions"]!.AsArray().Add(host);
+        var staffing = payload["staffing"]!.AsArray();
+        staffing.RemoveAt(1);
+        staffing[0]!["actionClientId"] = "host";
+        foreach (var action in payload["actions"]!.AsArray()) action!["basePoints"] = 0;
+
+        var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", payload, "contest-plan-create");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var draft = await Json(created);
+        Assert.Equal(requiresAttendance, draft.GetProperty("contestRequiresAttendance").GetBoolean());
+        var path = $"/api/activity-applications/{draft.GetProperty("id").GetInt32()}";
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, path + "/submit", new { expectedVersion = 1 }, "contest-plan-submit")).StatusCode);
+        var review = await Send(reviewer, HttpMethod.Post, path + "/review", new { expectedVersion = 2, decision = "APPROVED" }, "contest-plan-review");
+        Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+        var id = (await Json(review)).GetProperty("activityId").GetInt32();
+        var contestPath = $"/api/activities/{id}/contest";
+        await f.WithDb(async db =>
+        {
+            var activity = await db.Activities.FindAsync(id);
+            if (!requiresAttendance) Assert.Equal("Trực tuyến", activity!.Location);
+            activity!.PublicationStatus = "PUBLISHED";
+            db.ActivityParticipants.Add(new ActivityParticipant { ActivityId = id, UserId = 100, FullName = "Student" });
+            db.Set<ActivityContestScore>().Add(new ActivityContestScore { ActivityId = id, UserId = 100, ActionKey = "round-1", Kind = "ROUND_RESULT", Score = 30, ActorId = 200 });
+            await db.SaveChangesAsync();
+        });
+        f.Clock.Utc = Instant.AddDays(2);
+        var board = await student.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.True(board.GetProperty("enabled").GetBoolean());
+        Assert.Equal(requiresAttendance, board.GetProperty("requiresAttendance").GetBoolean());
+        Assert.Equal(requiresAttendance ? 0 : 1, board.GetProperty("standings")[0].GetProperty("rank").GetInt32());
+        if (requiresAttendance)
+        {
+            await f.WithDb(async db =>
+            {
+                db.ActivityAttendances.Add(new ActivityAttendance
+                {
+                    ActivityId = id, UserId = 100, FullName = "Student", AttendanceDate = DateOnly.FromDateTime(f.Clock.Utc.UtcDateTime),
+                    Status = AttendanceStatuses.Present, VerificationStatus = "VERIFIED"
+                });
+                await db.SaveChangesAsync();
+            });
+            board = await student.GetFromJsonAsync<JsonElement>(contestPath);
+            Assert.Equal(1, board.GetProperty("standings")[0].GetProperty("rank").GetInt32());
+        }
     }
 
     [Fact]

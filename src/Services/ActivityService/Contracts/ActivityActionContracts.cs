@@ -15,6 +15,8 @@ public sealed record ActivityApplicationInput(int ClubId, string? Period, string
     public ContributionAttributes? FundingAttributes { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? IsContest { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ContestRequiresAttendance { get; init; }
     public bool FixedActionXp { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool WithoutXp { get; init; }
