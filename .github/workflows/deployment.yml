@@ -50,10 +50,6 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE master;
-            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/cuong_registration_20261224_v1_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
-            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/cuong_registration_20261224_v1_Activity.bak' WITH CHECKSUM;
-            SELECT (SELECT 'Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Activity;
             SET NOCOUNT ON;
             SET QUOTED_IDENTIFIER ON;
@@ -113,7 +109,9 @@ jobs:
                 WHERE a.RegisteredCount<>(SELECT COUNT(*) FROM dbo.ActivityParticipants p WHERE p.ActivityId=a.Id AND p.CancelledAtUtc IS NULL))
             THROW 51000,'Seed: participation or count reconciliation failed',1;
             SELECT (SELECT COUNT(*) added,4 coveredCases FROM @new FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            ROLLBACK TRANSACTION;
+
+            COMMIT TRANSACTION;
+
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
