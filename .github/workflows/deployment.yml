@@ -50,34 +50,11 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
-            USE ClubReportHub_Activity;
+            USE [ClubReportHub_Activity];
             SET NOCOUNT ON;
-            SET LOCK_TIMEOUT 8000;
-            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@uid int;
-            SELECT @uid=Id FROM ClubReportHub_Auth.dbo.Users WHERE Id=1017 AND Email=N'cuongnkce161131@fpt.edu.vn' AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0;
-            IF @uid IS NULL THROW 51000,'Seed: verification account changed',1;
-            SELECT (SELECT a.Id activityId,a.Title title,c.Code club,p.Id registrationId,p.AttendanceStatus registrationStatus,
-              CASE WHEN a.EndTimeUtc<=@now THEN 'COMPLETED' WHEN a.StartTimeUtc>@now THEN 'UPCOMING' ELSE 'LIVE' END phase,
-              IIF(t.Enabled=1,1,0) contest,SWITCHOFFSET(a.StartTimeUtc,'+07:00') activityStarts,SWITCHOFFSET(a.EndTimeUtc,'+07:00') activityEnds,
-              s.Id sessionId,SWITCHOFFSET(s.StartTimeUtc,'+07:00') sessionStarts,SWITCHOFFSET(s.EndTimeUtc,'+07:00') sessionEnds,
-              a.RegisteredCount registered,(SELECT COUNT(*) FROM dbo.ActivityParticipants ap WHERE ap.ActivityId=a.Id AND ap.CancelledAtUtc IS NULL) activeCount,
-              IIF(p.RegisteredAtUtc>=a.RegistrationOpensAt AND p.RegisteredAtUtc<a.RegistrationClosesAt,1,0) withinRegistrationWindow
-             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
-            FROM dbo.ActivityParticipants p
-            JOIN dbo.Activities a ON a.Id=p.ActivityId JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM'
-            LEFT JOIN dbo.ActivityContests t ON t.ActivityId=a.Id
-            OUTER APPLY (SELECT TOP(1) s.Id,s.StartTimeUtc,s.EndTimeUtc FROM dbo.Sessions s WHERE s.ActivityId=a.Id AND s.Status='SCHEDULED' AND s.EndTimeUtc>@now ORDER BY s.StartTimeUtc,s.Id) s
-            WHERE p.UserId=@uid AND p.CancelledAtUtc IS NULL AND a.Id IN (2491,2505,2521,2472)
-            ORDER BY CASE WHEN a.StartTimeUtc>@now THEN 1 ELSE 0 END,IIF(t.Enabled=1,0,1);
-            SELECT (SELECT COUNT(*) activeRegistrations,
-             (SELECT COUNT(*) FROM dbo.ActivityAttendances a WHERE a.UserId=@uid AND a.ActivityId IN (2491,2505,2521,2472)) attendanceRows,
-             (SELECT COUNT(*) FROM dbo.ActivityContestScores s WHERE s.UserId=@uid AND s.ActivityId IN(2491,2521)) scoreRows
-             FROM dbo.ActivityParticipants WHERE UserId=@uid AND CancelledAtUtc IS NULL FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT s.SemesterCode semester,COUNT(*) activeRosterRows
-             FROM ClubReportHub_Admin.dbo.SemesterRoster h JOIN ClubReportHub_Admin.dbo.Semesters s ON s.Id=h.SemesterId
-             JOIN ClubReportHub_Admin.dbo.SemesterRosterRow r ON r.RevisionId=h.RevisionId
-             WHERE s.IsActive=1 AND h.CampusCode='HCM' AND r.UserId=@uid AND r.Active=1
-             GROUP BY s.SemesterCode FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            IF OBJECT_ID('dbo.ActivityContestSubmissions') IS NULL THROW 51000,'Seed: prior contest schema is missing',1;
+            SELECT (SELECT TOP(5) MigrationId migration, ProductVersion version FROM dbo.__EFMigrationsHistory ORDER BY MigrationId DESC FOR JSON PATH,ROOT('migrations'));
+            SELECT (SELECT COUNT(*) contests, SUM(CASE WHEN Enabled=1 THEN 1 ELSE 0 END) enabled FROM dbo.ActivityContests FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
