@@ -62,12 +62,13 @@ public sealed class SemesterTests(AdminApiFactory factory) : IClassFixture<Admin
         using var client = CreateClient("admin");
 
         var uniqueCode = "SP" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var today = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7));
         var createReq = new CreateSemesterRequest(
             SemesterCode: uniqueCode,
             Label: "Spring Test",
             AcademicYear: "2026-2027",
-            Start: "2027-01-10",
-            End: "2027-05-10",
+            Start: today.AddDays(10).ToString("yyyy-MM-dd"),
+            End: today.AddDays(90).ToString("yyyy-MM-dd"),
             Threshold: 180,
             XpPerLevel: 90,
             Rankings: true,
@@ -92,7 +93,10 @@ public sealed class SemesterTests(AdminApiFactory factory) : IClassFixture<Admin
             Rankings: false,
             IsActive: true);
 
-        var updateRes = await client.PutAsJsonAsync($"/api/v1/semesters/{created.Id}", updateReq);
+        var early = await client.PutAsJsonAsync($"/api/v1/semesters/{created.Id}", updateReq);
+        Assert.Equal(HttpStatusCode.Conflict, early.StatusCode);
+        var updateRes = await client.PutAsJsonAsync($"/api/v1/semesters/{created.Id}",
+            updateReq with { Start = today.AddDays(-1).ToString("yyyy-MM-dd") });
         Assert.Equal(HttpStatusCode.OK, updateRes.StatusCode);
 
         var updated = await updateRes.Content.ReadFromJsonAsync<SemesterResponse>(JsonOptions);
