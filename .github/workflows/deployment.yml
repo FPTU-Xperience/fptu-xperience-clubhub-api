@@ -50,28 +50,70 @@ jobs:
 
             if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
             query=r'''
+            USE master;
+            BACKUP DATABASE [ClubReportHub_Activity] TO DISK=N'/var/opt/mssql/data/cuong_registration_20261224_v1_Activity.bak' WITH COPY_ONLY,CHECKSUM,COMPRESSION;
+            RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/cuong_registration_20261224_v1_Activity.bak' WITH CHECKSUM;
+            SELECT (SELECT 'Activity' backupVerified FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             USE ClubReportHub_Activity;
             SET NOCOUNT ON;
+            SET QUOTED_IDENTIFIER ON;
+            SET ANSI_NULLS ON;
+            SET ANSI_PADDING ON;
+            SET ANSI_WARNINGS ON;
+            SET CONCAT_NULL_YIELDS_NULL ON;
+            SET ARITHABORT ON;
+            SET NUMERIC_ROUNDABORT OFF;
+            SET XACT_ABORT ON;
             SET LOCK_TIMEOUT 8000;
-            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@email nvarchar(200)=N'cuongnkce161131@fpt.edu.vn',@uid int;
-            SELECT @uid=Id FROM ClubReportHub_Auth.dbo.Users WHERE Email=@email AND CampusCode='HCM' AND IsActive=1 AND IsLocked=0;
-            IF @uid IS NULL THROW 51000,'Seed: target account not found or unavailable',1;
-            SELECT (SELECT @now checkedAt,@uid userId,COUNT(*) registrations FROM ActivityParticipants WHERE UserId=@uid AND CancelledAtUtc IS NULL FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT a.Id id,a.Title title,c.Code club,a.Status status,a.StartTimeUtc starts,a.EndTimeUtc ends,
-             IIF(a.StartTimeUtc>@now,'UPCOMING','LIVE') phase,
-             CAST(IIF(t.Enabled=1,1,0) AS bit) contest,t.FinalizedAt finalized,
-             p.Id existing,p.CancelledAtUtc cancelled,a.IsInternal internalActivity,a.Eligibility eligibility,a.RegisteredCount registered,a.Capacity capacity,
-             a.RegistrationOpensAt opens,a.RegistrationClosesAt closes,
-             s.id sessionId,s.startAt sessionStarts,s.endAt sessionEnds,
-             IIF(a.CoverImageUrl LIKE '%/activity-261223/%',1,0) demo
-             FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
-            FROM Activities a JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM'
-            LEFT JOIN ActivityContests t ON t.ActivityId=a.Id
-            LEFT JOIN ActivityParticipants p ON p.ActivityId=a.Id AND p.UserId=@uid
-            OUTER APPLY (SELECT TOP(1) s.Id id,s.StartTimeUtc startAt,s.EndTimeUtc endAt FROM Sessions s
-             WHERE s.ActivityId=a.Id AND s.Status='SCHEDULED' AND s.EndTimeUtc>@now ORDER BY s.StartTimeUtc,s.Id) s
-            WHERE a.PublicationStatus='PUBLISHED' AND a.EndTimeUtc>@now AND a.Status NOT IN('Completed','Cancelled','Postponed')
-            ORDER BY IIF(a.StartTimeUtc>@now,1,0),IIF(t.Enabled=1,0,1),a.StartTimeUtc,a.Id;
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            BEGIN TRANSACTION;
+
+            DECLARE @now datetimeoffset=SYSUTCDATETIME(),@uid int,@name nvarchar(200);
+            SELECT @uid=u.Id,@name=u.FullName FROM ClubReportHub_Auth.dbo.Users u
+            WHERE u.Id=1017 AND u.Email=N'cuongnkce161131@fpt.edu.vn' AND u.CampusCode='HCM' AND u.IsActive=1 AND u.IsLocked=0
+              AND EXISTS(SELECT 1 FROM ClubReportHub_Auth.dbo.UserRoles ur JOIN ClubReportHub_Auth.dbo.Roles r ON r.Id=ur.RoleId
+                WHERE ur.UserId=u.Id AND r.Name='CLUB_MEMBER');
+            IF @uid IS NULL OR NULLIF(TRIM(@name),'') IS NULL THROW 51000,'Seed: target student did not match',1;
+
+            CREATE TABLE #cases(ActivityId int PRIMARY KEY,Phase varchar(10) NOT NULL,Contest bit NOT NULL);
+            INSERT #cases VALUES(2491,'LIVE',1),(2505,'LIVE',0),(2521,'UPCOMING',1),(2472,'UPCOMING',0);
+            SELECT x.*,a.RegistrationOpensAt opens,a.RegistrationClosesAt closes,COALESCE(p.activeCount,0) participantCount,a.Capacity,
+                   IIF(x.Phase='LIVE',DATEADD(minute,-1,a.RegistrationClosesAt),@now) registeredAt
+            INTO #eligible
+            FROM #cases x JOIN dbo.Activities a WITH(UPDLOCK,HOLDLOCK) ON a.Id=x.ActivityId
+            JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=a.ClubId AND c.CampusCode='HCM' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL
+            LEFT JOIN dbo.ActivityContests t ON t.ActivityId=a.Id
+            OUTER APPLY (SELECT COUNT(*) activeCount FROM dbo.ActivityParticipants r WITH(UPDLOCK,HOLDLOCK) WHERE r.ActivityId=a.Id AND r.CancelledAtUtc IS NULL) p
+            WHERE a.PublicationStatus='PUBLISHED' AND a.IsInternal=0 AND a.Eligibility='CAMPUS_PUBLIC'
+              AND a.CoverImageUrl LIKE '%/activity-261223/%' AND a.EndTimeUtc>@now
+              AND a.Status NOT IN('Completed','Cancelled','Postponed')
+              AND (CASE WHEN a.StartTimeUtc>@now THEN 'UPCOMING' ELSE 'LIVE' END)=x.Phase
+              AND IIF(t.Enabled=1,1,0)=x.Contest AND t.FinalizedAt IS NULL
+              AND a.RegistrationOpensAt IS NOT NULL AND a.RegistrationClosesAt IS NOT NULL
+              AND a.RegistrationClosesAt<=a.StartTimeUtc
+              AND EXISTS(SELECT 1 FROM dbo.Sessions s WHERE s.ActivityId=a.Id AND s.Status='SCHEDULED' AND s.EndTimeUtc>@now);
+            IF (SELECT COUNT(*) FROM #eligible)<>4
+             OR EXISTS(SELECT 1 FROM #eligible e WHERE e.registeredAt<e.opens OR e.registeredAt>=e.closes OR e.registeredAt>@now)
+             OR EXISTS(SELECT 1 FROM dbo.ActivityParticipants p JOIN #cases c ON c.ActivityId=p.ActivityId WHERE p.UserId=@uid AND p.CancelledAtUtc IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM #eligible e WHERE e.Capacity IS NOT NULL AND e.participantCount>=e.Capacity
+               AND NOT EXISTS(SELECT 1 FROM dbo.ActivityParticipants p WHERE p.ActivityId=e.ActivityId AND p.UserId=@uid))
+            THROW 51000,'Seed: selected activity phase, registration window, or capacity changed',1;
+
+            DECLARE @new TABLE(ActivityId int PRIMARY KEY);
+            INSERT dbo.ActivityParticipants(ActivityId,UserId,FullName,AttendanceStatus,RegisteredAtUtc,Version)
+            OUTPUT inserted.ActivityId INTO @new
+            SELECT e.ActivityId,@uid,@name,'Registered',e.registeredAt,NEWID() FROM #eligible e
+            WHERE NOT EXISTS(SELECT 1 FROM dbo.ActivityParticipants p WITH(UPDLOCK,HOLDLOCK) WHERE p.ActivityId=e.ActivityId AND p.UserId=@uid);
+
+            UPDATE a SET a.RegisteredCount=e.participantCount+1,a.Version=NEWID()
+            FROM dbo.Activities a JOIN @new n ON n.ActivityId=a.Id JOIN #eligible e ON e.ActivityId=a.Id;
+            IF (SELECT COUNT(*) FROM dbo.ActivityParticipants p JOIN #cases c ON c.ActivityId=p.ActivityId
+                 WHERE p.UserId=@uid AND p.CancelledAtUtc IS NULL)<>4
+             OR EXISTS (SELECT 1 FROM @new n JOIN dbo.Activities a ON a.Id=n.ActivityId
+                WHERE a.RegisteredCount<>(SELECT COUNT(*) FROM dbo.ActivityParticipants p WHERE p.ActivityId=a.Id AND p.CancelledAtUtc IS NULL))
+            THROW 51000,'Seed: participation or count reconciliation failed',1;
+            SELECT (SELECT COUNT(*) added,4 coveredCases FROM @new FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            ROLLBACK TRANSACTION;
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
