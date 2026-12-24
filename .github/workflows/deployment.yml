@@ -60,15 +60,16 @@ jobs:
             SET ARITHABORT ON;
             SET NUMERIC_ROUNDABORT OFF;
             SET XACT_ABORT ON;
-            DECLARE @uid int,@id int,@name nvarchar(200),@now datetimeoffset=SYSUTCDATETIME();
-            SELECT @uid=Id,@name=FullName FROM ClubReportHub_Auth.dbo.Users WHERE Email='le.ha.my@fpt.edu.vn' AND Username='le.ha.my' AND CampusCode='HCM';
-            SELECT @id=a.Id FROM Activities a JOIN ActivityContests c ON c.ActivityId=a.Id
-            WHERE a.Title=N'[QA Cuộc thi 20261224] Yêu cầu điểm danh' AND c.RequiresAttendance=1 AND a.EndTimeUtc>@now;
-            IF @id IS NULL OR @uid IS NULL OR NOT EXISTS(SELECT 1 FROM ActivityParticipants WHERE ActivityId=@id AND UserId=@uid AND CancelledAtUtc IS NULL)
-             OR EXISTS(SELECT 1 FROM ActivityAttendances WHERE ActivityId=@id) THROW 51000,'Seed: offline QA fixture no longer matches',1;
-            INSERT ActivityAttendances(ActivityId,UserId,FullName,AttendanceDate,Status,CheckedInAtUtc,CheckedInByUserId,CreatedAtUtc,RecognitionStatus,VerificationMethod,VerificationStatus,Version)
-            VALUES(@id,@uid,@name,CONVERT(date,SWITCHOFFSET(@now,'+07:00')),'Present',@now,@uid,@now,'NOT_REQUESTED','MANUAL_REVIEW','VERIFIED',NEWID());
-            SELECT (SELECT @id activityId,'VERIFIED' attendance FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            DECLARE @prefix nvarchar(60)=N'[QA Cuộc thi 20261224] ';
+            DECLARE @ids TABLE(Id int PRIMARY KEY);
+            INSERT @ids SELECT a.Id FROM Activities a JOIN ActivityContests c ON c.ActivityId=a.Id
+            WHERE a.Description=N'Hồ sơ kiểm thử triển khai chế độ điểm danh.' AND
+              ((a.Title=@prefix+N'Nộp bài trực tuyến' AND c.RequiresAttendance=0) OR
+               (a.Title=@prefix+N'Yêu cầu điểm danh' AND c.RequiresAttendance=1));
+            IF (SELECT COUNT(*) FROM @ids)<>2 THROW 51000,'Seed: QA archive selection did not match exactly two activities',1;
+            UPDATE a SET Status='Cancelled',PublicationStatus='CANCELLED',Version=NEWID(),UpdatedAtUtc=SYSUTCDATETIME()
+            FROM Activities a JOIN @ids t ON t.Id=a.Id;
+            SELECT (SELECT a.Id activityId,a.Status status FROM Activities a JOIN @ids t ON t.Id=a.Id FOR JSON PATH,ROOT('archivedFixtures'));
 
             '''
             result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
