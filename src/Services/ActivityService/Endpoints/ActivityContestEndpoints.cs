@@ -57,6 +57,7 @@ public static partial class ActivityContestEndpoints
             activityId,
             row.Enabled,
             row.Version,
+            row.RequiresAttendance,
             row.AttendancePoints,
             row.VerifiedActionPoints,
             row.MaxJudgePoints,
@@ -106,6 +107,8 @@ public static partial class ActivityContestEndpoints
             Require(row is { Enabled: true }, 409, "CONTEST_TYPE_LOCKED", "Contest status is declared in the activity application.");
             Require(row!.Version == input.ExpectedVersion, 409, "STALE_CONTEST", "Reload the current contest version.");
             Require(activity.StartTimeUtc > Now(http), 409, "CONTEST_RULES_LOCKED", "Rules and prizes are locked once the contest starts.");
+            Require(row.RequiresAttendance != false || input.AttendancePoints == 0,
+                400, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi này không tính điểm từ điểm danh.");
             row.AttendancePoints = input.AttendancePoints;
             row.VerifiedActionPoints = input.VerifiedActionPoints; row.MaxJudgePoints = input.MaxJudgePoints;
             row.PrizesJson = JsonSerializer.Serialize(ordered); row.Version = Guid.NewGuid();

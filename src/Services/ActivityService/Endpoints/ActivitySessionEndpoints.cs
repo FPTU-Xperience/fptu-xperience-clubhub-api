@@ -80,7 +80,8 @@ public static class ActivitySessionEndpoints
         var recorded = await db.ActivityAttendances.AsNoTracking().Where(x => x.ActivityId == activityId && x.SessionId != null)
             .Select(x => x.SessionId!.Value).Distinct().ToArrayAsync(cancellationToken);
         var now = Now(http);
-        var block = CreationBlock(activity);
+        var block = await NoContestAttendanceAsync(db, activityId, cancellationToken)
+            ? "CONTEST_ATTENDANCE_NOT_REQUIRED" : CreationBlock(activity);
         var activityGeofence = canManage ? await ApplicationGeofenceAsync(activityId, db, cancellationToken) : null;
         return Results.Ok(new
         {
@@ -99,6 +100,9 @@ public static class ActivitySessionEndpoints
             total = rows.Count
         });
     }
+
+    private static Task<bool> NoContestAttendanceAsync(ActivityDbContext db, int activityId, CancellationToken ct) =>
+        db.Set<ActivityContest>().AnyAsync(contest => contest.ActivityId == activityId && contest.RequiresAttendance == false, ct);
 
     internal static string? CreationBlock(ClubActivity activity)
     {
@@ -126,6 +130,8 @@ public static class ActivitySessionEndpoints
         return await ApiOperations.ExecuteAsync(http, db, request, async () =>
         {
             if (request.ExpectedVersion != activity.Version) return ApiOperations.Error(409, "STALE_VERSION", "Reload the activity.");
+            if (await NoContestAttendanceAsync(db, activityId, cancellationToken))
+                return ApiOperations.Error(409, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi này không yêu cầu điểm danh.");
             if (CreationBlock(activity) is not null)
                 return ApiOperations.Error(409, "ACTIVITY_NOT_PUBLISHED", "A scheduled activity published with an approved scoring source is required.");
             List<(DateTimeOffset Start, DateTimeOffset End)> occurrences = [];
