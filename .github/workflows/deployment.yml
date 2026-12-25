@@ -1,10 +1,10 @@
-name: Stage 1 HCM activity scenarios
+name: Remove media for six retired HCM demo clubs
 
 on:
   workflow_dispatch:
     inputs:
       inventory_demo:
-        description: Count accounts, clubs, assets and conflicting roster codes
+        description: Back up and remove only the 39 audited demo images
         type: boolean
         default: false
 
@@ -19,10 +19,10 @@ jobs:
   observe:
     if: github.ref == 'refs/heads/ops/launch-data-20261223'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 20
     environment: production
     steps:
-      - name: Read the campus inventory
+      - name: Verify SQL scope, back up and remove scoped R2 objects
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -32,36 +32,182 @@ jobs:
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 4m
+          command_timeout: 17m
           envs: INVENTORY_DEMO
           script: |
             set -eu
             python3 -B - <<'PY'
+            import datetime
+            import hashlib
+            import hmac
+            import datetime
+            import hashlib
+            import hmac
             import json
-            import collections
             import os
-            import platform
-            import shutil
+            import re
             import subprocess
-            import time
+            import tempfile
+            from pathlib import Path
+            from urllib.error import HTTPError
+            from urllib.parse import urlsplit
+            from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-            def run(*args, **kwargs):
-                return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
 
-            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            query=r'''
-            USE ClubReportHub_Activity;
+            PUBLIC_ORIGIN = "https://pub-3092f35e8d664b8caf203e269232769a.r2.dev"
+            KEYS = ["campus/hcm/activity-261223/004-d261201-han-keep-cover.webp","campus/hcm/activity-261223/004-d261201-han-keep-detail.webp","campus/hcm/activity-261223/004-d261201-han-keep-scene.webp","campus/hcm/activity-261223/005-d261201-han-pause-cover.webp","campus/hcm/activity-261223/005-d261201-han-pause-detail.webp","campus/hcm/activity-261223/005-d261201-han-pause-scene.webp","campus/hcm/activity-261223/006-d261201-han-vice-cover.webp","campus/hcm/activity-261223/006-d261201-han-vice-detail.webp","campus/hcm/activity-261223/006-d261201-han-vice-scene.webp","campus/hcm/activity-261223/007-d261201-hcm-keep-cover.webp","campus/hcm/activity-261223/007-d261201-hcm-keep-detail.webp","campus/hcm/activity-261223/007-d261201-hcm-keep-scene.webp","campus/hcm/activity-261223/008-d261201-hcm-pause-cover.webp","campus/hcm/activity-261223/008-d261201-hcm-pause-detail.webp","campus/hcm/activity-261223/008-d261201-hcm-pause-scene.webp","campus/hcm/activity-261223/009-d261201-hcm-vice-cover.webp","campus/hcm/activity-261223/009-d261201-hcm-vice-detail.webp","campus/hcm/activity-261223/009-d261201-hcm-vice-scene.webp","campus/hcm/activity-261223/original-2254-cover.webp","campus/hcm/activity-261223/original-2254-detail.webp","campus/hcm/activity-261223/original-2254-scene.webp","campus/hcm/activity-261223/original-2255-cover.webp","campus/hcm/activity-261223/original-2255-detail.webp","campus/hcm/activity-261223/original-2255-scene.webp","campus/hcm/activity-261223/original-2256-cover.webp","campus/hcm/activity-261223/original-2256-detail.webp","campus/hcm/activity-261223/original-2256-scene.webp","campus/hcm/launch-261223/keep.webp","campus/hcm/launch-261223/keep-avatar.webp","campus/hcm/launch-261223/pause.webp","campus/hcm/launch-261223/pause-avatar.webp","campus/hcm/launch-261223/vice.webp","campus/hcm/launch-261223/vice-avatar.webp","campus/hcm/stage1-261223/d261201-han-keep.webp","campus/hcm/stage1-261223/d261201-han-keep-avatar.webp","campus/hcm/stage1-261223/d261201-han-pause.webp","campus/hcm/stage1-261223/d261201-han-pause-avatar.webp","campus/hcm/stage1-261223/d261201-han-vice.webp","campus/hcm/stage1-261223/d261201-han-vice-avatar.webp"]
+
+
+            def run(*command, input=None):
+                return subprocess.run(command, input=input, text=True, capture_output=True, timeout=30)
+
+
+            def verify_database():
+                if len(KEYS) != 39 or len(set(KEYS)) != 39 or any(
+                    not re.fullmatch(r"campus/hcm/(activity-261223|stage1-261223|launch-261223)/[a-z0-9-]+\.webp", key)
+                    for key in KEYS
+                ):
+                    raise RuntimeError("Unexpected media allowlist")
+                values = ",".join("(N'" + key + "')" for key in KEYS)
+                sql = f"""
             SET NOCOUNT ON;
-            SELECT (SELECT MigrationId migration, ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
-            FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT a.Id activityId,a.Status status,a.PublicationStatus publication,c.RequiresAttendance requiresAttendance
-            FROM dbo.Activities a JOIN dbo.ActivityContests c ON c.ActivityId=a.Id
-            WHERE a.Id IN (2523,2524) AND a.Title LIKE N'[[]QA Cuộc thi 20261224] %' ORDER BY a.Id FOR JSON PATH,ROOT('verifiedFixtures'));
-            '''
-            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
-            if result.returncode:raise SystemExit(1)
+            SET LOCK_TIMEOUT 5000;
+            DECLARE @Files TABLE (StorageKey nvarchar(160) PRIMARY KEY);
+            INSERT @Files VALUES {values};
+            IF EXISTS (SELECT 1 FROM ClubReportHub_Club.dbo.Clubs WHERE Id BETWEEN 1084 AND 1089)
+                OR EXISTS (SELECT 1 FROM ClubReportHub_Activity.dbo.Activities
+                    WHERE ClubId BETWEEN 1084 AND 1089 OR Id IN (2254,2255,2256,2454,2455,2478,2479,2480,2481))
+                THROW 51000, 'Database cleanup is not committed.', 1;
+            IF EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Club.dbo.Clubs c
+                    ON CHARINDEX(f.StorageKey, CONCAT_WS(N' ',c.LogoUrl,c.CoverImageUrl,c.Description,c.Rules,c.MajorEvents))>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Club.dbo.ClubCreationApplications c
+                    ON CHARINDEX(f.StorageKey, CONCAT_WS(N' ',c.LogoUrl,c.Description,c.MajorEvents))>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Activity.dbo.Activities a
+                    ON CHARINDEX(f.StorageKey, CONCAT_WS(N' ',a.CoverImageUrl,a.Description))>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Activity.dbo.ActivityResource a ON CHARINDEX(f.StorageKey,a.Url)>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Activity.dbo.ActivityApplication a ON CHARINDEX(f.StorageKey,a.ContentJson)>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Activity.dbo.EditorialContent a ON CHARINDEX(f.StorageKey,a.Body)>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Activity.dbo.EditorialFiles a ON a.StorageKey=f.StorageKey)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Auth.dbo.UserProfiles p
+                    ON CHARINDEX(f.StorageKey, CONCAT_WS(N' ',p.AvatarUrl,p.CoverImageUrl,p.About))>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Auth.dbo.PublicMediaIntents m
+                    ON CHARINDEX(f.StorageKey, CONCAT_WS(N' ',m.[Key],m.PublicUrl,m.VerifiedUrl))>0)
+                OR EXISTS (SELECT 1 FROM @Files f JOIN ClubReportHub_Admin.dbo.ClubCosmeticDefinitions d ON CHARINDEX(f.StorageKey,d.DefinitionJson)>0)
+                THROW 51000, 'A media object is still referenced.', 1;
+            SELECT (SELECT 39 allowedObjects,
+                (SELECT TOP(1) Status FROM ClubReportHub_Club.dbo.OutboxMessages
+                    WHERE EventType=N'recommendation.source.changed' ORDER BY OccurredAtUtc DESC) recommendationRefresh
+                FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            """
+                result = run(
+                    "docker", "exec", "-i", "clubreporthub-sqlserver", "sh", "-c",
+                    'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',
+                    input=sql,
+                )
+                if result.returncode != 0:
+                    message = (
+                        "A media object is still referenced." if "still referenced" in result.stdout
+                        else "Scoped database verification failed."
+                    )
+                    raise RuntimeError(message)
+                summary = json.loads(next(line.strip() for line in result.stdout.splitlines() if line.lstrip().startswith("{")))
+                if summary.get("allowedObjects") != 39:
+                    raise RuntimeError("Missing scope verification")
+                print(json.dumps(summary), flush=True)
+
+
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+
+
+            def request_object(method, key, env):
+                host = urlsplit(env["Media__R2__Endpoint"]).netloc
+                bucket = env["Media__R2__Bucket"]
+                if (
+                    env["Media__R2__PublicOrigin"].rstrip("/") != PUBLIC_ORIGIN
+                    or not re.fullmatch(r"[a-z0-9]+(?:\.[a-z]+)?\.r2\.cloudflarestorage\.com", host)
+                    or not re.fullmatch(r"[a-zA-Z0-9.-]+", bucket)
+                ):
+                    raise RuntimeError("Unexpected bucket")
+                path = "/" + bucket + "/" + key
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                scope = stamp[:8] + "/auto/s3/aws4_request"
+                digest = hashlib.sha256(b"").hexdigest()
+                headers = {"host": host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
+                names = ";".join(sorted(headers))
+                canonical_headers = "".join(name + ":" + headers[name] + "\n" for name in sorted(headers))
+                canonical = "\n".join((method, path, "", canonical_headers, names, digest))
+                message = "\n".join(("AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()))
+                signing_key = ("AWS4" + env["Media__R2__SecretAccessKey"]).encode()
+                for part in scope.split("/"):
+                    signing_key = hmac.digest(signing_key, part.encode(), "sha256")
+                signature = hmac.new(signing_key, message.encode(), "sha256").hexdigest()
+                headers["Authorization"] = (
+                    f"AWS4-HMAC-SHA256 Credential={env['Media__R2__AccessKeyId']}/{scope}, "
+                    f"SignedHeaders={names}, Signature={signature}"
+                )
+                try:
+                    with build_opener(NoRedirect).open(Request("https://" + host + path, headers=headers, method=method), timeout=15) as response:
+                        return response.status, response.headers.get("ETag"), response.read(10 * 1024 * 1024 + 1) if method == "GET" else b""
+                except HTTPError as error:
+                    return error.code, None, b""
+
+
+            def main():
+                if os.environ.get("INVENTORY_DEMO") != "true":
+                    raise RuntimeError("Explicit workflow dispatch input required")
+                verify_database()
+                config = run("docker", "inspect", "--format", "{{json .Config.Env}}", "clubreporthub-auth")
+                if config.returncode != 0:
+                    raise RuntimeError("Media service is unavailable")
+                env = dict(item.split("=", 1) for item in json.loads(config.stdout) if "=" in item)
+
+                os.umask(0o077)
+                backup = Path(tempfile.mkdtemp(prefix="demo-clubs-1084-1089-r2-", dir="/var/backups"))
+                saved = {}
+                absent = []
+                for key in KEYS:
+                    status, etag, body = request_object("GET", key, env)
+                    if status == 404:
+                        absent.append(key)
+                        continue
+                    if status != 200 or not etag or len(body) > 10 * 1024 * 1024 or body[8:12] != b"WEBP":
+                        raise RuntimeError(f"R2 backup did not complete (HTTP {status})")
+                    destination = backup / key
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(body)
+                    saved[key] = {"etag": etag, "sha256": hashlib.sha256(body).hexdigest()}
+                (backup / "manifest.json").write_text(json.dumps({"saved": saved, "absent": absent}, indent=2), encoding="utf-8")
+                print(json.dumps({"objectsBackedUp": len(saved), "alreadyAbsent": len(absent), "backup": str(backup)}), flush=True)
+
+                verify_database()
+                for key, info in saved.items():
+                    status, etag, _ = request_object("HEAD", key, env)
+                    if status != 200 or etag != info["etag"]:
+                        raise RuntimeError("An R2 object changed after backup")
+                deleted = 0
+                failures = []
+                for key in saved:
+                    status, _, _ = request_object("DELETE", key, env)
+                    if status in (200, 204, 404):
+                        deleted += 1
+                    else:
+                        failures.append({"key": key, "status": status})
+                remaining = []
+                for key in KEYS:
+                    status, _, _ = request_object("HEAD", key, env)
+                    if status != 404:
+                        remaining.append({"key": key, "status": status})
+                print(json.dumps({"deletedObjects": deleted, "verifiedAbsent": len(KEYS) - len(remaining), "failures": failures,
+                                  "remaining": remaining}), flush=True)
+                if failures or remaining:
+                    raise SystemExit(1)
+
+
+            try:
+                main()
+            except Exception as error:
+                print(json.dumps({"error": str(error) if isinstance(error, RuntimeError) else type(error).__name__}), flush=True)
+                raise SystemExit(1)
             PY
