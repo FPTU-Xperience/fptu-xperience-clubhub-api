@@ -345,6 +345,7 @@ public static class ActivityApplicationEndpoints
                         ActivityId = activity.Id,
                         Enabled = true,
                         RequiresAttendance = content.ContestRequiresAttendance,
+                        SubmissionUrl = content.ContestSubmissionUrl,
                         UpdatedBy = row.CreatedBy,
                         UpdatedAt = Now(http)
                     });

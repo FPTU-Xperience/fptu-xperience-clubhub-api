@@ -115,6 +115,7 @@ internal static class ActivityActionHelpers
         Title = value.Title?.Trim() ?? "",
         Description = value.Description?.Trim() ?? "",
         Objective = value.Objective?.Trim() ?? "",
+        ContestSubmissionUrl = string.IsNullOrWhiteSpace(value.ContestSubmissionUrl) ? null : value.ContestSubmissionUrl.Trim(),
         Location = value is { IsContest: true, ContestRequiresAttendance: false } ? "Trực tuyến" : string.IsNullOrWhiteSpace(value.Location) && value.MapPoint is { } point
             ? FormattableString.Invariant($"Tọa độ · {point.Latitude:F6}, {point.Longitude:F6}")
             : value.Location?.Trim() ?? "",
@@ -129,6 +130,12 @@ internal static class ActivityActionHelpers
     {
         Require(value.ContestRequiresAttendance is null || value.IsContest == true,
             400, "INVALID_CONTEST_ATTENDANCE", "Chỉ chọn yêu cầu điểm danh cho cuộc thi.");
+        Require(value.ContestSubmissionUrl is null || (value.IsContest == true
+            && value.ContestSubmissionUrl.Length <= 1000
+            && Uri.TryCreate(value.ContestSubmissionUrl, UriKind.Absolute, out var submission)
+            && submission.Scheme == Uri.UriSchemeHttps && submission.Host.Length > 0 && submission.UserInfo.Length == 0
+            && submission.IsWellFormedOriginalString()),
+            400, "INVALID_CONTEST_SUBMISSION_URL", "Nhập liên kết nộp bài HTTPS hợp lệ, tối đa 1.000 ký tự.");
         var onlineContest = value is { IsContest: true, ContestRequiresAttendance: false };
         if (onlineContest)
             Require(value.MapPoint is null && value.VenueIds is not { Length: > 0 }
@@ -299,6 +306,7 @@ internal static class ActivityActionHelpers
             content.ActivityType,
             content.IsContest,
             content.ContestRequiresAttendance,
+            content.ContestSubmissionUrl,
             activityTypeLabel = content.ActivityType is { } type ? RadarPillars.GetVietnameseName(type) : null,
             content.Description,
             content.Objective,

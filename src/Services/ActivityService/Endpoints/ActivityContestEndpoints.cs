@@ -47,6 +47,11 @@ public static partial class ActivityContestEndpoints
                 canConfigure = false
             });
         var standings = await ActivityContestStandings.Read(db, row, ct);
+        var now = Now(http);
+        var canSubmitEntry = row.SubmissionUrl is not null
+            && scope.Activity.PublicationStatus == "PUBLISHED"
+            && scope.Activity.StartTimeUtc <= now && SubmissionOpen(scope.Activity, row, now)
+            && standings.Any(entry => entry.UserId == http.User.GetUserId());
         var pending = row.VerifiedActionPoints > 0 ? await db.Set<ActivityActionCompletion>()
             .CountAsync(x => x.ActivityId == activityId && x.Status == "PENDING", ct) : 0;
         var prizes = JsonSerializer.Deserialize<ContestPrize[]>(row.PrizesJson) ?? [];
@@ -58,6 +63,9 @@ public static partial class ActivityContestEndpoints
             row.Enabled,
             row.Version,
             row.RequiresAttendance,
+            hasSubmissionLink = row.SubmissionUrl is not null,
+            canSubmitEntry,
+            submissionUrl = canSubmitEntry || canManage ? row.SubmissionUrl : null,
             row.AttendancePoints,
             row.VerifiedActionPoints,
             row.MaxJudgePoints,

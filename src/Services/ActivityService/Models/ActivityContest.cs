@@ -9,6 +9,7 @@ public sealed class ActivityContest
     public Guid Version { get; set; } = Guid.NewGuid();
     public bool Enabled { get; set; }
     public bool? RequiresAttendance { get; set; }
+    public string? SubmissionUrl { get; set; }
     public decimal AttendancePoints { get; set; }
     public decimal VerifiedActionPoints { get; set; }
     public decimal MaxJudgePoints { get; set; } = 1000;
@@ -42,6 +43,7 @@ public static class ActivityContestModel
         {
             e.ToTable("ActivityContests");
             e.HasKey(x => x.ActivityId); e.Property(x => x.Version).IsConcurrencyToken();
+            e.Property(x => x.SubmissionUrl).HasMaxLength(1000);
             e.Property(x => x.AttendancePoints).HasPrecision(18, 4);
             e.Property(x => x.VerifiedActionPoints).HasPrecision(18, 4);
             e.Property(x => x.MaxJudgePoints).HasPrecision(18, 4);
