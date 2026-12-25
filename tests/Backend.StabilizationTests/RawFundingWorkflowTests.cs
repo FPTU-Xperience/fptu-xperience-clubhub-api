@@ -79,7 +79,7 @@ public sealed class RawFundingWorkflowTests
         var reservation = await f.Reserve(staff, 100);
         var id = reservation.GetProperty("id").GetGuid();
         var path = $"/api/v1/raw-funding/reservations/{id}";
-        const string fund = "/api/v1/raw-funding/1";
+        const string fund = "/api/v1/raw-funding/0";
         var initialBalance = await staff.GetFromJsonAsync<JsonElement>(fund + "?semesterId=FA2026");
         var initialVersion = initialBalance.GetProperty("version").GetGuid();
         f.Source = f.Source with
@@ -145,7 +145,7 @@ public sealed class RawFundingWorkflowTests
         var reserved = await f.Reserve(staff, 50); var id = reserved.GetProperty("id").GetGuid(); f.ClubActive = false;
         var balance = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
         Assert.False(balance.GetProperty("capabilities").GetProperty("canGrant").GetBoolean());
-        Assert.Equal(HttpStatusCode.Forbidden, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = balance.GetProperty("version").GetGuid(), amount = 10, reason = "Cannot add funding to inactive organizations" }, "inactive-grant")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = balance.GetProperty("version").GetGuid(), amount = 10, reason = "Cannot add funding directly to a club" }, "inactive-grant")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Send(staff, $"/api/v1/raw-funding/reservations/{id}/reconcile", new { expectedVersion = await f.Version(id), reason = "Recover the abandoned opening after club pause" }, "inactive-recovery")).StatusCode);
         f.ClubActive = true;
         Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/internal/experience/raw-funding/reserve", new ReserveRawFundingRequest(f.Source.SourceKey, f.Source.Version), "reserve", true)).StatusCode);
@@ -176,7 +176,7 @@ public sealed class RawFundingWorkflowTests
     {
         await using var f = await Fixture.Create(sql: true); using var first = f.Client(202); using var second = f.Client(202);
         var grant = new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Concurrent allocation from the same account version" };
-        var responses = await Task.WhenAll(Send(first, "/api/v1/raw-funding/1/grants", grant, "grant-first"), Send(second, "/api/v1/raw-funding/1/grants", grant, "grant-second"));
+        var responses = await Task.WhenAll(Send(first, "/api/v1/raw-funding/0/grants", grant, "grant-first"), Send(second, "/api/v1/raw-funding/0/grants", grant, "grant-second"));
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.OK); Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
         await f.Db(async db =>
         {
@@ -207,24 +207,21 @@ public sealed class RawFundingWorkflowTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GateTwoSettlesEveryCandidateAtomicallyAndReplaysWithoutDuplicateXpOrRawDebits(bool sharedPool)
+    public async Task GateTwoSettlesEveryCandidateAtomicallyAndReplaysWithoutDuplicateXpOrRawDebits(bool seededPool)
     {
         await using var f = await Fixture.Create(); using var staff = f.Client(202);
-        var reservation = await f.Reserve(staff, 50, sharedPool);
-        Assert.Equal(sharedPool ? 0 : 1, reservation.GetProperty("clubId").GetInt32());
-        if (sharedPool)
-        {
-            var clubView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
-            var campusView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/0?semesterId=FA2026");
-            Assert.Equal("CAMPUS_SHARED", clubView.GetProperty("poolScope").GetString());
-            Assert.Equal(0, clubView.GetProperty("reservations").GetArrayLength());
-            Assert.False(clubView.GetProperty("capabilities").GetProperty("canGrant").GetBoolean());
-            Assert.Single(campusView.GetProperty("reservations").EnumerateArray());
-            Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/v1/raw-funding/1/grants", new
-            { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Reject a direct grant to a club in a shared term" }, "blocked-club-grant")).StatusCode);
-            Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, $"/api/v1/raw-funding/reservations/{reservation.GetProperty("id").GetGuid()}/settle", new
-            { expectedVersion = await f.Version(reservation.GetProperty("id").GetGuid()), reason = "Closing report is still awaiting approval" }, "unapproved-closing")).StatusCode);
-        }
+        var reservation = await f.Reserve(staff, 50, seededPool);
+        Assert.Equal(0, reservation.GetProperty("clubId").GetInt32());
+        var clubView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
+        var campusView = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/0?semesterId=FA2026");
+        Assert.Equal("CAMPUS_SHARED", clubView.GetProperty("poolScope").GetString());
+        Assert.Equal(0, clubView.GetProperty("reservations").GetArrayLength());
+        Assert.False(clubView.GetProperty("capabilities").GetProperty("canGrant").GetBoolean());
+        Assert.Single(campusView.GetProperty("reservations").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, "/api/v1/raw-funding/1/grants", new
+        { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Reject a direct grant to a club in a shared term" }, "blocked-club-grant")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(staff, $"/api/v1/raw-funding/reservations/{reservation.GetProperty("id").GetGuid()}/settle", new
+        { expectedVersion = await f.Version(reservation.GetProperty("id").GetGuid()), reason = "Closing report is still awaiting approval" }, "unapproved-closing")).StatusCode);
         await f.Candidates(reservation.GetProperty("id").GetGuid());
         var detail = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/reservations/" + reservation.GetProperty("id").GetGuid());
         Assert.True(detail.GetProperty("canSettle").GetBoolean());
@@ -238,7 +235,7 @@ public sealed class RawFundingWorkflowTests
         await f.Db(async db =>
         {
             var account = await db.Set<RawFundingAccount>().SingleAsync();
-            Assert.Equal(sharedPool ? 0 : 1, account.ClubId);
+            Assert.Equal(0, account.ClubId);
             Assert.Equal(100, account.Granted); Assert.Equal(60, account.Available); Assert.Equal(0, account.Reserved); Assert.Equal(40, account.Spent);
             Assert.Equal(2, await db.ExperienceLedgerEffects.CountAsync());
             Assert.Equal(40m, (await db.ExperienceLedgerEffects.Select(x => x.Amount).ToArrayAsync()).Sum());
@@ -255,7 +252,7 @@ public sealed class RawFundingWorkflowTests
         await using var f = await Fixture.Create(); using var staff = f.Client(202);
         var reservation = await f.Reserve(staff, 15); var id = reservation.GetProperty("id").GetGuid();
         await f.Candidates(id);
-        var balance = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/1?semesterId=FA2026");
+        var balance = await staff.GetFromJsonAsync<JsonElement>("/api/v1/raw-funding/0?semesterId=FA2026");
         var version = await f.Version(id);
         var body = new { expectedVersion = version, expectedAccountVersion = balance.GetProperty("version").GetGuid(), amount = 30, reason = "Independent approval of the verified closing budget shortfall" };
         var path = $"/api/v1/raw-funding/reservations/{id}/increase-budget";
@@ -326,13 +323,13 @@ public sealed class RawFundingWorkflowTests
     public async Task FundingEnforcesCampusLiveAccountInternalAuthorityAndImmutableReconciliation()
     {
         await using var f = await Fixture.Create(); using var staff = f.Client(202); using var foreign = f.Client(203); using var student = f.Client(100);
-        var grant = new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Campus grant for the active semester" };
-        Assert.Equal(HttpStatusCode.Forbidden, (await Send(foreign, "/api/v1/raw-funding/1/grants", grant, "foreign-grant")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Send(student, "/api/v1/raw-funding/1/grants", grant, "student-grant")).StatusCode);
+        var grant = new { semesterId = "FA2026", campus = "HAN", expectedVersion = Guid.Empty, amount = 100, reason = "Campus grant for the active semester" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(foreign, "/api/v1/raw-funding/0/grants", grant, "foreign-grant")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(student, "/api/v1/raw-funding/0/grants", grant, "student-grant")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send(staff, "/api/internal/experience/raw-funding/reserve", new ReserveRawFundingRequest("APPLICATION:7", "2:original"), "no-internal-token")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/1/grants", grant, "grant-once")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/0/grants", grant, "grant-once")).StatusCode);
         f.StaffLocked = true;
-        Assert.Equal(HttpStatusCode.Forbidden, (await Send(staff, "/api/v1/raw-funding/1/grants", grant, "grant-once")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(staff, "/api/v1/raw-funding/0/grants", grant, "grant-once")).StatusCode);
         f.StaffLocked = false;
         await f.Db(async db =>
         {
@@ -340,7 +337,7 @@ public sealed class RawFundingWorkflowTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
         });
         await f.Db(async db => { (await db.Set<RawFundingAccount>().SingleAsync()).Available = 99; await db.SaveChangesAsync(); });
-        var read = await staff.GetAsync("/api/v1/raw-funding/1?semesterId=FA2026"); Assert.Equal(HttpStatusCode.ServiceUnavailable, read.StatusCode);
+        var read = await staff.GetAsync("/api/v1/raw-funding/0?semesterId=FA2026"); Assert.Equal(HttpStatusCode.ServiceUnavailable, read.StatusCode);
         Assert.Contains("RAW_RECONCILIATION_REQUIRED", await read.Content.ReadAsStringAsync());
     }
 
@@ -415,9 +412,9 @@ public sealed class RawFundingWorkflowTests
                 new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256));
             var client = app.GetTestClient(); client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(token)); return client;
         }
-        internal async Task<JsonElement> Reserve(HttpClient staff, decimal budget, bool sharedPool = false)
+        internal async Task<JsonElement> Reserve(HttpClient staff, decimal budget, bool seededPool = false)
         {
-            if (sharedPool)
+            if (seededPool)
             {
                 await Db(async db =>
                 {
@@ -429,7 +426,7 @@ public sealed class RawFundingWorkflowTests
                 });
             }
             else
-                Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/1/grants", new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Semester raw-point grant" }, "grant")).StatusCode);
+                Assert.Equal(HttpStatusCode.OK, (await Send(staff, "/api/v1/raw-funding/0/grants", new { semesterId = "FA2026", expectedVersion = Guid.Empty, amount = 100, reason = "Semester raw-point grant" }, "grant")).StatusCode);
             Source = Source with { Budget = budget };
             var response = await Send(staff, "/api/internal/experience/raw-funding/reserve", new ReserveRawFundingRequest(Source.SourceKey, Source.Version), "reserve", true);
             Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync()); return await response.Content.ReadFromJsonAsync<JsonElement>();

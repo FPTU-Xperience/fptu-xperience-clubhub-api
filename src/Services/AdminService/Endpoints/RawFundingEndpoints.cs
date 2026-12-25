@@ -27,11 +27,6 @@ public static class RawFundingEndpoints
 
     private sealed record Scope(string Campus, InternalUserProfile Actor, bool Reviewer, bool OrganizationActive);
 
-    // The opening transfer selects the shared pool without reinterpreting historical grants.
-    private static Task<bool> UsesCampusPool(AdminDbContext db, string campus, string semester, CancellationToken ct) =>
-        db.Set<RawFundingEntry>().AnyAsync(x => x.ClubId == 0 && x.CampusCode == campus && x.SemesterId == semester
-            && x.Kind == "POOL_TRANSFER_IN", ct);
-
     private static bool CampusPreparation(int clubId, string campus, Semester semester, HttpContext http)
     {
         var clock = http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
@@ -82,10 +77,8 @@ public static class RawFundingEndpoints
     private static async Task<IResult> Read(int clubId, string semesterId, string? campus, int? page, AdminDbContext db, HttpContext http, CancellationToken ct)
     {
         var scope = await Access(clubId, campus, http, ct); var semester = await Semester(db, semesterId, ct);
-        var shared = await UsesCampusPool(db, scope.Campus, semester.SemesterCode, ct);
-        var accountClubId = shared ? 0 : clubId;
-        var canReadLedger = accountClubId == clubId;
-        var account = await db.Set<RawFundingAccount>().AsNoTracking().SingleOrDefaultAsync(x => x.ClubId == accountClubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode, ct);
+        var canReadLedger = clubId == 0;
+        var account = await db.Set<RawFundingAccount>().AsNoTracking().SingleOrDefaultAsync(x => x.ClubId == 0 && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode, ct);
         if (account is not null) await Reconcile(db, account, ct);
         var current = page ?? 1; Require(current is >= 1 and <= 100000, "INVALID_PAGINATION", "Use page 1–100000.", 400);
         var query = db.Set<RawFundingEntry>().AsNoTracking().Where(x => canReadLedger && x.ClubId == clubId && x.CampusCode == scope.Campus && x.SemesterId == semester.SemesterCode);
@@ -98,7 +91,7 @@ public static class RawFundingEndpoints
         return Results.Ok(new
         {
             clubId, scope.Campus, semesterId = semester.SemesterCode, version = canReadLedger ? account?.Version ?? Guid.Empty : Guid.Empty,
-            poolScope = shared ? "CAMPUS_SHARED" : clubId == 0 ? "CAMPUS_ACTIVITIES" : "CLUB",
+            poolScope = "CAMPUS_SHARED",
             granted = account?.Granted ?? 0, available = account?.Available ?? 0, reserved = account?.Reserved ?? 0, spent = account?.Spent ?? 0,
             entries = entries.Select(x => new { x.Id, x.Kind, x.GrantedDelta, x.AvailableDelta, x.ReservedDelta, x.SpentDelta, x.ReservationId, x.ContributionId, x.ExperienceEffectId, x.ActorId, x.RecordedAt, x.Reason }),
             reservations = reservations.Select(x => new { x.Id, x.SourceKey, x.SourceVersion, x.ActivityId, x.PolicyVersion, x.Budget, x.Spent, x.Status, x.Version, x.ReservedAt }),
@@ -114,6 +107,8 @@ public static class RawFundingEndpoints
     {
         var scope = await Access(clubId, input.Campus, http, ct);
         Require(scope.Reviewer, "RAW_GRANT_DENIED", "Only campus staff may grant raw points.", 403);
+        Require(clubId == 0, "CAMPUS_RAW_POOL_REQUIRED",
+            "Cấp điểm vào quỹ chung của cơ sở. CTSV phân bổ điểm khi duyệt từng hoạt động.");
         Require(input.Amount is > 0 and <= 1_000_000_000 && decimal.Round(input.Amount, 4) == input.Amount && input.Reason?.Trim().Length is >= 5 and <= 1000,
             "INVALID_RAW_GRANT", "Provide a positive four-decimal raw grant and a reason of 5–1000 characters.", 400);
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
@@ -122,8 +117,6 @@ public static class RawFundingEndpoints
             var preparing = CampusPreparation(clubId, current.Campus, semester, http);
             Require(current.Reviewer && current.OrganizationActive && (semester.IsActive || preparing), "RAW_GRANT_DENIED",
                 "Cấp quỹ trong kỳ đang hoạt động hoặc chuẩn bị quỹ tổng trong giai đoạn chuyển kỳ.", 403);
-            Require(clubId == 0 || !await UsesCampusPool(db, current.Campus, semester.SemesterCode, ct),
-                "CAMPUS_RAW_POOL_REQUIRED", "Cấp quỹ điểm vào quỹ tổng campus. CTSV phân bổ khi duyệt từng hoạt động.");
             var account = await db.Set<RawFundingAccount>().SingleOrDefaultAsync(x => x.ClubId == clubId && x.CampusCode == current.Campus && x.SemesterId == semester.SemesterCode, ct);
             Require(input.ExpectedVersion == (account?.Version ?? Guid.Empty), "STALE_RAW_ACCOUNT", "Reload the current raw funding balance.");
             var kind = preparing && account is null ? "POOL_TRANSFER_IN" : "GRANT";
@@ -151,8 +144,7 @@ public static class RawFundingEndpoints
         {
             var policy = await VerifiedExperienceService.PolicyAsync(db, proof.PolicyVersion!.Value, proof.SemesterId, configuration["Experience:Environment"] ?? "PROJECT", ct);
             Require(policy is { Scope: "PERIOD" }, "RAW_POLICY_REQUIRED", "Use the approved period policy for this exact semester and environment.");
-            var accountClubId = await UsesCampusPool(db, proof.CampusCode, proof.SemesterId, ct) ? 0 : proof.ClubId;
-            var row = await Reserve(db, accountClubId, proof.CampusCode, proof.SemesterId, proof.SourceKey, proof.Version, proof.PolicyVersion.Value, proof.Budget!.Value, scope.Actor.Id, ct);
+            var row = await Reserve(db, 0, proof.CampusCode, proof.SemesterId, proof.SourceKey, proof.Version, proof.PolicyVersion.Value, proof.Budget!.Value, scope.Actor.Id, ct);
             return Results.Ok(new RawFundingReceipt(row.Id, row.ClubId, row.CampusCode, row.SemesterId, row.SourceKey, row.SourceVersion, row.PolicyVersion, row.Budget, row.Status));
         }, ct);
     }
@@ -206,7 +198,7 @@ public static class RawFundingEndpoints
         var missing = eligibleKeys.Count(key => !receivedKeys.Contains(key));
         return Results.Ok(new
         {
-            row.Id, row.Version, row.Status, row.Budget, row.Spent, row.PolicyVersion,
+            row.Id, row.Version, row.Status, row.Budget, row.Spent, row.PolicyVersion, row.SourceKey, row.CampusCode,
             activityId, closingApproved = proof?.ClosingApproved == true, pendingCandidateMessages = missing,
             canSettle = row.Status == "RESERVED" && proof?.ClosingApproved == true && missing == 0 && rows.All(x => x.UserId != scope.Actor.Id),
             candidates = rows.Select(x =>

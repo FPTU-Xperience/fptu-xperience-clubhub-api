@@ -298,7 +298,10 @@ public static class ActivityApplicationEndpoints
                 {
                     funding = await http.RequestServices.GetRequiredService<ActivityService.Services.RawFundingClient>()
                         .Reserve($"APPLICATION:{row.Id}", ActivityFundingSourceEndpoints.SourceVersion(row), http, ct);
-                    Require(funding.ClubId == row.ClubId && funding.SemesterId == row.SemesterId && funding.PolicyVersion == content.PolicyVersion && funding.Budget == content.RawBudget,
+                    // A prior request can replay a receipt issued before its reservation moved to the campus pool.
+                    Require((funding.ClubId == 0 || funding.ClubId == row.ClubId)
+                        && funding.CampusCode == row.CampusCode && funding.SemesterId == row.SemesterId
+                        && funding.PolicyVersion == content.PolicyVersion && funding.Budget == content.RawBudget,
                         502, "INVALID_RAW_RECEIPT", "The reservation must match the approved opening plan.");
                     fundingPolicy = await http.RequestServices.GetRequiredService<ExperienceAuthorityClient>().ResolvePolicyAsync(row.SemesterId, funding.PolicyVersion, http, ct);
                     Require(fundingPolicy is { ApprovalStatus: "APPROVED" }, 409, "SCORE_POLICY_UNAPPROVED", "The funded opening plan requires its approved scoring policy.");

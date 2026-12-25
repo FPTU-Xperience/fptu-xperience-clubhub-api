@@ -929,6 +929,51 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
+    public async Task Application_ApprovalUsesCampusFundingAndChecksReceiptCampus()
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        using var reviewer = f.Client(202);
+        var created = await Send(manager, HttpMethod.Post, "/api/activity-applications", Payload(), "shared-fund-draft");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await Json(created)).GetProperty("id").GetInt32();
+        var path = $"/api/activity-applications/{id}";
+        var submitted = await Send(manager, HttpMethod.Post, path + "/submit", new { expectedVersion = 1 }, "shared-fund-submit");
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        await f.WithDb(async db =>
+        {
+            var row = await db.Set<ActivityApplication>().SingleAsync();
+            var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, ActivityActionHelpers.Json)!;
+            row.ContentJson = JsonSerializer.Serialize(content with
+            {
+                RawBudget = 50,
+                PolicyVersion = CampusPolicyVersion,
+                FundingAttributes = new("T1", "Participant", "Club", "None", [new("Academic", 1m)])
+            }, ActivityActionHelpers.Json);
+            await db.SaveChangesAsync();
+        });
+        var receiptId = Guid.NewGuid();
+        f.FundingReceipt = request => new(receiptId, 0, "HCM", "FA2026",
+            request.SourceKey, request.ExpectedSourceVersion, CampusPolicyVersion, 50, "RESERVED");
+        var decision = new { expectedVersion = 2, decision = "APPROVED" };
+        var denied = await Send(reviewer, HttpMethod.Post, path + "/review", decision, "foreign-funding-receipt");
+        Assert.Equal(HttpStatusCode.BadGateway, denied.StatusCode);
+        await f.WithDb(async db => Assert.False(await db.Activities.AnyAsync()));
+
+        var previous = f.FundingReceipt;
+        f.FundingReceipt = request => previous(request) with { CampusCode = "HN" };
+        var approved = await Send(reviewer, HttpMethod.Post, path + "/review", decision, "campus-funding-receipt");
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        await f.WithDb(async db =>
+        {
+            var row = await db.Activities.SingleAsync();
+            Assert.Equal(1, row.ClubId);
+            Assert.Equal(receiptId, row.FundingReservationId);
+            Assert.Equal(50, row.RawBudget);
+        });
+    }
+
+    [Fact]
     public async Task Application_DraftSubmitRevisionReviewPreservesHistoryAndCreatesOneUnpublishedActivityWithoutPoints()
     {
         await using var f = await Fixture.Create();
@@ -1723,6 +1768,7 @@ public sealed partial class ActivityActionContractTests
         internal bool ApplicantEligible { get; set; } = true;
         internal bool IncludeManagerInStaffingRoster { get; set; }
         internal bool ClubActive { get; set; } = true;
+        internal Func<ReserveRawFundingRequest, RawFundingReceipt>? FundingReceipt { get; set; }
         internal ClubPauseProof? PauseProof { get; set; }
         internal TestClock Clock { get; } = new();
         internal static async Task<Fixture> Create(bool sql = false, bool upgrade = false, string clubCampus = "HN", bool bookingDates = false)
@@ -1785,6 +1831,8 @@ public sealed partial class ActivityActionContractTests
                 else if (path == $"/api/internal/experience/policies/{CampusPolicyVersion}")
                     result = new ExperiencePolicyReference(CampusPolicyVersion, "V1", "FA2026", Instant.AddDays(-30),
                         Instant.AddDays(60), "APPROVED", "PROJECT", 2, "REVERSE_SOURCE_INVALIDATION");
+                else if (path == "/api/internal/experience/raw-funding/reserve" && f.FundingReceipt is { } reserve)
+                    result = reserve((await r.Content!.ReadFromJsonAsync<ReserveRawFundingRequest>())!);
                 else if (path == "/api/internal/experience/capabilities")
                     result = new VerificationCapabilityResponse(actor == 300 && f.VerifierEnabled && (!r.RequestUri.Query.Contains("attendance.verify", StringComparison.Ordinal) || f.AttendanceVerification));
                 else if (path == "/api/clubs/1/roles" && r.RequestUri.Query.Contains("includeStaffing=true", StringComparison.Ordinal))
@@ -1829,6 +1877,7 @@ public sealed partial class ActivityActionContractTests
             builder.Services.AddSingleton(new ClubExperienceAuthorityClient(Http(), builder.Configuration));
             builder.Services.AddSingleton(new SemesterCatalogClient(Http(), builder.Configuration));
             builder.Services.AddSingleton(new ExperienceAuthorityClient(Http(), builder.Configuration));
+            builder.Services.AddSingleton(new ActivityService.Services.RawFundingClient(Http(), builder.Configuration));
             builder.Services.AddSingleton(new ClubMemberRosterClient(Http()));
             builder.Services.AddSingleton(new ReportVerificationClient(Http(), NullLogger<ReportVerificationClient>.Instance));
             builder.Services.AddSingleton<TimeProvider>(_ => f.Clock);
