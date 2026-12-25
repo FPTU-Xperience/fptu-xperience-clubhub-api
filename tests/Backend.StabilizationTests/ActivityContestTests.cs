@@ -61,15 +61,33 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Theory]
+    [InlineData(false, "https://forms.example.test/contest")]
+    [InlineData(true, "http://forms.example.test/contest")]
+    [InlineData(true, "https://user@forms.example.test/contest")]
+    public async Task ApplicationRejectsAnInvalidContestSubmissionLink(bool isContest, string link)
+    {
+        await using var f = await Fixture.Create();
+        using var manager = f.Client(200);
+        var payload = JsonSerializer.SerializeToNode(Payload(isContest: isContest))!;
+        payload["contestSubmissionUrl"] = link;
+        using var response = await Send(manager, HttpMethod.Post, "/api/activity-applications", payload, "invalid-contest-link");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("INVALID_CONTEST_SUBMISSION_URL", (await Json(response)).GetProperty("code").GetString());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ApprovedContestAppliesAttendanceModeToRankings(bool requiresAttendance)
+    public async Task ApprovedContestAppliesAttendanceModeAndScopesItsSubmissionLink(bool requiresAttendance)
     {
         await using var f = await Fixture.Create();
         using var manager = f.Client(200);
         using var reviewer = f.Client(202);
         using var student = f.Client(100);
+        using var otherStudent = f.Client(101);
+        const string submissionUrl = "https://forms.example.test/contest";
         var payload = JsonSerializer.SerializeToNode(Payload(title: "Student contest"))!;
+        payload["contestSubmissionUrl"] = $" {submissionUrl} ";
         payload["contestRequiresAttendance"] = requiresAttendance;
         payload["isContest"] = true;
         payload["isInternal"] = false;
@@ -95,12 +113,18 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var draft = await Json(created);
         Assert.Equal(requiresAttendance, draft.GetProperty("contestRequiresAttendance").GetBoolean());
+        Assert.Equal(submissionUrl, draft.GetProperty("contestSubmissionUrl").GetString());
         var path = $"/api/activity-applications/{draft.GetProperty("id").GetInt32()}";
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, path + "/submit", new { expectedVersion = 1 }, "contest-plan-submit")).StatusCode);
         var review = await Send(reviewer, HttpMethod.Post, path + "/review", new { expectedVersion = 2, decision = "APPROVED" }, "contest-plan-review");
         Assert.Equal(HttpStatusCode.OK, review.StatusCode);
-        var id = (await Json(review)).GetProperty("activityId").GetInt32();
+        var approved = await Json(review);
+        var id = approved.GetProperty("activityId").GetInt32();
+        Assert.Equal(submissionUrl, approved.GetProperty("contestSubmissionUrl").GetString());
         var contestPath = $"/api/activities/{id}/contest";
+        var management = await manager.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.Equal(submissionUrl, management.GetProperty("submissionUrl").GetString());
+        Assert.False(management.GetProperty("canSubmitEntry").GetBoolean());
         await f.WithDb(async db =>
         {
             var activity = await db.Activities.FindAsync(id);
@@ -110,8 +134,18 @@ public sealed partial class ActivityActionContractTests
             db.Set<ActivityContestScore>().Add(new ActivityContestScore { ActivityId = id, UserId = 100, ActionKey = "round-1", Kind = "ROUND_RESULT", Score = 30, ActorId = 200 });
             await db.SaveChangesAsync();
         });
-        f.Clock.Utc = Instant.AddDays(2);
+        var prestart = await student.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.True(prestart.GetProperty("hasSubmissionLink").GetBoolean());
+        Assert.False(prestart.GetProperty("canSubmitEntry").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, prestart.GetProperty("submissionUrl").ValueKind);
+
+        f.Clock.Utc = Instant.AddDays(1);
         var board = await student.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.True(board.GetProperty("canSubmitEntry").GetBoolean());
+        Assert.Equal(submissionUrl, board.GetProperty("submissionUrl").GetString());
+        var unregistered = await otherStudent.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.False(unregistered.GetProperty("canSubmitEntry").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, unregistered.GetProperty("submissionUrl").ValueKind);
         Assert.True(board.GetProperty("enabled").GetBoolean());
         Assert.Equal(requiresAttendance, board.GetProperty("requiresAttendance").GetBoolean());
         Assert.Equal(requiresAttendance ? 0 : 1, board.GetProperty("standings")[0].GetProperty("rank").GetInt32());
@@ -129,6 +163,11 @@ public sealed partial class ActivityActionContractTests
             board = await student.GetFromJsonAsync<JsonElement>(contestPath);
             Assert.Equal(1, board.GetProperty("standings")[0].GetProperty("rank").GetInt32());
         }
+
+        f.Clock.Utc = Instant.AddDays(3);
+        var closed = await student.GetFromJsonAsync<JsonElement>(contestPath);
+        Assert.False(closed.GetProperty("canSubmitEntry").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, closed.GetProperty("submissionUrl").ValueKind);
     }
 
     [Fact]
