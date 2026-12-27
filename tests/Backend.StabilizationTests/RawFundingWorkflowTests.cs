@@ -90,6 +90,18 @@ public sealed class RawFundingWorkflowTests
             Assert.Equal(spent == 0 ? budget : 0, pool.Reserved);
             Assert.Equal(spent == 0 ? 100 - budget : 100 - spent, pool.Available);
             Assert.Equal(spent == 0 ? "RESERVED" : "SETTLED", (await db.Set<RawFundingReservation>().SingleAsync()).Status);
+            foreach (var (userId, points, _) in expected)
+            {
+                var read = await StudentExperienceReadService.ReadAsync(db, userId, "FA2026", "PERIOD", null,
+                    $"Student {userId}", "", "PROJECT", default);
+                Assert.NotNull(read.Radar);
+                Assert.Equal(spent == 0 ? 0 : points, read.Radar.Pillars.Sum(x => x.RawPointsSum));
+                Assert.Equal(spent == 0 ? 0 : 1, read.Radar.ApprovedClubContributionsCount);
+                Assert.Equal(0, read.Radar.ApprovedDeclarationsCount);
+                var declarations = await StudentContributionReadService.PageAsync(userId, "FA2026", null, null,
+                    1, 20, db, default, declarationsOnly: true);
+                Assert.Empty(Assert.IsType<StudentContributionPage>(Assert.IsAssignableFrom<IValueHttpResult>(declarations).Value).Items);
+            }
         });
     }
 
