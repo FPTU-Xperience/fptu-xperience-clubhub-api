@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json.Serialization;
 using AdminService.Data;
 using AdminService.Security;
@@ -200,6 +201,7 @@ public static class RawFundingEndpoints
         {
             row.Id, row.Version, row.Status, row.Budget, row.Spent, row.PolicyVersion, row.SourceKey, row.CampusCode,
             activityId, closingApproved = proof?.ClosingApproved == true, pendingCandidateMessages = missing,
+            autoSettlementPending = proof is not null && AutomaticDecisions(row, proof, rows) is not null,
             canSettle = row.Status == "RESERVED" && proof?.ClosingApproved == true && missing == 0 && rows.All(x => x.UserId != scope.Actor.Id),
             candidates = rows.Select(x =>
             {
@@ -217,10 +219,69 @@ public static class RawFundingEndpoints
         });
     }
 
-    private static async Task ApproveBatch(RawFundingReservation reservation, RawFundingSource proof, DecisionInput input,
-        AdminDbContext db, HttpContext http, IConfiguration configuration, int actor, CancellationToken ct)
+    private static CandidateDecision[]? AutomaticDecisions(RawFundingReservation reservation, RawFundingSource proof,
+        IReadOnlyList<VerifiedContribution> rows)
     {
+        if (reservation.Status != "RESERVED" || reservation.ClubId != 0 || reservation.Spent != 0
+            || proof.ClosingReviewedBy is not (> 0) || !proof.ClosingApproved || proof.ActivityId is null
+            || proof.FundingReservationId != reservation.Id || proof.CampusCode != reservation.CampusCode
+            || proof.SemesterId != reservation.SemesterId)
+            return null;
+
+        var eligible = proof.Candidates.Select(candidate => (candidate.UserId, candidate.SourceKey)).ToHashSet();
+        if (rows.Count != eligible.Count) return null;
+        var decisions = new List<CandidateDecision>(rows.Count);
+        decimal total = 0;
+        foreach (var row in rows)
+        {
+            if (!eligible.Remove((row.UserId, row.SourceKey)) || row.UserId == proof.ClosingReviewedBy
+                || row.Status != "SUBMITTED" || row.RawPoints != 0 || SourceReservation(row) != reservation.Id)
+                return null;
+            var role = (row.SourceType, row.SourceId) switch
+            {
+                ("CLUB", _) or ("CLOSING_ACTION", "ACTION") => ContributionRoles.Participant,
+                ("CLOSING_DUTY", "HOST") => ContributionRoles.Organizer,
+                ("CLOSING_DUTY", "STAFF") => ContributionRoles.Contributor,
+                _ => null
+            };
+            if (role is null) return null;
+            var source = VerifiedExperienceService.Read<ExperienceSourceSnapshot>(row.SourceSnapshotJson);
+            var attributes = source.Attributes with { Role = role, Result = BonusResults.None };
+            var fixedPoints = row.SourceType == "CLOSING_ACTION" ? source.FixedRawPoints : null;
+            if (source.Policy.PolicyVersion != reservation.PolicyVersion || row.SemesterId != reservation.SemesterId
+                || source.ActivityId != proof.ActivityId || VerifiedExperienceRules.Validate(attributes) is not null
+                || row.SourceType == "CLOSING_ACTION" && fixedPoints is not (> 0 and <= 100000))
+                return null;
+            total += fixedPoints ?? ExperienceScoringCalculator.CalculateRawPoints(attributes.Tier, role, attributes.Scale, attributes.Result);
+            if (total > reservation.Budget) return null;
+            decisions.Add(new(row.Id, row.Version, "APPROVE", role));
+        }
+        return decisions.ToArray();
+    }
+
+    internal static Task SettleVerified(Guid id, RawFundingSource proof, AdminDbContext db,
+        IConfiguration configuration, CancellationToken ct) => db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var reservation = await db.Set<RawFundingReservation>().SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (reservation is null || reservation.Status != "RESERVED" || proof.ActivityId is null || !proof.ClosingReviewedBy.HasValue)
+            return;
         var rows = await db.Contributions.Where(x => x.ActivityId == proof.ActivityId).ToListAsync(ct);
+        var decisions = AutomaticDecisions(reservation, proof, rows);
+        if (decisions is null) return;
+        var reviewer = proof.ClosingReviewedBy.Value;
+        const string reason = "Tự động ghi XP theo kết quả đã xác minh khi CTSV duyệt báo cáo.";
+        await ApproveBatch(reservation, proof, new(reservation.Version, reason, decisions), rows, db, configuration, reviewer, ct);
+        reservation.ActivityId ??= proof.ActivityId;
+        await Settle(db, reservation, reviewer, reason, ct);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+    });
+
+    private static async Task ApproveBatch(RawFundingReservation reservation, RawFundingSource proof, DecisionInput input,
+        IReadOnlyList<VerifiedContribution> rows, AdminDbContext db, IConfiguration configuration, int actor, CancellationToken ct)
+    {
         Require(rows.All(x => x.UserId != actor), "SELF_REVIEW_FORBIDDEN", "An independent reviewer must decide the whole funded settlement.", 403);
         var eligibleKeys = proof.Candidates.Select(candidate => (candidate.UserId, candidate.SourceKey)).ToHashSet();
         Require(eligibleKeys.IsSubsetOf(rows.Select(row => (row.UserId, row.SourceKey))),
@@ -324,7 +385,8 @@ public static class RawFundingEndpoints
                 Require(input.ShortfallResolution != "TOP_UP" || current.OrganizationActive, "RAW_TOP_UP_DENIED",
                     "Chỉ bổ sung quỹ cho đơn vị đang hoạt động.", 403);
                 var activityId = proof!.ActivityId!.Value;
-                await ApproveBatch(row, proof, input, db, http, http.RequestServices.GetRequiredService<IConfiguration>(), current.Actor.Id, ct);
+                var rows = await db.Contributions.Where(x => x.ActivityId == activityId).ToListAsync(ct);
+                await ApproveBatch(row, proof, input, rows, db, http.RequestServices.GetRequiredService<IConfiguration>(), current.Actor.Id, ct);
                 row.ActivityId ??= activityId; await Settle(db, row, current.Actor.Id, input.Reason.Trim(), ct);
             }
             else if (proof?.FundingReservationId == id && proof.ActivityId.HasValue)

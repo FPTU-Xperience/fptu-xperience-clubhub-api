@@ -62,6 +62,7 @@ if (!builder.Environment.IsEnvironment("Test") && !builder.Environment.IsEnviron
 {
     builder.Services.AddHostedService<CampusRewardWorker>();
     builder.Services.AddHostedService<SemesterTransitionWorker>();
+    builder.Services.AddHostedService<RawFundingSettlementWorker>();
 }
 builder.Services.AddRawFunding();
 builder.Services.AddSingleton<RecommendationWakeSignal>();

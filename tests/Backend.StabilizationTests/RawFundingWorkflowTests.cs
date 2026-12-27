@@ -36,6 +36,63 @@ public sealed class RawFundingWorkflowTests
     private const string InternalToken = "raw-funding-test-only-internal-token";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    [Theory]
+    [InlineData(false, 80, 10, 16, 30, 56)]
+    [InlineData(true, 80, 5, 13, 19, 37)]
+    [InlineData(true, 36, 5, 13, 19, 0)]
+    public async Task ApprovedClosingPostsTheThreeVerifiedRolesOnlyWhenTheEntireBatchFits(bool fixedActions,
+        int budget, int participant, int staffXp, int host, int spent)
+    {
+        await using var f = await Fixture.Create();
+        using var reviewer = f.Client(202);
+        var reservationId = (await f.Reserve(reviewer, budget)).GetProperty("id").GetGuid();
+        f.Source = f.Source with
+        {
+            Status = "APPROVED", ActivityId = 20, FundingReservationId = reservationId,
+            ClosingApproved = true, ClosingReviewedBy = 202,
+            Candidates = fixedActions ? [new(100, "closing-action:20:1"), new(101, "closing-action:20:2"), new(102, "closing-action:20:3")]
+                : [new(100, "CLUB:20:SESSION:1"), new(101, "closing-duty:20"), new(102, "closing-duty:20")]
+        };
+        var attributes = new ContributionAttributes("T1", "Participant", "Club", "None", [new("Academic", 1)]);
+        var blueprint = new ExperienceSourceSnapshot(20, 1, 0, "FA2026", "Closing award", DateTimeOffset.UtcNow.AddDays(-2),
+            DateTimeOffset.UtcNow.AddDays(-1), Guid.NewGuid(), Guid.Empty, "CLOSED", false, attributes, f.Policy())
+            { FundingReservationId = reservationId };
+        var expected = new[] { (100, participant, "PARTICIPANT"), (101, staffXp, "STAFF"), (102, host, "HOST") };
+        foreach (var (userId, points, role) in expected)
+        {
+            // A report can be approved before the last candidate message arrives.
+            await f.SweepClosingFunding();
+            await f.Db(async db => Assert.Empty(await db.ExperienceLedgerEffects.ToArrayAsync()));
+            if (!fixedActions && role == "PARTICIPANT")
+            {
+                var attendance = new AttendanceVerifiedEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, userId, 10,
+                    "ROTATING_QR", null, blueprint with { SessionId = 1 }) { ClosingReportAuthorized = true };
+                await f.Process(attendance.EventId, ExperienceRoutingKeys.AttendanceVerified, attendance);
+            }
+            else
+            {
+                var source = fixedActions ? blueprint with { ActionRuleId = userId - 99, FixedRawPoints = points } : blueprint;
+                var duty = new ClosingDutyXpEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, userId, fixedActions ? "ACTION" : role, source);
+                await f.Process(duty.EventId, ExperienceRoutingKeys.ClosingDutyXp, duty);
+            }
+        }
+        await f.SweepClosingFunding();
+        await f.SweepClosingFunding();
+        await f.Db(async db =>
+        {
+            var effects = await db.ExperienceLedgerEffects.OrderBy(row => row.UserId).ToArrayAsync();
+            Assert.Equal(spent == 0 ? [] : expected.Select(x => (decimal)x.Item2), effects.Select(x => x.Amount));
+            Assert.All(effects, effect => Assert.Equal(202, effect.VerifiedByUserId));
+            var allocations = await db.ExperienceLedgerAllocations.ToArrayAsync();
+            Assert.Equal(effects.Select(x => x.Id).Order(), allocations.Select(x => x.EffectId).Order());
+            var pool = await db.Set<RawFundingAccount>().SingleAsync();
+            Assert.Equal(spent, pool.Spent);
+            Assert.Equal(spent == 0 ? budget : 0, pool.Reserved);
+            Assert.Equal(spent == 0 ? 100 - budget : 100 - spent, pool.Available);
+            Assert.Equal(spent == 0 ? "RESERVED" : "SETTLED", (await db.Set<RawFundingReservation>().SingleAsync()).Status);
+        });
+    }
+
     [Fact]
     public async Task FixedActionSettlementUsesApprovedPointsAndReplaysWithoutDuplicateCredit()
     {
@@ -381,7 +438,15 @@ public sealed class RawFundingWorkflowTests
             { Content = JsonContent.Create(new ClubExperienceAuthority(1, "Club One", "HAN", f.ClubActive, true, DateTimeOffset.UtcNow.AddMonths(-1))) }))) { BaseAddress = new("http://clubs/") }, builder.Configuration));
             builder.Services.AddSingleton(new ClubAccessClient(new(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<ClubAccessSnapshot>()) }))) { BaseAddress = new("http://clubs/") },
                 new MemoryCache(new MemoryCacheOptions { SizeLimit = 100 }), NullLogger<ClubAccessClient>.Instance));
-            builder.Services.AddHttpClient("ExperienceActivity", c => c.BaseAddress = new("http://activity/")).ConfigurePrimaryHttpMessageHandler(() => new Handler(_ => Task.FromResult(new HttpResponseMessage(f.SourceAvailable ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable) { Content = JsonContent.Create(f.Source) })));
+            builder.Services.AddHttpClient("ExperienceActivity", c => c.BaseAddress = new("http://activity/"))
+                .ConfigurePrimaryHttpMessageHandler(() => new Handler(async request =>
+                {
+                    if (!f.SourceAvailable) return new(HttpStatusCode.ServiceUnavailable);
+                    if (request.Method != HttpMethod.Post) return new(HttpStatusCode.OK) { Content = JsonContent.Create(f.Source) };
+                    var ids = await request.Content!.ReadFromJsonAsync<Guid[]>();
+                    var approved = ids!.Where(id => id == f.Source.FundingReservationId && f.Source.ClosingReviewedBy.HasValue).ToArray();
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(approved) };
+                }));
             builder.Services.AddRawFunding();
             var app = builder.Build(); f = new(connection, app, sqlConnection);
             app.Use(async (http, next) =>
@@ -464,6 +529,8 @@ public sealed class RawFundingWorkflowTests
         }
         internal async Task Db(Func<AdminDbContext, Task> action) { await using var scope = app.Services.CreateAsyncScope(); await action(scope.ServiceProvider.GetRequiredService<AdminDbContext>()); }
         internal Task Process<T>(Guid id, string route, T message) => Db(db => new AdminExperienceEventHandler(db, app.Configuration).ProcessAsync(id, route, JsonSerializer.SerializeToElement(message, Json), default));
+        internal Task SweepClosingFunding() => new RawFundingSettlementWorker(app.Services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<RawFundingSettlementWorker>.Instance).Sweep(default);
         public async ValueTask DisposeAsync()
         {
             if (sqlConnection is not null)
