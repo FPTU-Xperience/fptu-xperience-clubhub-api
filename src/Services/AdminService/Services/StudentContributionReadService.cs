@@ -8,6 +8,8 @@ namespace AdminService.Services;
 
 internal static class StudentContributionReadService
 {
+    internal static readonly string[] ActivitySources = ["CLUB", "CLOSING_ACTION", "CLOSING_DUTY"];
+
     internal static async Task<IResult> PageAsync(int userId, string? semesterId, string? status, string? pillar,
         int? page, int? pageSize, AdminDbContext db, CancellationToken ct, bool declarationsOnly = false)
     {
@@ -21,7 +23,7 @@ internal static class StudentContributionReadService
         var canonical = db.Contributions.AsNoTracking().Where(x => x.UserId == userId);
         var legacy = db.SelfDeclarations.AsNoTracking().Where(x => x.StudentId == userId
             && !db.Contributions.Any(c => c.Id == x.Id));
-        if (declarationsOnly) canonical = canonical.Where(x => x.SourceType != "CLUB");
+        if (declarationsOnly) canonical = canonical.Where(x => !ActivitySources.Contains(x.SourceType));
         if (!string.IsNullOrWhiteSpace(semesterId))
         {
             var id = Guid.TryParse(semesterId, out var parsed) ? parsed : Guid.Empty;

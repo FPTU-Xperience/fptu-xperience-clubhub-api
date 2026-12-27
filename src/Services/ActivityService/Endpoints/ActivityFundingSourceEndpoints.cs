@@ -13,7 +13,10 @@ internal static class ActivityFundingSourceEndpoints
 {
     internal static string SourceVersion(ActivityApplication row) => row.Version.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.ContentJson)));
 
-    internal static void MapActivityFundingSourceEndpoints(this IEndpointRouteBuilder app) =>
+    internal static void MapActivityFundingSourceEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapPost("/api/internal/experience/funding-sources/approved-reservations", ApprovedReservations)
+            .AllowAnonymous().ExcludeFromDescription();
         app.MapGet("/api/internal/experience/funding-sources/{sourceKey}", async (string sourceKey, ActivityDbContext db, IConfiguration configuration, HttpContext http, CancellationToken ct) =>
         {
             if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
@@ -39,6 +42,21 @@ internal static class ActivityFundingSourceEndpoints
             }
             return Results.BadRequest();
         }).AllowAnonymous().ExcludeFromDescription();
+    }
+
+    private static async Task<IResult> ApprovedReservations(Guid[] reservationIds, ActivityDbContext db,
+        IConfiguration configuration, HttpContext http, CancellationToken ct)
+    {
+        if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+        if (reservationIds.Length is < 1 or > 100) return Results.BadRequest();
+        var approved = await (from activity in db.Activities.AsNoTracking()
+                              join report in db.Set<ActivityClosingReport>() on activity.Id equals report.ActivityId
+                              where activity.Status == ActivityStatuses.Completed && activity.FundingReservationId.HasValue
+                                  && reservationIds.Contains(activity.FundingReservationId.Value)
+                                  && report.Status == "APPROVED" && report.ReviewedBy > 0 && report.ReviewedBy != report.SubmittedBy
+                              select activity.FundingReservationId!.Value).ToArrayAsync(ct);
+        return Results.Ok(approved);
+    }
 
     private static async Task<RawFundingSource> Response(string key, string version, string status, int club, string campus, string semester, int author,
         Guid? policy, decimal? budget, ClubActivity? activity, ActivityDbContext db, CancellationToken ct)
@@ -46,7 +64,13 @@ internal static class ActivityFundingSourceEndpoints
         var candidates = activity is null ? [] : await db.Set<ActivityFundingCandidate>().AsNoTracking().Where(x => x.ActivityId == activity.Id)
             .Select(x => new RawFundingCandidate(x.UserId, x.SourceKey)).ToListAsync(ct);
         status = activity?.Status == ActivityStatuses.Cancelled ? "CANCELLED" : status.ToUpperInvariant();
-        var closed = activity is not null && status != "CANCELLED" && await db.Set<ActivityClosingReport>().AnyAsync(x => x.ActivityId == activity.Id && (x.Status == "APPROVED" || x.Status == "FINALIZED"), ct);
-        return new(key, version, status, club, campus, semester, author, policy, budget, activity?.Id, activity?.FundingReservationId, closed, candidates);
+        var report = activity is null || status == "CANCELLED" ? null : await db.Set<ActivityClosingReport>().AsNoTracking()
+            .Where(x => x.ActivityId == activity.Id && (x.Status == "APPROVED" || x.Status == "FINALIZED"))
+            .Select(x => new { x.Status, x.ReviewedBy, x.SubmittedBy }).SingleOrDefaultAsync(ct);
+        return new(key, version, status, club, campus, semester, author, policy, budget, activity?.Id, activity?.FundingReservationId, report is not null, candidates)
+        {
+            ClosingReviewedBy = activity?.Status == ActivityStatuses.Completed && report is { Status: "APPROVED", ReviewedBy: > 0 }
+                && report.ReviewedBy != report.SubmittedBy ? report.ReviewedBy : null
+        };
     }
 }

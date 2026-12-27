@@ -88,8 +88,8 @@ internal static class StudentExperienceReadService
             policy.ThresholdStarter, policy.ThresholdPractitioner, policy.ThresholdLeader,
             policy.MinPillarScoreAllRounder, policy.MinJAllRounder, policy.IndexFormulaVersion);
         var canonical = db.Contributions.AsNoTracking().Where(x => x.UserId == userId && recognized.Contains(x.Id));
-        var clubCount = await canonical.CountAsync(x => x.SourceType == "CLUB", ct);
-        var externalCount = await canonical.CountAsync(x => x.SourceType != "CLUB", ct);
+        var clubCount = await canonical.CountAsync(x => StudentContributionReadService.ActivitySources.Contains(x.SourceType), ct);
+        var externalCount = await canonical.CountAsync(x => !StudentContributionReadService.ActivitySources.Contains(x.SourceType), ct);
         var legacyCount = await db.SelfDeclarations.AsNoTracking().CountAsync(x => x.StudentId == userId
             && !db.Contributions.Any(c => c.Id == x.Id), ct);
         var items = RadarPillars.AllSeven.Select(p =>
