@@ -1,4 +1,4 @@
-name: Inventory demo onboarding roster
+name: Stage 1 HCM activity scenarios
 
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read active demo roster identities
+      - name: Read the campus inventory
         uses: appleboy/ssh-action@v1.0.3
         env:
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
@@ -37,21 +37,31 @@ jobs:
           script: |
             set -eu
             python3 -B - <<'PY'
-            import base64
             import json
+            import collections
+            import os
+            import platform
+            import shutil
             import subprocess
+            import time
 
-            result = subprocess.run(
-                ['docker', 'exec', '-i', 'clubreporthub-sqlserver', 'sh', '-c',
-                 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001'],
-                input=base64.b64decode('ClVTRSBDbHViUmVwb3J0SHViX0F1dGg7ClNFVCBOT0NPVU5UIE9OOwpTRVQgTE9DS19USU1FT1VUIDYwMDA7CgpXSVRIIGN1cnJlbnREZW1vIEFTICgKICBTRUxFQ1QgRElTVElOQ1QgdS5JZCx1LkVtYWlsLHUuVXNlcm5hbWUsdS5DYW1wdXNDb2RlLHVyUm9sZXMuUm9sZU5hbWUsCiAgICBDQVNUKElJRihOVUxMSUYodS5QYXNzd29yZEhhc2gsJycpIElTIE5VTEwsMCwxKSBBUyBiaXQpIGhhc1Bhc3N3b3JkLAogICAgQ0FTVChJSUYodS5Hb29nbGVTdWJqZWN0IElTIE5VTEwsMCwxKSBBUyBiaXQpIGhhc0dvb2dsZSwKICAgIENBU1QoSUlGKEVYSVNUUyhTRUxFQ1QgMSBGUk9NIENsdWJSZXBvcnRIdWJfQ2x1Yi5kYm8uQ2x1Yk1hbmFnZXJBc3NpZ25tZW50cyBjYQogICAgICBXSEVSRSBjYS5NYW5hZ2VyVXNlcklkPXUuSWQgQU5EIGNhLklzQWN0aXZlPTEpLDEsMCkgQVMgYml0KSBjbHViTWFuYWdlciwKICAgIENBU1QoSUlGKEVYSVNUUyhTRUxFQ1QgMSBGUk9NIENsdWJSZXBvcnRIdWJfQ2x1Yi5kYm8uQ2x1Yk1lbWJlcnNoaXBzIGNtCiAgICAgIFdIRVJFIGNtLlVzZXJJZD11LklkIEFORCBjbS5TdGF0dXM9J0FwcHJvdmVkJyBBTkQgY20uSXNEZWxldGVkPTAgQU5EIGNtLlJvbGU8PidNRU1CRVInKSwxLDApIEFTIGJpdCkgY2x1Yk9mZmljZXIKICBGUk9NIGRiby5Vc2VycyB1CiAgSk9JTiBDbHViUmVwb3J0SHViX0FkbWluLmRiby5TZW1lc3RlclJvc3RlclJvdyByciBPTiByci5Vc2VySWQ9dS5JZCBBTkQgcnIuRW1haWw9dS5FbWFpbCBBTkQgcnIuQ2FtcHVzQ29kZT11LkNhbXB1c0NvZGUgQU5EIHJyLkFjdGl2ZT0xCiAgSk9JTiBDbHViUmVwb3J0SHViX0FkbWluLmRiby5TZW1lc3RlclJvc3RlciByb3N0ZXIgT04gcm9zdGVyLlJldmlzaW9uSWQ9cnIuUmV2aXNpb25JZCBBTkQgcm9zdGVyLkNhbXB1c0NvZGU9dS5DYW1wdXNDb2RlCiAgSk9JTiBDbHViUmVwb3J0SHViX0FkbWluLmRiby5TZW1lc3RlcnMgdGVybSBPTiB0ZXJtLklkPXJvc3Rlci5TZW1lc3RlcklkIEFORCB0ZXJtLklzQWN0aXZlPTEKICBDUk9TUyBBUFBMWSAoU0VMRUNUIE1JTihyLk5hbWUpIFJvbGVOYW1lLCBDT1VOVCgqKSB0b3RhbCBGUk9NIGRiby5Vc2VyUm9sZXMgdXIKICAgIEpPSU4gZGJvLlJvbGVzIHIgT04gci5JZD11ci5Sb2xlSWQgV0hFUkUgdXIuVXNlcklkPXUuSWQpIHVyUm9sZXMKICBXSEVSRSB1LklzQWN0aXZlPTEgQU5EIHUuSXNMb2NrZWQ9MCBBTkQgdXJSb2xlcy50b3RhbD0xIEFORCB1clJvbGVzLlJvbGVOYW1lIElOKCdDTFVCX01FTUJFUicsJ0NMVUJfTUFOQUdFUicpCiAgICBBTkQgKHJyLlN0dWRlbnRDb2RlIExJS0UgJ0RFTU8tJScgT1IgdS5Vc2VybmFtZSBMSUtFICdmdWxsZGVtby4lJyBPUiB1LkVtYWlsIExJS0UgJ2Z1bGxkZW1vLiUnKQopClNFTEVDVCAoU0VMRUNUIElkIHVzZXJJZCxFbWFpbCBlbWFpbCxDYW1wdXNDb2RlIGNhbXB1cyxSb2xlTmFtZSByb2xlLGhhc1Bhc3N3b3JkLGhhc0dvb2dsZSxjbHViTWFuYWdlcixjbHViT2ZmaWNlcgogIEZST00gY3VycmVudERlbW8gT1JERVIgQlkgSWQgRk9SIEpTT04gUEFUSCxST09UKCdkZW1vT25ib2FyZGluZ1Jvc3RlcicpKTsK').decode(), text=True, capture_output=True, timeout=45)
+            def run(*args, **kwargs):
+                return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
+
+            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
+            query=r'''
+            USE ClubReportHub_Activity;
+            SET NOCOUNT ON;
+            SELECT (SELECT MigrationId migration, ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
+            FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+            SELECT (SELECT a.Id activityId,a.Status status,a.PublicationStatus publication,c.RequiresAttendance requiresAttendance
+            FROM dbo.Activities a JOIN dbo.ActivityContests c ON c.ActivityId=a.Id
+            WHERE a.Id IN (2523,2524) AND a.Title LIKE N'[[]QA Cuộc thi 20261224] %' ORDER BY a.Id FOR JSON PATH,ROOT('verifiedFixtures'));
+            '''
+            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
             for line in result.stdout.splitlines():
-                line = line.strip()
-                if line.startswith(('{', 'Msg ', 'Invalid ')):
-                    print(line, flush=True)
-            if result.returncode:
-                for line in result.stderr.splitlines():
-                    if line.startswith(('Msg ', 'Invalid ', 'Seed:', 'INSERT ', 'The INSERT ', 'The UPDATE ', 'Cannot ')):
-                        print(line[:180], flush=True)
-                raise SystemExit(result.returncode)
+                line=line.strip()
+                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
+                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
+            if result.returncode:raise SystemExit(1)
             PY
