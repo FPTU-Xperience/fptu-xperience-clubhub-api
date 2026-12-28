@@ -140,7 +140,7 @@ public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory cl
         var rule = await db.Set<CampusReward>().AsNoTracking().SingleAsync(x => x.Id == id, ct);
         var reward = await db.Set<ClubReward>().AsNoTracking().SingleAsync(x => x.Id == id, ct);
         if (reward.Status != "PUBLISHED" || await db.Set<CampusRewardGrant>().AnyAsync(x => x.RewardId == id && x.UserId == user, ct)
-            || rule.Stock is int stock && await db.Set<CampusRewardGrant>().CountAsync(x => x.RewardId == id, ct) >= stock) return 0;
+            || rule.GetStockLimit() is int stock && await db.Set<CampusRewardGrant>().CountAsync(x => x.RewardId == id, ct) >= stock) return 0;
         var ids = JsonSerializer.Deserialize<Guid[]>(reward.GrantIdsJson) ?? [];
         if (ids.Length == 0 || ids.Distinct().Count() != ids.Length || await db.Set<ClubCosmeticDefinition>().CountAsync(x => ids.Contains(x.Id) && x.ClubId == 0, ct) != ids.Length)
             throw new InvalidOperationException("Invalid school cosmetic definition.");

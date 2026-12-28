@@ -4,6 +4,8 @@ namespace AdminService.Data;
 
 public sealed class CampusReward
 {
+    public const string QuestCompleted = "QUEST_COMPLETED";
+
     public Guid Id { get; set; }
     public string CampusCode { get; set; } = "";
     public string SemesterId { get; set; } = "";
@@ -14,6 +16,8 @@ public sealed class CampusReward
     public int? FromRank { get; set; }
     public int? ToRank { get; set; }
     public int? Stock { get; set; }
+
+    public int? GetStockLimit() => Condition == QuestCompleted ? null : Stock;
 }
 public sealed class CampusRewardGrant
 {
