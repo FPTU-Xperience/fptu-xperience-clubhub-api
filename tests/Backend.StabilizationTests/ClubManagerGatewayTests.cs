@@ -15,6 +15,71 @@ namespace Backend.StabilizationTests;
 
 public sealed partial class CrossServiceWorkflowAuthorizationTests
 {
+    private static IEnumerable<string> NamedGatewayTestPolicies(IConfiguration configuration)
+        => configuration.GetSection("ReverseProxy:Routes").GetChildren()
+            .Select(route => route["RateLimiterPolicy"]).OfType<string>()
+            .Where(policy => !string.Equals(policy, "disable", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(policy, "default", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+    [Fact]
+    public async Task ProfileReads_RequireSignInAndRemainAvailableWhenWriteLimitIsReached()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        const string routeConfig = "src/Gateway/ApiGateway/yarp.json";
+        while (folder is not null && !File.Exists(Path.Combine(folder.FullName, routeConfig))) folder = folder.Parent;
+        Assert.NotNull(folder);
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddJsonFile(Path.Combine(folder!.FullName, routeConfig));
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Issuer"] = "ClubReportHub", ["Jwt:Audience"] = "ClubReportHub.Client", ["Jwt:SigningKey"] = SigningKey
+        });
+        builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
+        builder.Services.AddRateLimiter(options =>
+        {
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(_ =>
+                RateLimitPartition.GetFixedWindowLimiter("one-request", _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 1, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
+                }));
+            foreach (var policy in NamedGatewayTestPolicies(builder.Configuration))
+                options.AddPolicy(policy, _ => RateLimitPartition.GetNoLimiter("test-global-limit"));
+        });
+        builder.Services.AddReverseProxy().LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseRateLimiter();
+        app.MapReverseProxy(proxy => proxy.Use(async (HttpContext http, RequestDelegate _) =>
+            await http.Response.WriteAsJsonAsync(http.GetReverseProxyFeature().Route.Config.ClusterId)));
+        await app.StartAsync();
+        using var anonymous = app.GetTestClient();
+        using var member = CreateAdminContractClient(app, 100, AuthRoles.ClubMember);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/users/me/profile")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await member.PatchAsync("/api/users/me/profile", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await member.PatchAsync("/api/users/me/profile", null)).StatusCode);
+
+        var profileReads = new Dictionary<string, string>
+        {
+            ["/api/users/me/profile"] = "auth-service",
+            ["/api/users/101/profile-summary"] = "auth-service",
+            ["/api/clubs/me/memberships"] = "club-service",
+            ["/api/clubs/1/members/101"] = "club-service",
+            ["/api/v1/declarations/me/radar"] = "admin-service",
+            ["/api/users/me/activity-history"] = "activity-service"
+        };
+        foreach (var (path, cluster) in profileReads)
+        {
+            using var response = await member.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(cluster, await response.Content.ReadFromJsonAsync<string>());
+        }
+    }
+
     [Theory]
     [InlineData("GET", "/api/academic-calendar/2026/FA", "admin-service")]
     [InlineData("PUT", "/api/academic-calendar/2026/FA", "admin-service")]
@@ -59,9 +124,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
         builder.Services.AddRateLimiter(options =>
         {
-            foreach (var policy in builder.Configuration.GetSection("ReverseProxy:Routes").GetChildren()
-                .Select(route => route["RateLimiterPolicy"]).Where(policy => policy is not null).Distinct())
-                options.AddPolicy(policy!, _ => RateLimitPartition.GetNoLimiter("test-route-selection"));
+            foreach (var policy in NamedGatewayTestPolicies(builder.Configuration))
+                options.AddPolicy(policy, _ => RateLimitPartition.GetNoLimiter("test-route-selection"));
         });
         builder.Services.AddReverseProxy().LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
         await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.UseRateLimiter();

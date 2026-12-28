@@ -27,7 +27,8 @@ public sealed record ClubDirectoryResponse(
 
 public sealed record PublicLeaderResponse(
     string DisplayName,
-    string RoleLabel);
+    string RoleLabel,
+    int UserId);
 
 public sealed record ClubPublicDetailResponse(
     int Id,

@@ -25,6 +25,15 @@ public static class CanonicalProfileEndpoints
         }).RequireAuthorization(AuthPolicies.AllActors).AddEndpointFilter<CanonicalAcademicReadFilter>();
         app.MapPatch("/api/users/me/profile", PatchAsync).RequireAuthorization(AuthPolicies.AllActors)
             .AddEndpointFilter<SelfProfileRequestFilter>().AddEndpointFilter<CanonicalAcademicReadFilter>();
+        app.MapGet("/api/users/{id:int}/profile-summary", async (int id, AuthDbContext db, HttpContext http, CancellationToken ct) =>
+        {
+            var summary = await db.Users.AsNoTracking()
+                .Where(user => user.Id == id && user.IsActive && !user.IsLocked)
+                .Select(user => new { user.FullName, user.CampusCode })
+                .SingleOrDefaultAsync(ct);
+            http.Response.Headers.CacheControl = "no-store";
+            return summary is null ? Results.NotFound() : Results.Ok(summary);
+        }).RequireAuthorization(AuthPolicies.AllActors).WithTags("Users");
         app.MapPost("/api/internal/experience/user-profiles", async (int[] userIds, AuthDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();

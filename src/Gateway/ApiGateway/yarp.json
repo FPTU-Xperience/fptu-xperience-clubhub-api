@@ -78,6 +78,41 @@
           "Path": "/api/auth/{**catch-all}"
         }
       },
+      "profile-self-read": {
+        "Order": -30,
+        "ClusterId": "auth-service",
+        "AuthorizationPolicy": "Default",
+        "RateLimiterPolicy": "disable",
+        "Match": { "Path": "/api/users/me/profile", "Methods": ["GET"] }
+      },
+      "profile-person-read": {
+        "Order": -30,
+        "ClusterId": "auth-service",
+        "AuthorizationPolicy": "Default",
+        "RateLimiterPolicy": "disable",
+        "Match": { "Path": "/api/users/{userId:int}/profile-summary", "Methods": ["GET"] }
+      },
+      "profile-memberships-read": {
+        "Order": -30,
+        "ClusterId": "club-service",
+        "AuthorizationPolicy": "Default",
+        "RateLimiterPolicy": "disable",
+        "Match": { "Path": "/api/clubs/me/memberships", "Methods": ["GET"] }
+      },
+      "profile-club-member-read": {
+        "Order": -30,
+        "ClusterId": "club-service",
+        "AuthorizationPolicy": "Default",
+        "RateLimiterPolicy": "disable",
+        "Match": { "Path": "/api/clubs/{clubId:int}/members/{memberId:int}", "Methods": ["GET"] }
+      },
+      "profile-radar-read": {
+        "Order": -30,
+        "ClusterId": "admin-service",
+        "AuthorizationPolicy": "Default",
+        "RateLimiterPolicy": "disable",
+        "Match": { "Path": "/api/v1/declarations/me/radar", "Methods": ["GET"] }
+      },
       "users": {
         "ClusterId": "auth-service",
         "AuthorizationPolicy": "Default",
@@ -804,9 +839,10 @@
         "Order": -30,
         "ClusterId": "activity-service",
         "AuthorizationPolicy": "Default",
-        "RateLimiterPolicy": "general-api",
+        "RateLimiterPolicy": "disable",
         "Match": {
-          "Path": "/api/users/me/activity-history"
+          "Path": "/api/users/me/activity-history",
+          "Methods": ["GET"]
         }
       }
     },

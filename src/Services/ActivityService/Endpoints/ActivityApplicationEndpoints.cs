@@ -177,12 +177,17 @@ public static class ActivityApplicationEndpoints
     private static async Task<ApplicationStaffingInput[]> ResolveStaffing(ActivityApplicationInput content, HttpContext http, CancellationToken ct)
     {
         var staffing = content.Staffing ?? [];
-        Require(staffing.Any(row => row.AssignmentKind == "HOST")
-            && (content.FixedActionXp && !content.IncludeStaff || staffing.Any(row => row.AssignmentKind == "STAFF")),
-            400, "STAFFING_REQUIRED", "Phân công ít nhất một Host và thêm Staff nếu đã chọn có Staff hỗ trợ.");
-        Require(staffing.Select(row => row.UserId).Distinct().Count() == staffing.Count, 400, "INVALID_STAFFING", "Assign each club member only once.");
         var actions = content.Actions!.ToDictionary(row => row.ClientId, StringComparer.Ordinal);
         var capacity = content.Recruitment?.Positions?.ToDictionary(row => row.ActionClientId, row => row.Capacity, StringComparer.Ordinal);
+        Require(!actions.Values.Any(action => action.ContributionRole == "Leader" && capacity?.ContainsKey(action.ClientId) == true),
+            400, "INVALID_STAFFING", "Host phải là thành viên CLB, không được tuyển bổ sung.");
+        Require(staffing.Any(row => row.AssignmentKind == "HOST"),
+            400, "STAFFING_REQUIRED", "Phân công ít nhất một thành viên CLB làm Host.");
+        var recruitingStaff = actions.Values.Any(action => action.ContributionRole == "Organizer"
+            && capacity?.GetValueOrDefault(action.ClientId) > 0);
+        Require((content.FixedActionXp && !content.IncludeStaff) || recruitingStaff || staffing.Any(row => row.AssignmentKind == "STAFF"),
+            400, "STAFFING_REQUIRED", "Phân công ít nhất một Staff hoặc bật tuyển bổ sung Staff.");
+        Require(staffing.Select(row => row.UserId).Distinct().Count() == staffing.Count, 400, "INVALID_STAFFING", "Assign each club member only once.");
         if (content.FixedActionXp)
             Require(staffing.All(row => actions.TryGetValue(row.ActionClientId, out var action)
                 && action.ContributionRole == (row.AssignmentKind == "HOST" ? "Leader" : "Organizer")
