@@ -63,6 +63,13 @@ jobs:
                 raise InterruptedError("QA run interrupted")
 
             signal.signal(signal.SIGTERM, interrupted)
+            migrations = sql("""
+            SELECT MigrationId FROM ClubReportHub_Admin.dbo.__EFMigrationsHistory
+            WHERE MigrationId=N'20261228044659_ClubRewardPlacements' FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
+            """)
+            if migrations != [{"MigrationId":"20261228044659_ClubRewardPlacements"}]:
+                raise RuntimeError("QA refusal: migration record missing.")
+            print(json.dumps({"productionMigration":migrations[0]["MigrationId"]}), flush=True)
             baseline = sql(f"""
             SELECT m.ReviewedAtUtc original, m.ConcurrencyToken version, DATEADD(day,-35,SYSUTCDATETIME()) shifted
             FROM ClubReportHub_Club.dbo.ClubMemberships m
