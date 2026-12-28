@@ -10,6 +10,7 @@ public sealed class CampusReward
     public string Condition { get; set; } = "";
     public int? ActivityId { get; set; }
     public Guid? QuestId { get; set; }
+    public string? ActivityTag { get; set; }
     public int? FromRank { get; set; }
     public int? ToRank { get; set; }
     public int? Stock { get; set; }
@@ -32,6 +33,7 @@ internal static class CampusRewardModel
             e.ToTable("CampusRewards"); e.HasKey(x => x.Id);
             e.Property(x => x.CampusCode).HasMaxLength(20); e.Property(x => x.SemesterId).HasMaxLength(30);
             e.Property(x => x.Condition).HasMaxLength(30);
+            e.Property(x => x.ActivityTag).HasMaxLength(40);
             e.HasOne<ClubReward>().WithOne().HasForeignKey<CampusReward>(x => x.Id).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.CampusCode, x.SemesterId });
         });
