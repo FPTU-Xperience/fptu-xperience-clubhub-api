@@ -127,11 +127,11 @@ public static class ClubMappers
         var publicLeaders = club.ManagerAssignments
             .Where(x => x.IsActive)
             .OrderByDescending(x => x.AssignedAtUtc)
-            .Select(x => new PublicLeaderResponse(x.ManagerName, "Chủ nhiệm"))
+            .Select(x => new PublicLeaderResponse(x.ManagerName, "Chủ nhiệm", x.ManagerUserId))
             .Concat(
                 club.Memberships
                     .Where(x => x.Status == ClubMembershipStatuses.Approved && x.Role == ClubMemberRoles.Treasurer)
-                    .Select(x => new PublicLeaderResponse(x.FullName, "Thủ quỹ"))
+                    .Select(x => new PublicLeaderResponse(x.FullName, "Thủ quỹ", x.UserId))
             )
             .ToArray();
 
