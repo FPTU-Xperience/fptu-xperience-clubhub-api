@@ -53,9 +53,9 @@ public static class CampusRewardEndpoints
         rule.QuestId,
         rule.FromRank,
         rule.ToRank,
-        rule.Stock,
+        stock = rule.GetStockLimit(),
         granted,
-        remaining = rule.Stock is int stock ? stock - granted : (int?)null,
+        remaining = rule.GetStockLimit() is int stock ? stock - granted : (int?)null,
         owned,
         autoAward = true,
         canClaim = false,
@@ -126,7 +126,8 @@ public static class CampusRewardEndpoints
         if (id is not null && !Scope(http, rule.CampusCode)) return Results.Forbid();
         if (reward.Status != "DRAFT" || id is not null && reward.Version != input.ExpectedVersion) return ApiOperations.Error(409, "REWARD_LOCKED", "Only the current draft can be edited.");
         rule.CampusCode = input.CampusCode; rule.SemesterId = input.SemesterId; rule.Condition = input.Condition; rule.ActivityId = input.ActivityId;
-        rule.QuestId = input.QuestId; rule.FromRank = input.FromRank; rule.ToRank = input.ToRank; rule.Stock = input.Stock;
+        rule.QuestId = input.QuestId; rule.FromRank = input.FromRank; rule.ToRank = input.ToRank;
+        rule.Stock = input.Condition == CampusReward.QuestCompleted ? null : input.Stock;
         rule.ActivityTag = activityTag;
         var error = await http.RequestServices.GetRequiredService<CampusRewardService>().ValidateRuleAsync(rule, ct);
         if (error is not null) return ApiOperations.Error(400, error, "The condition must reference a school activity or quest in this campus and semester.");
