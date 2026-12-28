@@ -11,6 +11,7 @@ public sealed class User
     // inferred from an unverified e-mail address sent by a client.
     public string? GoogleSubject { get; set; }
     public string? PasswordHash { get; set; }
+    public bool? PasswordSetByOperator { get; set; }
     public string CampusCode { get; set; } = ClubReportHub.Shared.Auth.CampusCodes.Hanoi;
     public bool IsActive { get; set; } = true;
     public bool IsLocked { get; set; }

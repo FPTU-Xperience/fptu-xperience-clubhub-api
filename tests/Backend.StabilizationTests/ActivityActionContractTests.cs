@@ -953,6 +953,10 @@ public sealed partial class ActivityActionContractTests
             }, ActivityActionHelpers.Json);
             await db.SaveChangesAsync();
         });
+        var reviewQueue = await Json(await reviewer.GetAsync("/api/activity-applications/review-queue"));
+        var fundedItem = Assert.Single(reviewQueue.GetProperty("items").EnumerateArray());
+        Assert.Equal(50m, fundedItem.GetProperty("rawBudget").GetDecimal());
+        Assert.Equal(Instant.AddDays(1), fundedItem.GetProperty("startTimeUtc").GetDateTimeOffset());
         var receiptId = Guid.NewGuid();
         f.FundingReceipt = request => new(receiptId, 0, "HCM", "FA2026",
             request.SourceKey, request.ExpectedSourceVersion, CampusPolicyVersion, 50, "RESERVED");
@@ -1038,7 +1042,10 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Patch, url, Payload(version: 2), "correct")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, url + "/submit", new { expectedVersion = 3 }, "submit")).StatusCode);
         var pending = (await Json(await reviewer.GetAsync(queue))).GetProperty("items");
-        Assert.Equal(id, Assert.Single(pending.EnumerateArray()).GetProperty("id").GetInt32());
+        var unfundedItem = Assert.Single(pending.EnumerateArray());
+        Assert.Equal(id, unfundedItem.GetProperty("id").GetInt32());
+        Assert.Equal(JsonValueKind.Null, unfundedItem.GetProperty("rawBudget").ValueKind);
+        Assert.Equal(Instant.AddDays(1), unfundedItem.GetProperty("startTimeUtc").GetDateTimeOffset());
         Assert.Equal(0, (await Json(await otherCampus.GetAsync(queue))).GetProperty("totalItems").GetInt32());
         Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, url + "/review",
             new { expectedVersion = 4, decision = "APPROVED" }, "approve")).StatusCode);

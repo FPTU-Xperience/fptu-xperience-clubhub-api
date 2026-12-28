@@ -5,8 +5,6 @@ namespace ClubReportHub.Shared.Rosters;
 
 public sealed class SchoolAccountClient(HttpClient client, IConfiguration configuration)
 {
-    public bool IsSchoolEmail(string email) => SchoolRosterEmail.IsAllowed(email, configuration);
-
     public async Task<IReadOnlyList<SchoolAccount>> ProvisionAsync(IEnumerable<string> emails, string campus, CancellationToken ct)
     {
         var result = new List<SchoolAccount>();

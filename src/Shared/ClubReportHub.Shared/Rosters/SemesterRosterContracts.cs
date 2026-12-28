@@ -18,14 +18,38 @@ public sealed record StudentRosterAccessQuery(int UserId, string Email, string C
 
 public static class SchoolRosterEmail
 {
-    public static bool IsAllowed(string email, IConfiguration configuration)
+    public static bool IsValid(string email)
     {
-        if (!MailAddress.TryCreate(email, out var address) || address.Address != email)
+        if (string.IsNullOrWhiteSpace(email) || email.Length > 200 || email.Any(char.IsWhiteSpace))
             return false;
 
-        var domains = (configuration["Roster:SchoolEmailDomains"] ?? "fpt.edu.vn")
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        return domains.Contains(address.Host, StringComparer.OrdinalIgnoreCase);
+        return MailAddress.TryCreate(email, out var address) && address.Address == email && HasValidDomain(address.Host);
+    }
+
+    public static bool IsManagedSchoolEmail(string email, IConfiguration configuration)
+    {
+        if (!IsValid(email)) return false;
+        var domains = (configuration["Roster:SchoolEmailDomains"] ?? "")
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(domain => domain != "*").ToArray();
+        var host = email[(email.LastIndexOf('@') + 1)..];
+        return (domains.Length == 0 ? ["fpt.edu.vn"] : domains).Contains(host, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool HasValidDomain(string host)
+    {
+        if (string.IsNullOrEmpty(host) || host.StartsWith('.') || host.EndsWith('.') || host.Contains(".."))
+            return false;
+
+        var labels = host.Split('.');
+        if (labels.Length < 2 || labels[^1].Length < 2)
+            return false;
+
+        return labels.All(label =>
+            label.Length > 0 &&
+            !label.StartsWith('-') &&
+            !label.EndsWith('-') &&
+            label.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
     }
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

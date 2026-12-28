@@ -187,6 +187,9 @@ public static partial class SemesterRosterEndpoints
             availability = "ROSTER_UNAVAILABLE",
             version = Guid.Empty,
             revisionId = (Guid?)null,
+            totalRosterCount = 0,
+            activeCount = 0,
+            inactiveCount = 0,
             items = Array.Empty<object>(),
             page = p,
             pageSize = size,
@@ -211,6 +214,9 @@ public static partial class SemesterRosterEndpoints
             revision.Source,
             revision.SourceRevisionId,
             revision.ImportedAt,
+            totalRosterCount = rows.Length,
+            activeCount = rows.Count(x => x.Active),
+            inactiveCount = rows.Count(x => !x.Active),
             items = filtered.Skip((p - 1) * size).Take(size).Select(x => new
             {
                 x.UserId,

@@ -216,10 +216,21 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         var request = new SubmitClubContributionRequest(1, "PARTICIPATION", ManagerAttributes(), "Real evidence", [], source.ActivityVersion);
         var created = await author.PostAsJsonAsync("/api/activities/1/contributions", request); Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var row = (await created.Content.ReadFromJsonAsync<ContributionResponse>())!;
-        var review = new ReviewContributionRequest("APPROVE", "Evidence verified.", row.Version, ManagerAttributes());
-        manager.DefaultRequestHeaders.Add("Idempotency-Key", "review"); outsider.DefaultRequestHeaders.Add("Idempotency-Key", "review");
+        var review = new ReviewContributionRequest("APPROVE", "Evidence verified.", row.Version, ManagerAttributes() with
+        {
+            PillarWeights = [new(ExperienceCategories.Community, 0.4000m), new(ExperienceCategories.Academic, 0.6000m)]
+        });
+        outsider.DefaultRequestHeaders.Add("Idempotency-Key", "review");
         Assert.Equal(HttpStatusCode.Forbidden, (await author.PostAsJsonAsync($"/api/contributions/{row.Id}/reviews", review)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.PostAsJsonAsync($"/api/contributions/{row.Id}/reviews", review)).StatusCode);
+        manager.DefaultRequestHeaders.Add("Idempotency-Key", "different-weights");
+        var differentWeights = ManagerAttributes() with
+        {
+            PillarWeights = [new(ExperienceCategories.Academic, 0.6001m), new(ExperienceCategories.Community, 0.3999m)]
+        };
+        var rejected = await manager.PostAsJsonAsync($"/api/contributions/{row.Id}/reviews", review with { VerifiedAttributes = differentWeights });
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        manager.DefaultRequestHeaders.Remove("Idempotency-Key"); manager.DefaultRequestHeaders.Add("Idempotency-Key", "review");
         var response = await manager.PostAsJsonAsync($"/api/contributions/{row.Id}/reviews", review); Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var approved = (await response.Content.ReadFromJsonAsync<ContributionResponse>())!; Assert.Equal(78m, approved.RawPoints);
         Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync($"/api/contributions/{row.Id}/reviews", review)).StatusCode);

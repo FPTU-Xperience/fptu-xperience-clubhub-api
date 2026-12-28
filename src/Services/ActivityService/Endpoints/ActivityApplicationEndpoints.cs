@@ -115,10 +115,10 @@ public static class ActivityApplicationEndpoints
         if (!admin) query = query.Where(row => row.CampusCode == account!.CampusCode);
         var total = await query.CountAsync(ct);
         var rows = await query.OrderByDescending(row => row.Id).Skip((index - 1) * size).Take(size).ToArrayAsync(ct);
-        var items = rows.Select(row => new
+        var items = rows.Select(row =>
         {
-            row.Id, row.ClubId, row.Status,
-            Title = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json)?.Title
+            var content = JsonSerializer.Deserialize<ActivityApplicationInput>(row.ContentJson, Json);
+            return new { row.Id, row.ClubId, row.Status, Title = content?.Title, StartTimeUtc = content?.StartTimeUtc, RawBudget = content?.RawBudget };
         });
         return Results.Ok(new { items, page = index, pageSize = size, totalItems = total, totalPages = (int)Math.Ceiling(total / (double)size) });
     }

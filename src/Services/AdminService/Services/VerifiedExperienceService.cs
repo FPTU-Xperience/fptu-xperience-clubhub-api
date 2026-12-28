@@ -73,7 +73,8 @@ internal static class VerifiedExperienceService
 
     internal static bool SameBlueprint(ContributionAttributes proposed, ContributionAttributes source) =>
         proposed.Tier == source.Tier && proposed.Scale == source.Scale &&
-        Json(proposed.PillarWeights.OrderBy(x => x.Pillar, StringComparer.Ordinal)) == Json(source.PillarWeights.OrderBy(x => x.Pillar, StringComparer.Ordinal));
+        proposed.PillarWeights.OrderBy(x => x.Pillar, StringComparer.Ordinal)
+            .SequenceEqual(source.PillarWeights.OrderBy(x => x.Pillar, StringComparer.Ordinal));
 
     internal static async Task<ApprovedExperiencePolicySnapshot?> PolicyAsync(AdminDbContext db, Guid version,
         string semesterId, string environment, CancellationToken cancellationToken)
