@@ -30,12 +30,12 @@ public static class InternalAccountEndpoints
                 return ApiOperations.Error(400, "INVALID_ACCOUNT", "Check username, email, displayName and a 12–128 character password.");
             var email = input.Email.Trim().ToLowerInvariant(); var username = input.Username.Trim().ToLowerInvariant();
             // Roster imports reuse accounts by email. Never let a caller claim a school address without verification.
-            if (SchoolRosterEmail.IsAllowed(email, configuration))
+            if (SchoolRosterEmail.IsManagedSchoolEmail(email, configuration))
                 return ApiOperations.Error(403, "SCHOOL_ACCOUNT_MANAGED", "Tài khoản email trường do nhà trường cấp.");
             if (await db.Users.AnyAsync(x => x.Email == email || x.Username == username, ct)) return ApiOperations.Error(409, "ACCOUNT_EXISTS", "An account already exists.");
             var role = await db.Roles.SingleOrDefaultAsync(x => x.Name == AuthRoles.ClubMember, ct);
             if (role is null) return ApiOperations.Error(503, "ACCOUNT_ROLE_UNAVAILABLE", "The student actor role is unavailable.");
-            var user = new User { Username = username, Email = email, FullName = input.DisplayName.Trim() };
+            var user = new User { Username = username, Email = email, FullName = input.DisplayName.Trim(), PasswordSetByOperator = false };
             user.PasswordHash = new PasswordHasher<User>().HashPassword(user, input.Password);
             user.UserRoles.Add(new UserRole { Role = role }); db.Users.Add(user);
             try { await db.SaveChangesAsync(ct); } catch (DbUpdateException) { return ApiOperations.Error(409, "ACCOUNT_EXISTS", "An account already exists."); }

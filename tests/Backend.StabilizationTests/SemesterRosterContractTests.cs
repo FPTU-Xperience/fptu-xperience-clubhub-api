@@ -283,7 +283,7 @@ public sealed class SemesterRosterContractTests
     }
 
     [Fact]
-    public async Task RosterCsv_RejectsPersonalEmailWithoutCreatingAccounts()
+    public async Task RosterCsv_AcceptsPersonalEmailWithSchoolDomainsConfiguredAndProvisionsOnlyOnCommit()
     {
         await using var f = await Fixture.Create();
         using var staff = f.Admin();
@@ -293,9 +293,14 @@ public sealed class SemesterRosterContractTests
         csv.Add(new StringContent("email,studentCode,campusCode,status\r\nnew.student@gmail.com,HE999128,HAN,ACTIVE\r\n"),
             "file", "students.csv");
         var preview = await Json(await staff.PostAsync("/api/v1/semesters/FALL2026/roster-imports/preview", csv));
-        Assert.False(preview.GetProperty("canCommit").GetBoolean());
-        Assert.Equal("SCHOOL_EMAIL_REQUIRED", preview.GetProperty("errors")[0].GetProperty("code").GetString());
+        Assert.True(preview.GetProperty("canCommit").GetBoolean());
+        Assert.Equal(1, preview.GetProperty("newAccounts").GetInt32());
         await f.AuthDb(async db => Assert.Equal(9, await db.Users.CountAsync()));
+        var importId = preview.GetProperty("importId").GetGuid();
+        var commit = await Post(staff, $"/api/v1/semesters/FALL2026/roster-imports/{importId}/commit",
+            new { expectedRosterVersion = Guid.Empty }, "csv-personal-domain");
+        Assert.Equal(HttpStatusCode.OK, commit.StatusCode);
+        await f.AuthDb(async db => Assert.Single(await db.Users.Where(x => x.Email == "new.student@gmail.com").ToListAsync()));
     }
 
     [Fact]
@@ -578,6 +583,45 @@ public sealed class SemesterRosterContractTests
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
     }
 
+    [Fact]
+    public async Task Roster_RequiresOperatorPasswordForPubliclyRegisteredPersonalEmail()
+    {
+        await using var f = await Fixture.Create(schoolEmailDomains: null);
+        using var staff = f.Admin();
+        using var auth = f.AuthApp.GetTestClient();
+        using var systemAdmin = f.Client(f.AuthApp, 901, AuthRoles.Admin);
+        const string personalEmail = "public.student@outlook.com";
+        const string publicPassword = "public-test-password";
+        const string operatorPassword = "operator-test-password";
+
+        var school = await auth.PostAsJsonAsync("/api/auth/internal/register",
+            new { username = "managed-student", email = "managed@fpt.edu.vn", password = publicPassword, displayName = "Managed Student" });
+        Assert.Equal(HttpStatusCode.Forbidden, school.StatusCode);
+        Assert.Equal("SCHOOL_ACCOUNT_MANAGED", (await Json(school)).GetProperty("code").GetString());
+        var registration = await auth.PostAsJsonAsync("/api/auth/internal/register",
+            new { username = "personal-student", email = personalEmail, password = publicPassword, displayName = "Personal Student" });
+        Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
+        var userId = (await Json(registration)).GetProperty("userId").GetInt32();
+
+        await f.Import(staff, "FALL2026", Guid.Empty,
+            [new { email = personalEmail, studentCode = "SE999010", campusCode = "HAN", status = "ACTIVE" }]);
+        auth.DefaultRequestHeaders.Add("Origin", "https://fptux-clubhub-ui.pages.dev");
+        Task<HttpResponseMessage> Login(string password) => auth.PostAsJsonAsync("/api/auth/email-login", new { email = personalEmail, password });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login(publicPassword)).StatusCode);
+
+        // An older personal credential has no reliable record of who set it.
+        await f.AuthDb(async db =>
+        {
+            var account = await db.Users.SingleAsync(x => x.Id == userId);
+            account.PasswordSetByOperator = null;
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login(publicPassword)).StatusCode);
+        var changed = await systemAdmin.PutAsJsonAsync($"/api/users/{userId}/password", new { password = operatorPassword });
+        Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Login(operatorPassword)).StatusCode);
+    }
+
     private static Task<JsonElement> Json(HttpResponseMessage value) => value.Content.ReadFromJsonAsync<JsonElement>();
     private static Task<HttpResponseMessage> Post(HttpClient client, string url, object body, string key)
     { var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) }; request.Headers.Add("Idempotency-Key", key); return client.SendAsync(request); }
@@ -612,6 +656,7 @@ public sealed class SemesterRosterContractTests
             ab.Services.AddSingleton(new CanonicalAcademicClient(new HttpClient(new AcademicForwarder(() => admin.GetTestClient())) { BaseAddress = new Uri("http://academic/") }, ab.Configuration));
             var auth = ab.Build(); auth.UseRateLimiter(); Pipeline(auth);
             AuthService.Endpoints.AuthEndpoints.MapAuthEndpoints(auth);
+            AuthService.Endpoints.InternalAccountEndpoints.MapInternalAccountEndpoints(auth);
             AuthRosterEndpoints.MapSchoolAccountEndpoints(auth); AuthProfiles.MapCanonicalProfileEndpoints(auth);
             await Db<AuthDbContext>(auth, async db =>
             {

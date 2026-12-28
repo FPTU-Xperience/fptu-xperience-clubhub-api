@@ -17,24 +17,25 @@ password verification and session creation. Admin and CTSV can also use Google l
 
 ## Student sign-in and semester roster
 
-CTSV previews and confirms the CSV for its campus. Confirmation reuses existing
-student accounts and creates missing school accounts without a password. Students
-use their verified school Google identity or an operator-provisioned password; no prior Google sign-in is required.
-Public registration cannot claim school addresses. Before rollout, reset passwords for any existing school accounts whose passwords were self-registered rather than provisioned by a trusted operator.
+CTSV previews and confirms the roster for its campus. Any valid email domain can be used.
+Confirmation reuses matching student accounts and creates missing accounts without a password.
+Students can sign in with a verified Google identity matching the roster email or an operator-provisioned password.
+Public registration cannot claim school-managed addresses, and a self-registered password cannot be used for student sign-in.
+Existing student passwords with unknown provenance are accepted only for school-managed domains.
+Before rollout, reset passwords for school accounts whose passwords were self-registered.
 Sign-in, token refresh and browser
 session restoration require an ACTIVE row in the current semester roster.
 An access token already issued can remain valid until it expires.
 
 Release AuthService and AdminService together. They use the shared internal
 workflow token. ClubHub and AuthService need matching Google client IDs.
-Both backend services need the same `Roster:SchoolEmailDomains` setting
-when overriding the default `fpt.edu.vn`.
+Set `Roster:SchoolEmailDomains` in AuthService to override the default managed domain `fpt.edu.vn`.
+Use a comma-separated list of exact domains controlled by the school.
 
 ## Existing accounts and initial passwords
 
-Existing `PasswordHash` values are used unchanged. Accounts with no hash need an explicit password;
-deployment never generates a default password or changes production credentials.
-No database migration is needed because `Users.PasswordHash` already exists.
+Apply the AuthService `TrackOperatorSetPassword` migration during rollout. It adds a nullable flag and leaves existing hashes intact.
+Students with an older personal-email password must use verified Google sign-in or receive a new operator-provisioned password.
 
 An operator with access to the deployed AuthService container can set a password interactively:
 

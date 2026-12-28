@@ -82,10 +82,10 @@ internal static class SemesterRosterWorkflow
                 || string.IsNullOrWhiteSpace(row.StudentCode) || row.StudentCode.Length > 40
                 || row.StudentCode.Trim().Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))
                 || row.CampusCode != campus || row.Status is not ("ACTIVE" or "INACTIVE"))
-            { Error("row", "INVALID_ROW", "Use a school email, bounded student code, canonical campus and ACTIVE/INACTIVE."); continue; }
+            { Error("row", "INVALID_ROW", "Use a valid email, bounded student code, canonical campus and ACTIVE/INACTIVE."); continue; }
             var email = row.Email.Trim().ToLowerInvariant(); var studentCode = row.StudentCode.Trim().ToUpperInvariant();
             if (!seenEmails.Add(email) || !seenCodes.Add(studentCode)) { Error("email", "DUPLICATE_IDENTITY", "Email and student code must be unique in one campus roster."); continue; }
-            if (!accounts.IsSchoolEmail(email))
+            if (!SchoolRosterEmail.IsValid(email))
             { Error("email", "SCHOOL_EMAIL_REQUIRED", "Use a valid email address."); continue; }
             if (!profiles.TryGetValue(email, out var account))
             {
@@ -98,7 +98,7 @@ internal static class SemesterRosterWorkflow
             if (!seenUsers.Add(account.UserId) || row.UserId.HasValue && row.UserId != account.UserId || account.CampusCode != campus)
             { Error("userId", "IDENTITY_MISMATCH", "User/campus does not match the canonical account."); continue; }
             if (!account.IsStudent || !account.IsSchoolEmail || row.Status == "ACTIVE" && (!account.IsActive || account.IsLocked))
-            { Error("status", "STUDENT_NOT_ELIGIBLE", "Use a school student account; an active row requires an active, unlocked account."); continue; }
+            { Error("status", "STUDENT_NOT_ELIGIBLE", "Use a student account. An active row requires an active, unlocked account."); continue; }
             result.Add(new(account.UserId, email, studentCode, campus, row.Status == "ACTIVE"));
         }
         return (result, errors);

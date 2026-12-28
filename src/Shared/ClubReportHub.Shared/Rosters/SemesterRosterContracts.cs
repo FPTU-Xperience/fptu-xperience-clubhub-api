@@ -18,24 +18,22 @@ public sealed record StudentRosterAccessQuery(int UserId, string Email, string C
 
 public static class SchoolRosterEmail
 {
-    public static bool IsAllowed(string email, IConfiguration configuration)
+    public static bool IsValid(string email)
     {
         if (string.IsNullOrWhiteSpace(email) || email.Length > 200 || email.Any(char.IsWhiteSpace))
             return false;
 
-        if (!MailAddress.TryCreate(email, out var address) || address.Address != email || !HasValidDomain(address.Host))
-            return false;
+        return MailAddress.TryCreate(email, out var address) && address.Address == email && HasValidDomain(address.Host);
+    }
 
-        var configuredDomains = configuration["Roster:SchoolEmailDomains"];
-        if (string.IsNullOrWhiteSpace(configuredDomains))
-            return true;
-
-        var domains = configuredDomains
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (domains.Length == 0 || domains.Contains("*", StringComparer.Ordinal))
-            return true;
-
-        return domains.Contains(address.Host, StringComparer.OrdinalIgnoreCase);
+    public static bool IsManagedSchoolEmail(string email, IConfiguration configuration)
+    {
+        if (!IsValid(email)) return false;
+        var domains = (configuration["Roster:SchoolEmailDomains"] ?? "")
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(domain => domain != "*").ToArray();
+        var host = email[(email.LastIndexOf('@') + 1)..];
+        return (domains.Length == 0 ? ["fpt.edu.vn"] : domains).Contains(host, StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool HasValidDomain(string host)

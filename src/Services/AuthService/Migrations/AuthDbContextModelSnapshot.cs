@@ -352,6 +352,9 @@ namespace AuthService.Migrations
                     b.Property<string>("PasswordHash")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<bool?>("PasswordSetByOperator")
+                        .HasColumnType("bit");
+
                     b.Property<int>("SecurityVersion")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")

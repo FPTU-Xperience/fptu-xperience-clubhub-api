@@ -4,6 +4,7 @@ using AuthService.Data;
 using AuthService.Models;
 using AuthService.Services;
 using ClubReportHub.Shared.Auth;
+using ClubReportHub.Shared.Rosters;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -34,7 +35,7 @@ public static class EmailLoginEndpoints
         }).RequireAuthorization(AuthPolicies.SystemAdministration).RequireRateLimiting("emailSignInLimit");
     }
 
-    public static async Task<IResult> Login(EmailLoginRequest input, AuthDbContext db, RefreshTokenService tokens, StudentRosterAccess roster, HttpContext context, CancellationToken ct)
+    public static async Task<IResult> Login(EmailLoginRequest input, AuthDbContext db, RefreshTokenService tokens, StudentRosterAccess roster, IConfiguration configuration, HttpContext context, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
         if (string.IsNullOrWhiteSpace(input.Email) || input.Email.Length > 200
@@ -43,10 +44,13 @@ public static class EmailLoginEndpoints
         var email = input.Email.Trim().ToLowerInvariant();
         var user = await db.Users.Include(x => x.UserRoles).ThenInclude(x => x.Role)
             .SingleOrDefaultAsync(x => x.Email.ToLower() == email, ct);
+        // Legacy hashes have no provenance. Continue trusting those under the existing school-domain policy.
+        var passwordAccepted = user is not null && (!ActorAccountPolicy.IsStudent(user) ||
+            (user.PasswordSetByOperator ?? SchoolRosterEmail.IsManagedSchoolEmail(email, configuration)));
         PasswordVerificationResult verified;
-        try { verified = Hasher.VerifyHashedPassword(user ?? DummyUser, user?.PasswordHash ?? DummyHash, input.Password); }
+        try { verified = Hasher.VerifyHashedPassword(user ?? DummyUser, (passwordAccepted ? user?.PasswordHash : null) ?? DummyHash, input.Password); }
         catch (FormatException) { return Rejected(); }
-        if (user is null || string.IsNullOrEmpty(user.PasswordHash) || verified == PasswordVerificationResult.Failed
+        if (user is null || !passwordAccepted || string.IsNullOrEmpty(user.PasswordHash) || verified == PasswordVerificationResult.Failed
             || !user.IsActive || user.IsLocked || !ActorAccountPolicy.HasValidActorConfiguration(user)) return Rejected();
         var access = await roster.CheckAsync(user, ct);
         if (access == StudentRosterAccessStatus.Unavailable)
@@ -71,6 +75,7 @@ public static class EmailLoginEndpoints
     {
         if (!ValidNewPassword(password)) throw new ArgumentException("Password must contain 12–128 characters.", nameof(password));
         user.PasswordHash = Hasher.HashPassword(user, password);
+        user.PasswordSetByOperator = true;
         user.SecurityVersion++;
         // This SaveChanges persists the hash, security version and token revocations together.
         await tokens.RevokeForUserAsync(user.Id);
