@@ -120,7 +120,9 @@ jobs:
                     LEFT JOIN ClubReportHub_Admin.dbo.ClubCosmeticOwnerships o ON o.ReceiptId=q.Id AND o.UserId=q.UserId
                     WHERE q.RewardId='{reward}' GROUP BY q.Id, q.UserId, q.Amount, q.PolicyVersion
                     FOR JSON PATH) awards FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
-                    """)[0]["awards"]
+                    """).pop().get("awards") or []
+                    if isinstance(awards, str):
+                        awards = json.loads(awards)
                     if awards:
                         if awards != [{"UserId":1017,"Amount":0,"PolicyVersion":"CLUB_TENURE_REWARD_V1","inventoryItems":1}]:
                             raise RuntimeError("QA refusal: unexpected awards")
