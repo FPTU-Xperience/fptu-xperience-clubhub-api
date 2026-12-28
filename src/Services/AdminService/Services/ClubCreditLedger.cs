@@ -16,7 +16,8 @@ internal static class ClubCreditLedger
         from effect in db.ExperienceLedgerEffects.AsNoTracking()
         join contribution in db.Contributions.AsNoTracking() on effect.ContributionId equals contribution.Id
         where effect.UserId == userId && contribution.UserId == userId && contribution.ClubId == clubId
-            && contribution.SourceType == "CLUB" && effect.PolicyVersion != Guid.Empty && effect.VerificationId != Guid.Empty
+            && StudentContributionReadService.ActivitySources.Contains(contribution.SourceType)
+            && effect.PolicyVersion != Guid.Empty && effect.VerificationId != Guid.Empty
         select new CreditEffect(effect.Id, effect.Amount, effect.RecordedAt, effect.SemesterId, effect.ContributionId);
 
     internal static Balance Calculate(int userId, int clubId, IReadOnlyList<CreditEffect> effects, ClubCreditWallet? wallet)
