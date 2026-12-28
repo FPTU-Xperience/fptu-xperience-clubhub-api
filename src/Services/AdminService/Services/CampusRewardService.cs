@@ -4,11 +4,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AdminService.Data;
 using ClubReportHub.Shared.Experience;
+using ClubReportHub.Shared.Rosters;
 using Microsoft.EntityFrameworkCore;
 namespace AdminService.Services;
 
 public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory clients, IConfiguration config,
-    CurrentUserProfileClient profiles, StudentExperienceSourceClient sources)
+    CurrentUserProfileClient profiles, StudentExperienceSourceClient sources, ClubExperienceAuthorityClient clubs, SchoolAccountClient accounts)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public async Task<CampusActivityRewardProof?> ActivityAsync(int id, CancellationToken ct)
@@ -29,6 +30,8 @@ public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory cl
     }
     public async Task<string?> ValidateRuleAsync(CampusReward rule, CancellationToken ct)
     {
+        if (rule.Condition == CampusRewardTag.Condition)
+            return CampusRewardTag.Normalize(rule.ActivityTag) is not null && rule.CampusCode != "GLOBAL" ? null : "ACTIVITY_TAG_INVALID";
         if (rule.Condition == "QUEST_COMPLETED")
             return await db.Quests.AnyAsync(x => x.Id == rule.QuestId && x.SemesterCode == rule.SemesterId
                 && (x.CampusCode == rule.CampusCode || x.CampusCode == "GLOBAL") && x.CriteriaSnapshotJson != null, ct) ? null : "QUEST_RULE_UNAVAILABLE";
@@ -55,6 +58,10 @@ public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory cl
                     candidates[participant.StudentUserId] = JsonSerializer.Serialize(new { participantId = participant.Id, participant.CriteriaVersion, proof.Revision, contributions = proof.Ids }, Json);
             }
         }
+        else if (rule.Condition == CampusRewardTag.Condition)
+        {
+            await CollectTaggedAttendanceAsync(rule, reward.CreatedBy, candidates, ct);
+        }
         else
         {
             var proof = await ActivityAsync(rule.ActivityId!.Value, ct);
@@ -68,6 +75,16 @@ public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory cl
         var awarded = 0;
         foreach (var batch in candidates.Keys.OrderBy(x => x).Chunk(100))
         {
+            if (rule.Condition == CampusRewardTag.Condition)
+            {
+                var received = await db.Set<CampusRewardGrant>()
+                    .Where(x => x.RewardId == rule.Id && batch.Contains(x.UserId)).Select(x => x.UserId).ToArrayAsync(ct);
+                var eligible = await accounts.UsersAsync(batch.Except(received), ct);
+                foreach (var student in eligible.Where(x => x.IsStudent && x.IsActive && !x.IsLocked && x.CampusCode == rule.CampusCode).OrderBy(x => x.UserId))
+                    awarded += await GrantAsync(rule.Id, student.UserId, candidates[student.UserId], ct);
+                continue;
+            }
+
             var people = await profiles.GetAsync(batch, ct);
             foreach (var user in batch)
             {
@@ -78,6 +95,44 @@ public sealed class CampusRewardService(AdminDbContext db, IHttpClientFactory cl
         }
         return awarded;
     }
+    private async Task CollectTaggedAttendanceAsync(CampusReward rule, int authorId, Dictionary<int, string> candidates, CancellationToken ct)
+    {
+        var tag = CampusRewardTag.Normalize(rule.ActivityTag);
+        if (tag is null || rule.CampusCode == "GLOBAL") return;
+        var secret = config["Security:InternalWorkflowToken"];
+        if (string.IsNullOrWhiteSpace(secret)) throw new HttpRequestException("Reward proof authority is unavailable.");
+        var semesterId = await db.Semesters.Where(x => x.SemesterCode == rule.SemesterId)
+            .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+        var semesters = semesterId.HasValue ? new[] { rule.SemesterId, semesterId.Value.ToString("D") } : [rule.SemesterId];
+        var clubScope = await clubs.StudentScopeAsync(authorId, rule.CampusCode, ct);
+        var clubIds = clubScope.Clubs.Where(x => x.CampusCode == rule.CampusCode).Select(x => x.ClubId).Distinct().ToArray();
+        using var client = clients.CreateClient("ExperienceActivity");
+        for (var cursor = 0; ;)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/internal/campus-rewards/tagged-attendance")
+            {
+                Content = JsonContent.Create(new TaggedRewardAttendanceQuery(rule.CampusCode, semesters, tag, clubIds, cursor))
+            };
+            request.Headers.Add("X-Internal-Workflow-Token", secret);
+            using var response = await client.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            var page = await response.Content.ReadFromJsonAsync<TaggedRewardAttendancePage>(ct)
+                ?? throw new HttpRequestException("Invalid tagged reward proof.");
+            if (page.NextActivityId == 0 && page.Items.Length == 0) return;
+            if (page.NextActivityId <= cursor || page.Items.Any(x => x.ActivityId <= cursor || x.ActivityId > page.NextActivityId || x.UserId <= 0))
+                throw new HttpRequestException("Invalid tagged reward cursor.");
+            foreach (var checkIn in page.Items.OrderBy(x => x.ActivityId))
+            {
+                if (candidates.ContainsKey(checkIn.UserId)) continue;
+                candidates[checkIn.UserId] = JsonSerializer.Serialize(new
+                {
+                    checkIn.ActivityId, verifiedAttendance = true, activityTag = tag
+                }, Json);
+            }
+            cursor = page.NextActivityId;
+        }
+    }
+
     private Task<int> GrantAsync(Guid id, int user, string proof, CancellationToken ct) => db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
     {
         db.ChangeTracker.Clear();

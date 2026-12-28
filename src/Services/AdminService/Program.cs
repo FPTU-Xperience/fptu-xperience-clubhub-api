@@ -51,6 +51,7 @@ builder.Services.AddClubReportTracing();
 builder.Services.AddScoped<StudentExperienceSourceClient>();
 builder.Services.AddScoped<CampusRewardService>();
 builder.Services.AddScoped<ClubTenureRewardDelivery>();
+builder.Services.AddScoped<AchievementMissionDelivery>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<SemesterTransition>();
 builder.Services.AddScoped<SemesterTransitionClient>();
@@ -63,6 +64,7 @@ if (!builder.Environment.IsEnvironment("Test") && !builder.Environment.IsEnviron
 {
     builder.Services.AddHostedService<CampusRewardWorker>();
     builder.Services.AddHostedService<ClubTenureRewardWorker>();
+    builder.Services.AddHostedService<AchievementMissionWorker>();
     builder.Services.AddHostedService<SemesterTransitionWorker>();
     builder.Services.AddHostedService<RawFundingSettlementWorker>();
 }
@@ -174,6 +176,7 @@ app.MapAcademicCalendarEndpoints();
 app.MapAcademicProfileEndpoints();
 app.MapStudentInspectionEndpoints();
 app.MapCampusRewardEndpoints();
+app.MapAchievementMissionEndpoints();
 app.MapClubCreditEndpoints();
 app.MapExperiencePolicyEndpoints();
 app.MapRawFundingEndpoints();

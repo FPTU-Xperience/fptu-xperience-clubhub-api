@@ -13,7 +13,8 @@ namespace AdminService.Endpoints;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CampusRewardInput(string Label, string Description, string Kind, string CampusCode, string SemesterId,
     string Condition, int? ActivityId = null, Guid? QuestId = null, int? FromRank = null, int? ToRank = null, int? Stock = null,
-    Dictionary<string, string>? Palette = null, string? AssetUrl = null, IReadOnlyList<Guid>? GrantIds = null, Guid? ExpectedVersion = null);
+    Dictionary<string, string>? Palette = null, string? AssetUrl = null, IReadOnlyList<Guid>? GrantIds = null, Guid? ExpectedVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ActivityTag = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CampusRewardStateInput(Guid ExpectedVersion, string Status);
 public static class CampusRewardEndpoints
@@ -48,6 +49,7 @@ public static class CampusRewardEndpoints
         rule.SemesterId,
         rule.Condition,
         rule.ActivityId,
+        rule.ActivityTag,
         rule.QuestId,
         rule.FromRank,
         rule.ToRank,
@@ -73,6 +75,8 @@ public static class CampusRewardEndpoints
             if (!http.User.IsInRole(AuthRoles.Admin)) query = query.Where(x => x.rule.CampusCode == profile.CampusCode);
         }
         else query = query.Where(x => x.reward.Status == "PUBLISHED" && (x.rule.CampusCode == profile.CampusCode || x.rule.CampusCode == "GLOBAL"));
+        if (Guid.TryParse(semester, out var semesterId))
+            semester = await db.Semesters.Where(x => x.Id == semesterId).Select(x => x.SemesterCode).SingleOrDefaultAsync(ct) ?? semester;
         if (!string.IsNullOrWhiteSpace(semester)) query = query.Where(x => x.rule.SemesterId == semester);
         if (!string.IsNullOrWhiteSpace(campusCode) && campusCode != "GLOBAL") query = query.Where(x => x.rule.CampusCode == campusCode || x.rule.CampusCode == "GLOBAL");
         if (!string.IsNullOrWhiteSpace(search)) query = query.Where(x => x.reward.Label.Contains(search) || x.reward.Description.Contains(search));
@@ -102,12 +106,16 @@ public static class CampusRewardEndpoints
     }
     private static async Task<IResult> SaveDraft(Guid? id, CampusRewardInput input, AdminDbContext db, HttpContext http, CancellationToken ct)
     {
+        var tagged = input.Condition == CampusRewardTag.Condition;
+        var activityTag = tagged ? CampusRewardTag.Normalize(input.ActivityTag) : null;
         if (string.IsNullOrWhiteSpace(input.Label) || input.Label.Length > 80 || input.Description is null || input.Description.Length > 2000
             || !CampusCodes.All.Contains(input.CampusCode) || string.IsNullOrWhiteSpace(input.SemesterId) || input.SemesterId.Length > 30 || input.Stock is < 1 or > 100000
             || input.Kind is not ("COLOR" or "SHAPE" or "FRAME" or "BUNDLE")
-            || input.Condition is not ("ACTIVITY_ATTENDANCE" or "QUEST_COMPLETED" or "CONTEST_RANK")
+            || input.Condition is not ("ACTIVITY_ATTENDANCE" or "QUEST_COMPLETED" or "CONTEST_RANK" or CampusRewardTag.Condition)
             || input.Condition == "QUEST_COMPLETED" && (input.QuestId is null || input.QuestId == Guid.Empty || input.ActivityId is not null)
-            || input.Condition != "QUEST_COMPLETED" && (input.ActivityId is null or <= 0 || input.QuestId is not null)
+            || input.Condition is "ACTIVITY_ATTENDANCE" or "CONTEST_RANK" && (input.ActivityId is null or <= 0 || input.QuestId is not null)
+            || tagged && (activityTag is null || input.ActivityId is not null || input.QuestId is not null || input.CampusCode == "GLOBAL")
+            || !tagged && input.ActivityTag is not null
             || input.Condition == "CONTEST_RANK" && (input.FromRank is null or < 1 || input.ToRank is null or > 100000 || input.ToRank < input.FromRank)
             || input.Condition != "CONTEST_RANK" && (input.FromRank is not null || input.ToRank is not null))
             return ApiOperations.Error(400, "INVALID_CAMPUS_REWARD", "Check reward, semester and condition fields.");
@@ -119,6 +127,7 @@ public static class CampusRewardEndpoints
         if (reward.Status != "DRAFT" || id is not null && reward.Version != input.ExpectedVersion) return ApiOperations.Error(409, "REWARD_LOCKED", "Only the current draft can be edited.");
         rule.CampusCode = input.CampusCode; rule.SemesterId = input.SemesterId; rule.Condition = input.Condition; rule.ActivityId = input.ActivityId;
         rule.QuestId = input.QuestId; rule.FromRank = input.FromRank; rule.ToRank = input.ToRank; rule.Stock = input.Stock;
+        rule.ActivityTag = activityTag;
         var error = await http.RequestServices.GetRequiredService<CampusRewardService>().ValidateRuleAsync(rule, ct);
         if (error is not null) return ApiOperations.Error(400, error, "The condition must reference a school activity or quest in this campus and semester.");
         Guid[] grants;

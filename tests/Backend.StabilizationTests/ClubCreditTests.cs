@@ -315,6 +315,94 @@ public sealed class ClubCreditTests
         });
     }
 
+
+    [Fact]
+    public async Task AchievementMissionsUseAuthoritiesAndGrantOnceWithoutCharging()
+    {
+        await using var fixture = await Fixture.Create();
+        using var manager = fixture.Client(100);
+        using var student = fixture.Client(200);
+        using var affairs = fixture.Client(300);
+        fixture.Authority.JoinedAt = fixture.Clock.Utc.AddMonths(-2);
+        var reward = await fixture.Reward(manager, 25);
+        const string path = "/api/achievement-missions";
+        var clubInput = new
+        {
+            clubId = 1, title = "Hai hoạt động của CLB", kind = "ATTENDANCE", target = 2,
+            rewardId = reward.GetProperty("id").GetGuid()
+        };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(student, path, clubInput, "student")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(manager, path, clubInput with { clubId = 2 }, "wrong-club")).StatusCode);
+        var clubMission = await Json(await Send(manager, path, clubInput, "new-club"));
+        Assert.Equal(clubMission.GetProperty("id").GetGuid(),
+            (await Json(await Send(manager, path, clubInput, "new-club"))).GetProperty("id").GetGuid());
+
+        var term = new Semester { SemesterCode = "FALL2026" };
+        var campusGift = new ClubReward { Label = "School colors", ClubId = 0, Status = "PUBLISHED", Kind = "COLOR" };
+        await fixture.Db(async db =>
+        {
+            var cosmetic = new ClubCosmeticDefinition { ClubId = 0, Kind = "COLOR", Label = "School colors" };
+            campusGift.GrantIdsJson = JsonSerializer.Serialize(new[] { cosmetic.Id });
+            db.AddRange(term, cosmetic, campusGift, new CampusReward
+            {
+                Id = campusGift.Id, CampusCode = "HAN", SemesterId = term.SemesterCode, Condition = "QUEST_COMPLETED", Stock = 1
+            });
+            await db.SaveChangesAsync();
+        });
+        var schoolInput = new
+        {
+            clubId = 0, semester = term.SemesterCode, title = "Thành viên hai tháng", kind = "TENURE", target = 2,
+            tenureClubId = 1, rewardId = campusGift.Id
+        };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(manager, path, schoolInput, "manager-school")).StatusCode);
+        var schoolMission = await Json(await Send(affairs, path, schoolInput, "new-school"));
+        var schoolId = schoolMission.GetProperty("id").GetGuid();
+        var clubId = clubMission.GetProperty("id").GetGuid();
+        var attendanceSchool = new
+        {
+            clubId = 0, semester = term.SemesterCode, title = "Hoạt động cấp trường", kind = "ATTENDANCE", target = 2,
+            activityIds = new[] { 500, 501 }, rewardId = campusGift.Id
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(affairs, path, attendanceSchool with { activityIds = [500, 700] }, "outside-scope")).StatusCode);
+        var schoolActivity = await Json(await Send(affairs, path, attendanceSchool, "school-activity"));
+        var schoolActivityId = schoolActivity.GetProperty("id").GetGuid();
+        var before = fixture.Clock.Utc.AddDays(-3);
+        fixture.Authority.ClubChecks = [new(200, 300, before), new(200, 300, before.AddHours(1)),
+            new(200, 301, fixture.Authority.JoinedAt.Value.AddDays(-1))];
+        var progress = Assert.Single((await student.GetFromJsonAsync<JsonElement>(path + "?scope=CLUB")).GetProperty("items").EnumerateArray());
+        Assert.Equal(1, progress.GetProperty("current").GetInt32());
+        Assert.Equal(50, progress.GetProperty("percent").GetInt32());
+        await fixture.DeliverMission(clubId);
+        await fixture.Db(async db => Assert.Empty(await db.Set<AchievementMissionAward>().ToArrayAsync()));
+
+        fixture.Authority.ClubChecks = [.. fixture.Authority.ClubChecks, new(200, 302, before)];
+        fixture.Authority.SchoolChecks = [new(200, 500, before), new(200, 501, before)];
+        foreach (var id in new[] { clubId, schoolId, schoolActivityId })
+        {
+            await fixture.DeliverMission(id);
+            await fixture.DeliverMission(id);
+        }
+
+        var wallet = await student.GetFromJsonAsync<JsonElement>("/api/clubs/1/wallet/me");
+        Assert.Equal(100, wallet.GetProperty("balance").GetDecimal());
+        var owned = await student.GetFromJsonAsync<JsonElement>("/api/users/me/cosmetics");
+        Assert.Equal(2, owned.GetProperty("items").GetArrayLength());
+        await fixture.Db(async db =>
+        {
+            Assert.Equal(3, await db.Set<AchievementMissionAward>().CountAsync());
+            Assert.Equal(3, await db.Set<ClubRewardRedemption>().CountAsync(x => x.Amount == 0));
+            Assert.Empty(await db.Set<CampusRewardGrant>().ToArrayAsync());
+            Assert.Equal(1, (await db.Set<CampusReward>().SingleAsync()).Stock);
+        });
+        var pause = await Send(manager, path + "/" + clubId + "/state",
+            new { version = clubMission.GetProperty("version").GetGuid(), published = false }, "pause", HttpMethod.Patch);
+        Assert.Equal(HttpStatusCode.OK, pause.StatusCode);
+        fixture.Authority.MemberActive = false;
+        var earned = Assert.Single((await student.GetFromJsonAsync<JsonElement>(path + "?scope=CLUB")).GetProperty("items").EnumerateArray());
+        Assert.Equal(100, earned.GetProperty("percent").GetInt32());
+        Assert.NotEqual(JsonValueKind.Null, earned.GetProperty("awardedAt").ValueKind);
+    }
+
     private static object Draft(decimal price, Guid? version = null) => new
     {
         label = "Club palette",
@@ -337,6 +425,8 @@ public sealed class ClubCreditTests
     {
         internal bool MemberActive = true;
         internal DateTimeOffset? JoinedAt;
+        internal MissionAttendanceRow[] ClubChecks = [];
+        internal MissionAttendanceRow[] SchoolChecks = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -352,6 +442,23 @@ public sealed class ClubCreditTests
             }
             if (path == "/api/v2/activities/300") return Ok(new { id = 300, clubId = 1 });
             if (path == "/api/v2/activities/301") return new(HttpStatusCode.NotFound);
+            if (path.EndsWith("/achievement-missions/attendance"))
+            {
+                var input = (await request.Content!.ReadFromJsonAsync<MissionAttendanceQuery>(ct))!;
+                var rows = input.Scope.ClubId == 1 ? ClubChecks : SchoolChecks;
+                return input.UserIds.Length > 0
+                    ? Ok(new MissionAttendancePage(rows.Where(x => input.UserIds.Contains(x.UserId)).ToArray(), 0))
+                    : Ok(input.AfterUserId == 0 && rows.Length > 0 ? new MissionAttendancePage(rows, rows.Max(x => x.UserId)) : new MissionAttendancePage([], 0));
+            }
+            if (path.EndsWith("/achievement-missions/activities"))
+            {
+                var input = (await request.Content!.ReadFromJsonAsync<MissionActivityQuery>(ct))!;
+                return Ok(new MissionActivityPage(input.ActivityIds.Where(x => x is 500 or 501)
+                    .Select(id => new MissionActivityOption(id, "Campus activity " + id)).ToArray(), false));
+            }
+            if (path.EndsWith("/student/club-scope"))
+                return Ok(new StudentClubScope([new(1, "C1", "Club 1", "", "HAN",
+                    MemberActive && JoinedAt.HasValue, MemberActive, JoinedAt, Guid.Empty, null)], DateTimeOffset.UtcNow, "1"));
             if (path.EndsWith("/tenure-members"))
             {
                 var members = JoinedAt.HasValue && MemberActive && request.RequestUri.Query == "?afterUserId=0"
@@ -401,7 +508,8 @@ public sealed class ClubCreditTests
                 builder.Services.AddHttpClient(service, c => c.BaseAddress = client.BaseAddress)
                     .ConfigurePrimaryHttpMessageHandler(() => authority);
             builder.Services.AddScoped<ClubTenureRewardDelivery>();
-            var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.MapClubCreditEndpoints();
+            builder.Services.AddScoped<AchievementMissionDelivery>();
+            var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.MapClubCreditEndpoints(); app.MapAchievementMissionEndpoints();
             var fixture = new Fixture(app, sqlite, authority, clock);
             await fixture.Db(async db =>
             {
@@ -444,6 +552,12 @@ public sealed class ClubCreditTests
             await using var scope = app.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<ClubTenureRewardDelivery>().ReconcileAsync(1, CancellationToken.None);
         }
+        internal async Task DeliverMission(Guid missionId)
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<AchievementMissionDelivery>().ReconcileAsync(missionId, CancellationToken.None);
+        }
+
         internal Task Delta(decimal amount) => Db(async db =>
         {
             var contribution = await db.Contributions.SingleAsync(row => row.Id == ClubContribution);
@@ -474,7 +588,7 @@ public sealed class ClubCreditTests
         });
         internal HttpClient Client(int id)
         {
-            var token = new JwtSecurityToken("ClubReportHub", "ClubReportHub.Client", [new Claim(JwtRegisteredClaimNames.Sub, id.ToString()), new Claim(ClaimTypes.Role, id == 100 ? AuthRoles.ClubManager : AuthRoles.ClubMember), new Claim("campus", "HAN")], DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddHours(1), new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256));
+            var token = new JwtSecurityToken("ClubReportHub", "ClubReportHub.Client", [new Claim(JwtRegisteredClaimNames.Sub, id.ToString()), new Claim(ClaimTypes.Role, id == 300 ? AuthRoles.StudentAffairsAdmin : id == 100 ? AuthRoles.ClubManager : AuthRoles.ClubMember), new Claim("campus", "HAN")], DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddHours(1), new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256));
             var client = app.GetTestClient(); client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new JwtSecurityTokenHandler().WriteToken(token)); return client;
         }
         internal async Task<JsonElement> Reward(HttpClient owner, decimal price, DateTimeOffset? opens = null, DateTimeOffset? closes = null)

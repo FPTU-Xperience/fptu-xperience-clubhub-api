@@ -15,6 +15,7 @@ app.UseActivityServicePipeline();
 
 // Đăng ký các nhóm endpoint.
 app.MapCampusRewardProofEndpoints();
+app.MapAchievementMissionSourceEndpoints();
 app.MapSystemEndpoints();
 app.MapActivityEndpoints();
 app.MapActivityContestEndpoints();
