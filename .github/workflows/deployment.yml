@@ -1,12 +1,12 @@
-name: Stage 1 HCM activity scenarios
+name: Verify the QA08 tenure reward on production
 
 on:
   workflow_dispatch:
     inputs:
-      inventory_demo:
-        description: Count accounts, clubs, assets and conflicting roster codes
-        type: boolean
-        default: false
+      reward_id:
+        description: Published QA08 reward ID
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -16,52 +16,121 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  observe:
-    if: github.ref == 'refs/heads/ops/launch-data-20261223'
+  verify:
+    if: github.ref == 'refs/heads/ops/qa08-tenure-acceptance'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     environment: production
     steps:
-      - name: Read the campus inventory
+      - name: Verify one automatic grant and restore QA08 membership
         uses: appleboy/ssh-action@v1.0.3
         env:
-          INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
+          QA_REWARD: ${{ inputs.reward_id }}
         with:
           host: ${{ secrets.VPC_HOST }}
           username: ${{ secrets.VPC_USERNAME }}
           key: ${{ secrets.VPC_SSH_KEY }}
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
-          command_timeout: 4m
-          envs: INVENTORY_DEMO
+          command_timeout: 9m
+          envs: QA_REWARD
           script: |
             set -eu
             python3 -B - <<'PY'
             import json
-            import collections
             import os
-            import platform
-            import shutil
+            import re
+            import signal
             import subprocess
             import time
+            import uuid
 
-            def run(*args, **kwargs):
-                return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
+            reward = str(uuid.UUID(os.environ["QA_REWARD"]))
+            target = "m.Id=5382 AND m.ClubId=1090 AND m.UserId=1017 AND m.Status=N'Approved' AND m.IsDeleted=0"
+            date = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+[+-][0-9]{2}:[0-9]{2}")
 
-            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            query=r'''
-            USE ClubReportHub_Activity;
-            SET NOCOUNT ON;
-            SELECT (SELECT MigrationId migration, ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
-            FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT a.Id activityId,a.Status status,a.PublicationStatus publication,c.RequiresAttendance requiresAttendance
-            FROM dbo.Activities a JOIN dbo.ActivityContests c ON c.ActivityId=a.Id
-            WHERE a.Id IN (2523,2524) AND a.Title LIKE N'[[]QA Cuộc thi 20261224] %' ORDER BY a.Id FOR JSON PATH,ROOT('verifiedFixtures'));
-            '''
-            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
-            if result.returncode:raise SystemExit(1)
+            def sql(query):
+                result = subprocess.run(
+                    ["docker", "exec", "-i", "clubreporthub-sqlserver", "sh", "-c",
+                     'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001'],
+                    input="SET NOCOUNT ON; SET XACT_ABORT ON;\n"+query, text=True, capture_output=True, timeout=20)
+                if result.returncode:
+                    errors = [line[:230] for line in result.stdout.splitlines() if line.startswith(("Msg ", "QA refusal"))]
+                    raise RuntimeError("QA SQL verification failed " + " ".join(errors))
+                return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+            def interrupted(signum, frame):
+                raise InterruptedError("QA run interrupted")
+
+            signal.signal(signal.SIGTERM, interrupted)
+            baseline = sql(f"""
+            SELECT m.ReviewedAtUtc original, m.ConcurrencyToken version, DATEADD(day,-35,SYSUTCDATETIME()) shifted
+            FROM ClubReportHub_Club.dbo.ClubMemberships m
+            JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=m.ClubId AND c.Code=N'QA08HNCLB' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL
+            WHERE {target} AND m.ReviewedAtUtc IS NOT NULL FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
+            """)
+            if len(baseline) != 1:
+                raise RuntimeError("QA refusal: expected exactly one fixture membership")
+            entry = baseline[0]
+            original = entry["original"]
+            shifted = entry["shifted"]
+            if not date.fullmatch(original) or not re.fullmatch(r"[0-9T:.-]+", shifted):
+                raise RuntimeError("QA refusal: unexpected SQL datetime")
+            original_value = f"CONVERT(datetimeoffset(7),N'{original}',127)"
+            shifted_value = f"CONVERT(datetimeoffset(7),N'{shifted}+00:00',127)"
+            version = str(uuid.UUID(entry["version"]))
+            print(json.dumps({"qaClubId":1090,"qaMembershipId":5382,"originalReviewTime":original}), flush=True)
+            try:
+                sql(f"""
+                BEGIN TRAN;
+                IF NOT EXISTS (
+                    SELECT 1 FROM ClubReportHub_Admin.dbo.ClubTenureRewards t
+                    JOIN ClubReportHub_Admin.dbo.ClubRewards r ON r.Id=t.RewardId
+                    WHERE t.ClubId=1090 AND t.RewardId='{reward}' AND t.Months=1
+                        AND r.ClubId=1090 AND r.Status=N'PUBLISHED' AND r.CreatedBy=1017
+                        AND r.Label=N'[QA] Bộ màu thâm niên thử nghiệm'
+                ) THROW 51000, 'QA refusal: exact reward rule missing.', 1;
+                IF (SELECT COUNT(*) FROM ClubReportHub_Admin.dbo.ClubTenureRewards WHERE ClubId=1090)<>1
+                    THROW 51000, 'QA refusal: other tenure rules exist.', 1;
+                IF EXISTS (SELECT 1 FROM ClubReportHub_Admin.dbo.ClubRewardRedemptions WHERE RewardId='{reward}')
+                    THROW 51000, 'QA refusal: reward was already acquired.', 1;
+                IF EXISTS (
+                    SELECT 1 FROM ClubReportHub_Club.dbo.ClubMemberships
+                    WHERE ClubId=1090 AND Id<>5382 AND Status=N'Approved' AND IsDeleted=0
+                        AND DATEADD(month,1,COALESCE(ReviewedAtUtc,RequestedAtUtc))<=DATEADD(minute,15,SYSUTCDATETIME())
+                ) THROW 51000, 'QA refusal: another member could qualify.', 1;
+                UPDATE m SET ReviewedAtUtc={shifted_value}
+                FROM ClubReportHub_Club.dbo.ClubMemberships m
+                WHERE {target} AND m.ConcurrencyToken='{version}' AND m.ReviewedAtUtc={original_value};
+                IF @@ROWCOUNT<>1 THROW 51000, 'QA refusal: fixture date changed.', 1;
+                COMMIT;
+                """)
+                end = time.monotonic() + 375
+                while time.monotonic() < end:
+                    awards = sql(f"""
+                    SELECT (SELECT q.UserId, q.Amount, q.PolicyVersion, COUNT(o.CosmeticId) inventoryItems
+                    FROM ClubReportHub_Admin.dbo.ClubRewardRedemptions q
+                    LEFT JOIN ClubReportHub_Admin.dbo.ClubCosmeticOwnerships o ON o.ReceiptId=q.Id AND o.UserId=q.UserId
+                    WHERE q.RewardId='{reward}' GROUP BY q.Id, q.UserId, q.Amount, q.PolicyVersion
+                    FOR JSON PATH) awards FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
+                    """)[0]["awards"]
+                    if awards:
+                        if awards != [{"UserId":1017,"Amount":0,"PolicyVersion":"CLUB_TENURE_REWARD_V1","inventoryItems":1}]:
+                            raise RuntimeError("QA refusal: unexpected awards")
+                        print(json.dumps({"automaticGrant":awards[0]}), flush=True)
+                        break
+                    time.sleep(10)
+                else:
+                    raise RuntimeError("QA tenure worker did not grant the gift within 375 seconds")
+            finally:
+                restored = sql(f"""
+                UPDATE m SET ReviewedAtUtc={original_value}
+                FROM ClubReportHub_Club.dbo.ClubMemberships m
+                WHERE {target} AND m.ReviewedAtUtc={shifted_value};
+                SELECT COUNT(*) restored FROM ClubReportHub_Club.dbo.ClubMemberships m
+                WHERE {target} AND m.ReviewedAtUtc={original_value} FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
+                """)
+                if restored != [{"restored":1}]:
+                    raise RuntimeError("QA membership has changed concurrently; original value was not restored")
+                print(json.dumps({"qaMembershipRestored":True}), flush=True)
             PY
