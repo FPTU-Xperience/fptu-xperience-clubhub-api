@@ -152,7 +152,7 @@ public static class ActivityStaffingEndpoints
             canAwardPoints = false,
             capabilities = new { canManageAssignments = source.Scope.Can("event.staff.assign") && Operational(source, http), canManageRecruitment = source.Scope.Can("event.staff.assign") && Operational(source, http), canReviewApplications = canReview && Operational(source, http), canVerify = verify.Attendance || verify.Work },
             publicAssignments = source.Execution.IsPublished ? assignments.Where(x => x.Status != "REMOVED").Select(x => new
-            { x.Id, x.UserId, x.DisplayName, x.ActionRuleId, actionName = Definition(rules.Single(r => r.Id == x.ActionRuleId)).Name, x.AssignmentKind }) : [],
+            { x.Id, x.DisplayName, x.ActionRuleId, actionName = Definition(rules.Single(r => r.Id == x.ActionRuleId)).Name, x.AssignmentKind }) : [],
             applications = applications.Select(x => new
             {
                 x.Id,

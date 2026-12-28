@@ -15,6 +15,13 @@ namespace Backend.StabilizationTests;
 
 public sealed partial class CrossServiceWorkflowAuthorizationTests
 {
+    private static IEnumerable<string> NamedGatewayTestPolicies(IConfiguration configuration)
+        => configuration.GetSection("ReverseProxy:Routes").GetChildren()
+            .Select(route => route["RateLimiterPolicy"]).OfType<string>()
+            .Where(policy => !string.Equals(policy, "disable", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(policy, "default", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
     [Fact]
     public async Task ProfileReads_RequireSignInAndRemainAvailableWhenWriteLimitIsReached()
     {
@@ -31,7 +38,6 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
             ["Jwt:Issuer"] = "ClubReportHub", ["Jwt:Audience"] = "ClubReportHub.Client", ["Jwt:SigningKey"] = SigningKey
         });
         builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
-        var routes = builder.Configuration.GetSection("ReverseProxy:Routes");
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -40,9 +46,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
                 {
                     PermitLimit = 1, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
                 }));
-            foreach (var policy in routes.GetChildren().Select(route => route["RateLimiterPolicy"])
-                .Where(policy => policy is not null && !string.Equals(policy, "disable", StringComparison.OrdinalIgnoreCase)).Distinct())
-                options.AddPolicy(policy!, _ => RateLimitPartition.GetNoLimiter("test-global-limit"));
+            foreach (var policy in NamedGatewayTestPolicies(builder.Configuration))
+                options.AddPolicy(policy, _ => RateLimitPartition.GetNoLimiter("test-global-limit"));
         });
         builder.Services.AddReverseProxy().LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
         await using var app = builder.Build();
@@ -119,9 +124,8 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         builder.Services.AddClubReportJwtValidation(builder.Configuration, builder.Environment);
         builder.Services.AddRateLimiter(options =>
         {
-            foreach (var policy in builder.Configuration.GetSection("ReverseProxy:Routes").GetChildren()
-                .Select(route => route["RateLimiterPolicy"]).Where(policy => policy is not null).Distinct())
-                options.AddPolicy(policy!, _ => RateLimitPartition.GetNoLimiter("test-route-selection"));
+            foreach (var policy in NamedGatewayTestPolicies(builder.Configuration))
+                options.AddPolicy(policy, _ => RateLimitPartition.GetNoLimiter("test-route-selection"));
         });
         builder.Services.AddReverseProxy().LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
         await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.UseRateLimiter();
