@@ -50,6 +50,7 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddClubReportTracing();
 builder.Services.AddScoped<StudentExperienceSourceClient>();
 builder.Services.AddScoped<CampusRewardService>();
+builder.Services.AddScoped<ClubTenureRewardDelivery>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<SemesterTransition>();
 builder.Services.AddScoped<SemesterTransitionClient>();
@@ -61,6 +62,7 @@ builder.Services.AddHttpClient("SemesterTransitionReport", client =>
 if (!builder.Environment.IsEnvironment("Test") && !builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<CampusRewardWorker>();
+    builder.Services.AddHostedService<ClubTenureRewardWorker>();
     builder.Services.AddHostedService<SemesterTransitionWorker>();
     builder.Services.AddHostedService<RawFundingSettlementWorker>();
 }

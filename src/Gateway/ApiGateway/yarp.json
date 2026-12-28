@@ -18,6 +18,10 @@
         "Order": -35, "ClusterId": "admin-service", "AuthorizationPolicy": "Default", "RateLimiterPolicy": "general-api",
         "Match": { "Path": "/api/clubs/{clubId}/rewards", "Methods": ["POST"] }
       },
+      "club-tenure-reward-catalog": {
+        "Order": -36, "ClusterId": "admin-service", "AuthorizationPolicy": "Anonymous", "RateLimiterPolicy": "general-api",
+        "Match": { "Path": "/api/clubs/{clubId}/rewards/tenure", "Methods": ["GET"] }
+      },
       "club-reward-operations": {
         "Order": -35, "ClusterId": "admin-service", "AuthorizationPolicy": "Default", "RateLimiterPolicy": "general-api",
         "Match": { "Path": "/api/clubs/{clubId}/rewards/{**catch-all}" }

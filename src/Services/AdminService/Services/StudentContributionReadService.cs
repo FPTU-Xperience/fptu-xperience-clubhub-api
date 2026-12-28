@@ -11,7 +11,7 @@ internal static class StudentContributionReadService
     internal static readonly string[] ActivitySources = ["CLUB", "CLOSING_ACTION", "CLOSING_DUTY"];
 
     internal static async Task<IResult> PageAsync(int userId, string? semesterId, string? status, string? pillar,
-        int? page, int? pageSize, AdminDbContext db, CancellationToken ct, bool declarationsOnly = false)
+        int? page, int? pageSize, AdminDbContext db, CancellationToken ct, bool declarationsOnly = false, bool activitiesOnly = false)
     {
         if (page is < 1 || pageSize is < 1 or > 100)
             return ApiOperations.Error(400, "INVALID_PAGINATION", "Use page >= 1 and pageSize 1–100.");
@@ -23,7 +23,16 @@ internal static class StudentContributionReadService
         var canonical = db.Contributions.AsNoTracking().Where(x => x.UserId == userId);
         var legacy = db.SelfDeclarations.AsNoTracking().Where(x => x.StudentId == userId
             && !db.Contributions.Any(c => c.Id == x.Id));
-        if (declarationsOnly) canonical = canonical.Where(x => !ActivitySources.Contains(x.SourceType));
+        if (declarationsOnly)
+        {
+            canonical = ExternalDeclarations(canonical);
+            legacy = legacy.Where(x => x.IsOutsideClub);
+        }
+        if (activitiesOnly)
+        {
+            canonical = canonical.Where(x => x.ActivityId != null && ActivitySources.Contains(x.SourceType));
+            legacy = legacy.Where(_ => false);
+        }
         if (!string.IsNullOrWhiteSpace(semesterId))
         {
             var id = Guid.TryParse(semesterId, out var parsed) ? parsed : Guid.Empty;
@@ -60,6 +69,9 @@ internal static class StudentContributionReadService
         return Results.Ok(new StudentContributionPage(items, current, size, total, total,
             (int)Math.Ceiling((decimal)total / size)));
     }
+
+    internal static IQueryable<VerifiedContribution> ExternalDeclarations(IQueryable<VerifiedContribution> source) =>
+        source.Where(x => x.SourceType == "EXTERNAL" || x.SourceType == "REAL_WORLD");
 
     private static LegacyContributionItem Legacy(SelfDeclaration row) => new(row.Id, row.StudentId,
         row.IsOutsideClub ? "EXTERNAL" : "CLUB", "LEGACY_DECLARATION", $"LEGACY_DECLARATION:{row.Id}",

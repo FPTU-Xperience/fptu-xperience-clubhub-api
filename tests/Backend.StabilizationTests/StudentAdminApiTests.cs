@@ -185,6 +185,52 @@ public sealed partial class CrossServiceWorkflowAuthorizationTests
         Assert.Equal(1, filtered.GetProperty("totalItems").GetInt32());
     }
 
+    [Fact]
+    public async Task Student_ExternalDeclarationsAndSystemJourneyUseSeparateSources()
+    {
+        await using var app = await CreateStudentAdminAppAsync();
+        using var client = CreateAdminContractClient(app, 104, AuthRoles.ClubMember);
+        Guid activityId;
+        var external = new VerifiedContribution
+        {
+            UserId = 104,
+            SourceType = "EXTERNAL",
+            SourceKey = "External workshop",
+            SemesterId = "FA26",
+            Title = "External workshop",
+            Status = "APPROVED",
+            RawPoints = 25,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            OccurredAt = DateTimeOffset.UtcNow,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        };
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
+            activityId = await SeedStudentContributionAsync(db, 104, "FA26", "Academic", 60, activityId: 22);
+            external.ProposedAttributesJson = await db.Contributions.Where(x => x.Id == activityId)
+                .Select(x => x.ProposedAttributesJson).SingleAsync();
+            db.Add(external);
+            db.AddRange(
+                new SelfDeclaration { StudentId = 104, Title = "Outside legacy", IsOutsideClub = true },
+                new SelfDeclaration { StudentId = 104, Title = "Inside legacy", IsOutsideClub = false });
+            await db.SaveChangesAsync();
+        }
+        var declarations = await client.GetFromJsonAsync<JsonElement>("/api/v1/declarations/me");
+        Assert.Equal(2, declarations.GetProperty("totalItems").GetInt32());
+        Assert.All(declarations.GetProperty("items").EnumerateArray(), row =>
+            Assert.Equal("EXTERNAL", row.GetProperty("sourceType").GetString()));
+
+        var summary = await client.GetFromJsonAsync<JsonElement>("/api/v1/declarations/me/summary");
+        Assert.Equal(1, summary.GetProperty("recognizedContributionCount").GetInt32());
+        Assert.Equal(25, summary.GetProperty("rawExperiencePoints").GetDecimal());
+
+        var journey = await client.GetFromJsonAsync<JsonElement>("/api/users/me/contributions?activitiesOnly=true");
+        var contribution = Assert.Single(journey.GetProperty("items").EnumerateArray());
+        Assert.Equal(activityId, contribution.GetProperty("id").GetGuid());
+        Assert.Equal(22, contribution.GetProperty("activityId").GetInt32());
+    }
+
     [ClubManagerSqlFact]
     public async Task Student_SqlServerRadarAndUnionPagingRunAgainstAppliedMigrations()
     {

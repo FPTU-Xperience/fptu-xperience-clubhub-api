@@ -80,6 +80,7 @@ public sealed class AdminDbContext(DbContextOptions<AdminDbContext> options) : D
         CampusRewardModel.Apply(modelBuilder, Database.ProviderName);
         ActivityContestGrantModel.Apply(modelBuilder, Database.ProviderName);
         ClubCreditModel.Apply(modelBuilder, Database.ProviderName);
+        ClubRewardPlacementModel.Apply(modelBuilder);
         RawFundingModel.Apply(modelBuilder, Database.ProviderName);
         AcademicCalendarModel.Apply(modelBuilder);
         SemesterRosterModel.Apply(modelBuilder);

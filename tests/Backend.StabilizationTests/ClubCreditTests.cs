@@ -8,6 +8,7 @@ using System.Text.Json;
 using AdminService.Data;
 using AdminService.Endpoints;
 using AdminService.Security;
+using AdminService.Services;
 using ClubReportHub.Shared.Auth;
 using ClubReportHub.Shared.Experience;
 using ClubReportHub.Shared.Rosters;
@@ -198,6 +199,81 @@ public sealed class ClubCreditTests
         await f.Db(async db => { Assert.Equal(80m, (await db.Set<ClubCreditWallet>().SingleAsync()).Spent); Assert.Single(await db.Set<ClubRewardRedemption>().ToListAsync()); });
     }
 
+    [Fact]
+    public async Task ActivityLinksRequireTheOrganizerAndFollowActivityVisibility()
+    {
+        await using var f = await Fixture.Create();
+        using var owner = f.Client(100);
+        using var member = f.Client(200);
+        var reward = await f.Reward(owner, 80);
+        var id = reward.GetProperty("id").GetGuid();
+        const string visible = "/api/clubs/1/rewards/activities/300";
+        const string privateActivity = "/api/clubs/1/rewards/activities/301";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(member, $"{visible}/{id}", new { }, "no-rights", HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, $"/api/clubs/1/rewards/activities/400/{id}", new { }, "other-club", HttpMethod.Put)).StatusCode);
+        var foreign = new ClubReward { ClubId = 2, Status = "PUBLISHED" };
+        await f.Db(async db => { db.Add(foreign); await db.SaveChangesAsync(); });
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, $"{visible}/{foreign.Id}", new { }, "foreign-gift", HttpMethod.Put)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{visible}/{id}", new { }, "link", HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{visible}/{id}", new { }, "link-retry", HttpMethod.Put)).StatusCode);
+        Assert.Equal(id, Assert.Single((await member.GetFromJsonAsync<JsonElement>(visible))
+            .GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{privateActivity}/{id}", new { }, "link-draft", HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync(privateActivity)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{visible}/{id}", new { }, "unlink", HttpMethod.Delete)).StatusCode);
+        Assert.Empty((await member.GetFromJsonAsync<JsonElement>(visible)).GetProperty("items").EnumerateArray());
+        await f.Db(async db => Assert.Empty(await db.Set<ClubRewardRedemption>().ToListAsync()));
+    }
+
+    [Fact]
+    public async Task TenureRewardArrivesOnceAtTheVietnamCalendarMilestoneWithoutChargingCredit()
+    {
+        await using var f = await Fixture.Create();
+        using var owner = f.Client(100);
+        using var member = f.Client(200);
+        f.Authority.JoinedAt = new DateTimeOffset(2026, 1, 31, 0, 30, 0, TimeSpan.FromHours(7));
+        var due = new DateTimeOffset(2026, 2, 28, 0, 30, 0, TimeSpan.FromHours(7));
+        f.Clock.Utc = due.ToUniversalTime().AddSeconds(-1);
+        var reward = await f.Reward(owner, 80);
+        var id = reward.GetProperty("id").GetGuid();
+        const string tenure = "/api/clubs/1/rewards/tenure";
+        var wallet = await member.GetFromJsonAsync<JsonElement>("/api/clubs/1/wallet/me");
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, $"{tenure}/{id}", new { months = 0 }, "bad-month", HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(member, $"{tenure}/{id}", new { months = 1 }, "no-rights", HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{tenure}/{id}", new { months = 1 }, "set-rule", HttpMethod.Put)).StatusCode);
+        await f.DeliverTenure();
+        var before = Assert.Single((await member.GetFromJsonAsync<JsonElement>(tenure)).GetProperty("items").EnumerateArray());
+        Assert.Equal(due, before.GetProperty("eligibleAt").GetDateTimeOffset());
+        Assert.False(before.GetProperty("eligible").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, before.GetProperty("receivedAt").ValueKind);
+
+        f.Clock.Utc = due.ToUniversalTime();
+        f.Authority.MemberActive = false;
+        await f.DeliverTenure();
+        await f.Db(async db => Assert.Empty(await db.Set<ClubCosmeticOwnership>().ToListAsync()));
+        f.Authority.MemberActive = true;
+        await f.DeliverTenure();
+        await f.DeliverTenure();
+        var returned = await member.GetFromJsonAsync<JsonElement>($"{tenure}?gift={id}");
+        Assert.Equal(id, returned.GetProperty("featured").GetProperty("id").GetGuid());
+        var after = Assert.Single(returned.GetProperty("items").EnumerateArray());
+        Assert.True(after.GetProperty("eligible").GetBoolean());
+        Assert.Equal(due, after.GetProperty("receivedAt").GetDateTimeOffset());
+        Assert.Single((await member.GetFromJsonAsync<JsonElement>("/api/users/me/cosmetics")).GetProperty("items").EnumerateArray());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{tenure}/{id}", new { }, "remove-rule", HttpMethod.Delete)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, $"{tenure}/{id}", new { months = 1 }, "restore-rule", HttpMethod.Put)).StatusCode);
+        await f.DeliverTenure();
+        Assert.Equal(wallet.GetProperty("balance").GetDecimal(), (await member.GetFromJsonAsync<JsonElement>("/api/clubs/1/wallet/me")).GetProperty("balance").GetDecimal());
+        await f.Db(async db =>
+        {
+            var receipt = Assert.Single(await db.Set<ClubRewardRedemption>().ToListAsync());
+            Assert.Equal(0, receipt.Amount);
+            Assert.Equal("CLUB_TENURE_REWARD_V1", receipt.PolicyVersion);
+        });
+    }
+
     private static object Draft(decimal price, Guid? version = null) => new
     {
         label = "Club palette",
@@ -219,6 +295,7 @@ public sealed class ClubCreditTests
     private sealed class Authority : HttpMessageHandler
     {
         internal bool MemberActive = true;
+        internal DateTimeOffset? JoinedAt;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -226,6 +303,19 @@ public sealed class ClubCreditTests
             {
                 var ids = (await request.Content!.ReadFromJsonAsync<SchoolAccountQuery>(ct))!.UserIds!;
                 return Ok(ids.Select(id => new SchoolAccount(id, $"student{id}@fpt.edu.vn", "Student " + id, "HAN", true, false, true, true)));
+            }
+            if (path.Contains("/activities/") && path.EndsWith("/scope"))
+            {
+                var id = int.Parse(path.Split('/')[^2]);
+                return Ok(new ActivityExperienceScope(id, id == 400 ? 2 : 1));
+            }
+            if (path == "/api/v2/activities/300") return Ok(new { id = 300, clubId = 1 });
+            if (path == "/api/v2/activities/301") return new(HttpStatusCode.NotFound);
+            if (path.EndsWith("/tenure-members"))
+            {
+                var members = JoinedAt.HasValue && MemberActive && request.RequestUri.Query == "?afterUserId=0"
+                    ? new[] { new ClubTenureMember(200, JoinedAt.Value) } : [];
+                return Ok(members);
             }
             if (path.EndsWith("/access"))
             {
@@ -241,7 +331,7 @@ public sealed class ClubCreditTests
             if (request.RequestUri.Query == "?userId=") return new(HttpStatusCode.BadRequest);
             var clubId = int.Parse(path.Split('/').Last());
             var member = request.RequestUri.Query.Contains("userId=200", StringComparison.Ordinal) && MemberActive && clubId == 1;
-            return Ok(new ClubExperienceAuthority(clubId, "Club " + clubId, "HAN", true, member, null));
+            return Ok(new ClubExperienceAuthority(clubId, "Club " + clubId, "HAN", true, member, member ? JoinedAt : null));
         }
         private static HttpResponseMessage Ok(object value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
     }
@@ -265,6 +355,11 @@ public sealed class ClubCreditTests
             builder.Services.AddSingleton(new ClubExperienceAuthorityClient(client, builder.Configuration));
             builder.Services.AddSingleton(new ClubAccessClient(client, new MemoryCache(new MemoryCacheOptions()), NullLogger<ClubAccessClient>.Instance));
             builder.Services.AddSingleton(new MediaAttachmentClient(client, builder.Configuration));
+            builder.Services.AddSingleton(new ActivitySourceClient(client, builder.Configuration));
+            foreach (var service in new[] { "ExperienceActivity", "ExperienceClub" })
+                builder.Services.AddHttpClient(service, c => c.BaseAddress = client.BaseAddress)
+                    .ConfigurePrimaryHttpMessageHandler(() => authority);
+            builder.Services.AddScoped<ClubTenureRewardDelivery>();
             var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.MapClubCreditEndpoints();
             var fixture = new Fixture(app, sqlite, authority, clock);
             await fixture.Db(async db =>
@@ -301,6 +396,11 @@ public sealed class ClubCreditTests
             }); await app.StartAsync(); return fixture;
         }
         internal async Task Db(Func<AdminDbContext, Task> action) { await using var scope = app.Services.CreateAsyncScope(); await action(scope.ServiceProvider.GetRequiredService<AdminDbContext>()); }
+        internal async Task DeliverTenure()
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ClubTenureRewardDelivery>().ReconcileAsync(1, CancellationToken.None);
+        }
         internal Task Delta(decimal amount) => Db(async db =>
         {
             var contribution = await db.Contributions.SingleAsync(row => row.Id == ClubContribution);
