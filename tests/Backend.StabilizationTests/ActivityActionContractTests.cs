@@ -329,7 +329,8 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, $"/api/activities/{id}/final-roles/101",
             new { role = "HOST" }, "campus-host-final-role")).StatusCode);
         var recap = $"/api/activities/{id}/recap";
-        Assert.True((await student.GetFromJsonAsync<JsonElement>(recap)).GetProperty("canSubmit").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync(recap)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await reviewer.GetAsync(recap)).StatusCode);
         var reportPath = $"/api/activities/campus/{id}/report";
         var created = await Send(reviewer, HttpMethod.Post, reportPath, new { summary = "Campus activity completed" }, "campus-report");
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
@@ -348,7 +349,7 @@ public sealed partial class ActivityActionContractTests
             new { expectedVersion = activityVersion, reason = "Try to cancel finalized activity" }, "cancel-finalized-activity")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Post, $"/api/activities/{id}/sessions/{sessionId}/cancel",
             new { expectedVersion = sessionVersion, reason = "Try to cancel finalized session" }, "cancel-finalized-session")).StatusCode);
-        Assert.False((await student.GetFromJsonAsync<JsonElement>(recap)).GetProperty("canSubmit").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync(recap)).StatusCode);
         await f.WithDb(async db =>
         {
             var attendanceXp = await db.OutboxMessages.SingleAsync(x => x.EventType == ExperienceRoutingKeys.AttendanceVerified);
@@ -1427,14 +1428,15 @@ public sealed partial class ActivityActionContractTests
             await db.SaveChangesAsync();
         });
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
+        const string richFeedback = "clubhub-rich-text:v1\n[{\"tag\":\"p\",\"children\":[{\"tag\":\"strong\",\"children\":[\"Good facilitation\"]}]}]";
         var saved = await Send(member, HttpMethod.Put, $"{path}/my-feedback",
-            new { strengths = "Good facilitation" }, "member-recap");
+            new { strengths = richFeedback }, "member-recap");
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         var version = (await Json(saved)).GetProperty("version").GetGuid();
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Put, $"{path}/my-feedback",
             new { weaknesses = "Manager-only example" }, "manager-recap")).StatusCode);
         var own = await member.GetFromJsonAsync<JsonElement>(path);
-        Assert.Equal("Good facilitation", own.GetProperty("myFeedback").GetProperty("strengths").GetString());
+        Assert.Equal(richFeedback, own.GetProperty("myFeedback").GetProperty("strengths").GetString());
         Assert.Empty(own.GetProperty("items").EnumerateArray());
         Assert.DoesNotContain("Manager-only example", own.GetRawText());
         Assert.Equal(2, (await manager.GetFromJsonAsync<JsonElement>(path)).GetProperty("items").GetArrayLength());
@@ -1445,7 +1447,7 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
-    public async Task PublicRecapAllowsOnlyRegisteredNonmembersToWriteAndReadTheirOwnFeedback()
+    public async Task PublicRegistrationDoesNotGrantAccessToInternalRecap()
     {
         await using var f = await Fixture.Create();
         var (_, id) = await f.Approved();
@@ -1468,11 +1470,9 @@ public sealed partial class ActivityActionContractTests
             db.ActivityParticipants.Add(new ActivityParticipant { ActivityId = id, UserId = 101, FullName = "Student 101" });
             await db.SaveChangesAsync();
         });
-        Assert.Equal(HttpStatusCode.OK, (await Send(outsider, HttpMethod.Put, $"{path}/my-feedback",
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsider, HttpMethod.Put, $"{path}/my-feedback",
             new { strengths = "Registered participant feedback" }, "participant-feedback")).StatusCode);
-        var own = await outsider.GetFromJsonAsync<JsonElement>(path);
-        Assert.Equal("Registered participant feedback", own.GetProperty("myFeedback").GetProperty("strengths").GetString());
-        Assert.Empty(own.GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
         await f.WithDb(async db =>
         {
             var registration = await db.ActivityParticipants.SingleAsync(x => x.UserId == 101);
@@ -1540,7 +1540,7 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
-    public async Task ClosingReportUsesTheCampusPolicyAtCompletionAndApprovalClosesRecap()
+    public async Task ClosingReportUsesTheCampusPolicyAndLocksRecapWhileWithReviewer()
     {
         await using var f = await Fixture.Create();
         var (_, id) = await f.Approved();
@@ -1571,9 +1571,30 @@ public sealed partial class ActivityActionContractTests
         Assert.Equal(expectedDeadline, state.GetProperty("deadlineUtc").GetDateTimeOffset());
         Assert.Equal(HttpStatusCode.OK, (await Send(member, HttpMethod.Put, $"{recapPath}/my-feedback",
             new { strengths = "A useful workshop" }, "recap-before-approval")).StatusCode);
-        var submitted = await Send(manager, HttpMethod.Post, reportPath, new { summary = "Workshop completed" }, "submit-closing-report");
+        const string richSummary = "clubhub-rich-text:v1\n[{\"tag\":\"ul\",\"children\":[{\"tag\":\"li\",\"children\":[\"Workshop completed\"]}]}]";
+        var submitted = await Send(manager, HttpMethod.Post, reportPath, new { summary = richSummary }, "submit-closing-report");
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var review = await reviewer.GetFromJsonAsync<JsonElement>(reportPath);
+        Assert.Equal(richSummary, review.GetProperty("report").GetProperty("summary").GetString());
         var version = (await Json(submitted)).GetProperty("version").GetGuid();
+        var locked = await member.GetFromJsonAsync<JsonElement>(recapPath);
+        Assert.False(locked.GetProperty("canSubmit").GetBoolean());
+        Assert.Equal("SUBMITTED", locked.GetProperty("closingReportStatus").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await reviewer.GetAsync(recapPath)).StatusCode);
+        var feedbackVersion = locked.GetProperty("myFeedback").GetProperty("version").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(member, HttpMethod.Put, $"{recapPath}/my-feedback",
+            new { expectedVersion = feedbackVersion, strengths = "Cannot edit during review" }, "recap-during-review")).StatusCode);
+        var returned = await Send(reviewer, HttpMethod.Post, $"{reportPath}/return",
+            new { expectedVersion = version, note = "Add one result" }, "return-closing-report");
+        Assert.Equal(HttpStatusCode.OK, returned.StatusCode);
+        var returnedVersion = (await Json(returned)).GetProperty("version").GetGuid();
+        Assert.True((await member.GetFromJsonAsync<JsonElement>(recapPath)).GetProperty("canSubmit").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await Send(member, HttpMethod.Put, $"{recapPath}/my-feedback",
+            new { expectedVersion = feedbackVersion, strengths = "Updated after return" }, "recap-after-return")).StatusCode);
+        var resubmitted = await Send(manager, HttpMethod.Post, reportPath,
+            new { expectedVersion = returnedVersion, summary = "Updated workshop results" }, "resubmit-closing-report");
+        Assert.Equal(HttpStatusCode.OK, resubmitted.StatusCode);
+        version = (await Json(resubmitted)).GetProperty("version").GetGuid();
         Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{reportPath}/approve",
             new { expectedVersion = version }, "approve-closing-report")).StatusCode);
         Assert.False((await member.GetFromJsonAsync<JsonElement>(recapPath)).GetProperty("canSubmit").GetBoolean());

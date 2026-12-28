@@ -19,15 +19,17 @@ internal static class ActivityRecapEndpoints
 
     private static async Task<IResult> Get(int activityId, int? page, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
+        http.Response.Headers.CacheControl = "no-store";
         var (activity, scope) = await Load(activityId, db, http, ct);
-        var participant = await CanGiveFeedback(activity, scope, db, ct);
-        Require(participant || scope.Manager, 403, "RECAP_ACCESS_DENIED", "An eligible participant or manager is required.");
+        var member = scope.Club.IsApprovedMember;
+        Require(member || scope.Manager, 403, "RECAP_ACCESS_DENIED", "Recap chỉ dành cho thành viên CLB tổ chức.");
         var currentPage = page ?? 1;
         Require(currentPage is >= 1 and <= 10000, 400, "INVALID_RECAP_PAGE", "Choose a valid recap page.");
         var available = activity.Status == ActivityStatuses.Completed;
-        var canSubmit = available && participant && !await IsClosed(activityId, db, ct);
+        var reportStatus = available ? await ClosingReportStatus(activityId, db, ct) : null;
+        var canSubmit = available && member && IsFeedbackOpen(reportStatus);
         var feedback = db.Set<ActivityRecapFeedback>().AsNoTracking().Where(x => x.ActivityId == activityId);
-        var own = available && participant
+        var own = available && member
             ? await feedback.SingleOrDefaultAsync(x => x.UserId == scope.Account.Id, ct) : null;
         var rows = available && scope.Manager
             ? await feedback.OrderBy(x => x.UserId).Skip((currentPage - 1) * PageSize).Take(PageSize + 1).ToListAsync(ct)
@@ -37,6 +39,7 @@ internal static class ActivityRecapEndpoints
             available,
             canSubmit,
             canReview = available && scope.Manager,
+            closingReportStatus = reportStatus,
             myFeedback = own is null ? null : Response(own),
             items = rows.Take(PageSize).Select(Response),
             hasMore = rows.Count > PageSize
@@ -46,8 +49,7 @@ internal static class ActivityRecapEndpoints
     private static async Task<IResult> Save(int activityId, ActivityDbContext db, HttpContext http, CancellationToken ct)
     {
         var (activity, scope) = await Load(activityId, db, http, ct);
-        Require(await CanGiveFeedback(activity, scope, db, ct), 403, "RECAP_MEMBERSHIP_REQUIRED",
-            "Current club membership or an eligible public activity registration is required.");
+        Require(scope.Club.IsApprovedMember, 403, "RECAP_MEMBERSHIP_REQUIRED", "Chỉ thành viên CLB tổ chức mới có thể góp ý.");
         var input = await Body<FeedbackInput>(http, ct);
         var strengths = input.Strengths?.Trim() ?? "";
         var weaknesses = input.Weaknesses?.Trim() ?? "";
@@ -59,9 +61,10 @@ internal static class ActivityRecapEndpoints
         {
             await db.Entry(activity).ReloadAsync(ct);
             Require(activity.Status == ActivityStatuses.Completed, 409, "RECAP_NOT_OPEN", "Recap opens after the activity is completed.");
-            Require(await CanGiveFeedback(activity, scope, db, ct), 403, "RECAP_MEMBERSHIP_REQUIRED",
-                "Current club membership or an eligible public activity registration is required.");
-            Require(!await IsClosed(activityId, db, ct), 409, "RECAP_CLOSED", "The closing report was approved or finalized.");
+            var current = await Authorize(activity.ClubId, http, ct);
+            Require(current.Club.IsApprovedMember, 403, "RECAP_MEMBERSHIP_REQUIRED", "Chỉ thành viên CLB tổ chức mới có thể góp ý.");
+            Require(IsFeedbackOpen(await ClosingReportStatus(activityId, db, ct)), 409, "RECAP_CLOSED",
+                "Góp ý đã khóa vì báo cáo kết thúc đã được gửi CTSV.");
             var own = await db.Set<ActivityRecapFeedback>().SingleOrDefaultAsync(x => x.ActivityId == activityId && x.UserId == scope.Account.Id, ct);
             Require(own?.Version == input.ExpectedVersion, 409, "STALE_RECAP_FEEDBACK", "Reload your feedback before saving.");
             if (own is null)
@@ -82,21 +85,19 @@ internal static class ActivityRecapEndpoints
     {
         var activity = await db.Activities.SingleOrDefaultAsync(x => x.Id == id, ct);
         Require(activity is not null, 404, "ACTIVITY_NOT_FOUND", "Activity does not exist.");
-        var scope = await CampusActivityEndpoints.OrganizerScope(activity!, db, http, ct);
+        Require(activity!.ClubId > 0, 403, "RECAP_ACCESS_DENIED", "Recap chỉ dành cho hoạt động do CLB tổ chức.");
+        var scope = await Authorize(activity.ClubId, http, ct);
         return (activity!, scope);
     }
 
     private static object Response(ActivityRecapFeedback row) =>
         new { row.Version, row.Strengths, row.Weaknesses, row.Suggestions, row.UpdatedAtUtc };
 
-    private static async Task<bool> CanGiveFeedback(ClubActivity activity, Scope scope, ActivityDbContext db, CancellationToken ct) =>
-        scope.Club.IsApprovedMember || !activity.IsInternal && activity.Status == ActivityStatuses.Completed
-            && scope.Account.CampusCode == scope.Club.CampusCode
-            && await db.ActivityParticipants.AnyAsync(row => row.ActivityId == activity.Id
-                && row.UserId == scope.Account.Id && row.CancelledAtUtc == null, ct);
+    private static Task<string?> ClosingReportStatus(int activityId, ActivityDbContext db, CancellationToken ct) =>
+        db.Set<ActivityClosingReport>().AsNoTracking().Where(x => x.ActivityId == activityId)
+            .Select(x => x.Status).SingleOrDefaultAsync(ct);
 
-    private static Task<bool> IsClosed(int activityId, ActivityDbContext db, CancellationToken ct) =>
-        db.Set<ActivityClosingReport>().AnyAsync(x => x.ActivityId == activityId && (x.Status == "APPROVED" || x.Status == "FINALIZED"), ct);
+    private static bool IsFeedbackOpen(string? reportStatus) => reportStatus is null or "RETURNED";
 
     private sealed record FeedbackInput(Guid? ExpectedVersion, string? Strengths, string? Weaknesses, string? Suggestions);
 }
