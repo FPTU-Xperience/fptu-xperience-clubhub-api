@@ -188,6 +188,148 @@ public sealed class CampusDeclarationQueueTests(AdminApiFactory factory) : IClas
         Assert.False(await scope.ServiceProvider.GetRequiredService<AdminDbContext>().SelfDeclarations.AnyAsync(x => x.Title == "Legacy forged campus"));
     }
 
+    [Fact]
+    public async Task QueueSearchAndSummary_RespectCampusBoundaryAndReturnAccurateStatusCounts()
+    {
+        var token = Guid.NewGuid().ToString("N")[..8];
+        var hanSubmitted = Guid.NewGuid();
+        var hanApproved = Guid.NewGuid();
+        var hanClarify = Guid.NewGuid();
+        var hcmHidden = Guid.NewGuid();
+        var attributes = JsonSerializer.Serialize(
+            new ContributionAttributes("T1", "Participant", "Club", "None", [new("Academic", 1)]),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
+            db.SelfDeclarations.AddRange(
+                new SelfDeclaration
+                {
+                    Id = hanSubmitted,
+                    StudentId = 301,
+                    StudentName = $"Nguyen Search {token}",
+                    StudentEmail = $"se{token}@fpt.edu.vn",
+                    CampusCode = "HAN",
+                    IsOutsideClub = true,
+                    Title = $"Hackathon {token}",
+                    Category = "Academic",
+                    Status = "Submitted"
+                },
+                new SelfDeclaration
+                {
+                    Id = hanApproved,
+                    StudentId = 302,
+                    StudentName = $"Tran Search {token}",
+                    StudentEmail = $"tr{token}@fpt.edu.vn",
+                    CampusCode = "HAN",
+                    IsOutsideClub = true,
+                    Title = $"Paper {token}",
+                    Category = "Research",
+                    Status = "Approved"
+                },
+                new SelfDeclaration
+                {
+                    Id = hanClarify,
+                    StudentId = 303,
+                    StudentName = $"Le Other {token}",
+                    StudentEmail = $"le{token}@fpt.edu.vn",
+                    CampusCode = "HAN",
+                    IsOutsideClub = true,
+                    Title = $"Contest {token}",
+                    Category = "Academic",
+                    Status = "RevisionRequested"
+                },
+                new SelfDeclaration
+                {
+                    Id = hcmHidden,
+                    StudentId = 304,
+                    StudentName = $"Pham Search {token}",
+                    StudentEmail = $"ph{token}@fpt.edu.vn",
+                    CampusCode = "HCM",
+                    IsOutsideClub = true,
+                    Title = $"Hackathon HCM {token}",
+                    Category = "Academic",
+                    Status = "Submitted"
+                });
+            db.Contributions.AddRange(
+                new VerifiedContribution
+                {
+                    Id = hanSubmitted,
+                    UserId = 301,
+                    SourceType = "EXTERNAL",
+                    SourceKey = $"DECLARATION:{hanSubmitted:N}",
+                    Title = $"Hackathon {token}",
+                    SemesterId = "FALL2026",
+                    Status = "SUBMITTED",
+                    ProposedAttributesJson = attributes,
+                    SourceSnapshotJson = "{}"
+                },
+                new VerifiedContribution
+                {
+                    Id = hanApproved,
+                    UserId = 302,
+                    SourceType = "EXTERNAL",
+                    SourceKey = $"DECLARATION:{hanApproved:N}",
+                    Title = $"Paper {token}",
+                    SemesterId = "FALL2026",
+                    Status = "APPROVED",
+                    ProposedAttributesJson = attributes,
+                    SourceSnapshotJson = "{}"
+                },
+                new VerifiedContribution
+                {
+                    Id = hanClarify,
+                    UserId = 303,
+                    SourceType = "EXTERNAL",
+                    SourceKey = $"DECLARATION:{hanClarify:N}",
+                    Title = $"Contest {token}",
+                    SemesterId = "FALL2026",
+                    Status = "REVISION_REQUESTED",
+                    ProposedAttributesJson = attributes,
+                    SourceSnapshotJson = "{}"
+                },
+                new VerifiedContribution
+                {
+                    Id = hcmHidden,
+                    UserId = 304,
+                    SourceType = "EXTERNAL",
+                    SourceKey = $"DECLARATION:{hcmHidden:N}",
+                    Title = $"Hackathon HCM {token}",
+                    SemesterId = "FALL2026",
+                    Status = "SUBMITTED",
+                    ProposedAttributesJson = attributes,
+                    SourceSnapshotJson = "{}"
+                });
+            await db.SaveChangesAsync();
+        }
+
+        using var hanStaff = Client("student-affairs-han");
+        using var student = Client("student-2");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync("/api/v1/student-affairs/declarations/summary")).StatusCode);
+
+        var filtered = await hanStaff.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/student-affairs/declarations?search={Uri.EscapeDataString($"search {token}")}&pageSize=10");
+        var ids = filtered.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).ToArray();
+        Assert.Contains(hanSubmitted, ids);
+        Assert.Contains(hanApproved, ids);
+        Assert.DoesNotContain(hanClarify, ids);
+        Assert.DoesNotContain(hcmHidden, ids);
+
+        var summaryAll = await hanStaff.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/student-affairs/declarations/summary?search={Uri.EscapeDataString(token)}");
+        Assert.Equal(3, summaryAll.GetProperty("total").GetInt32());
+        Assert.Equal(1, summaryAll.GetProperty("submitted").GetInt32());
+        Assert.Equal(1, summaryAll.GetProperty("approved").GetInt32());
+        Assert.Equal(0, summaryAll.GetProperty("rejected").GetInt32());
+        Assert.Equal(1, summaryAll.GetProperty("needClarification").GetInt32());
+
+        var summaryDirect = await hanStaff.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/student-affairs/declarations/summary?viaClub=true&search={Uri.EscapeDataString(token)}");
+        Assert.Equal(0, summaryDirect.GetProperty("total").GetInt32());
+    }
+
     private HttpClient Client(string token)
     {
         var client = factory.CreateClient();

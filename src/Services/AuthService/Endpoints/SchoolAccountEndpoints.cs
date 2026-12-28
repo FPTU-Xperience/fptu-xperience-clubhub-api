@@ -56,7 +56,7 @@ public static class SchoolAccountEndpoints
         var input = await BoundedJsonRequest.ReadAsync<SchoolAccountProvisionInput>(http, 256 * 1024, ct);
         RosterErrors.Check(CampusCodes.FiveCampuses.Contains(input.CampusCode) && input.Emails is { Length: > 0 and <= 500 }
             && input.Emails.All(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200 && SchoolRosterEmail.IsAllowed(x.Trim(), configuration)),
-            400, "INVALID_ACCOUNT_QUERY", "Use one to 500 school email addresses for a canonical campus.");
+            400, "INVALID_ACCOUNT_QUERY", "Use one to 500 valid email addresses for a canonical campus.");
 
         var emails = input.Emails.Select(x => x.Trim().ToLowerInvariant()).Distinct().ToArray();
         var users = await db.Users.Include(x => x.UserRoles).ThenInclude(x => x.Role)

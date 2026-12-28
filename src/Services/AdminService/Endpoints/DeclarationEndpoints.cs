@@ -50,6 +50,9 @@ public static class DeclarationEndpoints
             .WithName("GetDeclarationsQueue")
             .Produces<PagedResult<DeclarationResponse>>();
 
+        studentAffairs.MapGet("/summary", GetDeclarationsSummaryAsync)
+            .WithName("GetDeclarationsSummary");
+
         studentAffairs.MapPost("/{id:guid}/review", ReviewDeclarationAsync)
             .WithName("ReviewDeclaration")
             .Produces<DeclarationResponse>();
@@ -153,20 +156,23 @@ public static class DeclarationEndpoints
         return ApiOperations.Error(409, "LEGACY_DECLARATION_UPGRADE_REQUIRED", "Use the owned, versioned declaration upgrade with a semester and private evidence. Historical decisions are read-only.");
     }
 
-    private static async Task<IResult> GetDeclarationsQueueAsync(
-        int? page,
-        int? pageSize,
-        string? status,
+    private sealed record QueueBuildResult(IQueryable<SelfDeclaration>? Query, IResult? Denied);
+
+    private static async Task<QueueBuildResult> BuildQueueQueryAsync(
         string? category,
         string? campus,
         bool? isOutsideClub,
         bool? viaClub,
+        string? search,
         AdminDbContext dbContext,
         ICurrentActor actor,
         CancellationToken cancellationToken)
     {
-        var request = new PageRequest(page ?? 1, pageSize ?? 20);
-        request.Validate();
+        var term = search?.Trim();
+        if (term?.Length > 120)
+        {
+            throw new RequestValidationException([new ErrorDetail("search", "Từ khóa tìm kiếm tối đa 120 ký tự.")]);
+        }
 
         var query = dbContext.SelfDeclarations.AsNoTracking().AsQueryable();
         var clubs = await ExperienceAuthorization.ClubsAsync(dbContext, actor.UserId ?? 0, "contribution.review", cancellationToken);
@@ -175,7 +181,7 @@ public static class DeclarationEndpoints
         var staff = actor.Roles.Any(role => role is AuthRoles.Admin or AuthRoles.StudentAffairsAdmin);
         var admin = actor.Roles.Contains(AuthRoles.Admin);
         var actorCampus = actor.CampusCode;
-        if (!staff && clubs.Count == 0 && !external && !realWorld) return Results.Forbid();
+        if (!staff && clubs.Count == 0 && !external && !realWorld) return new(null, Results.Forbid());
         // Club referrals have a separate BOD queue. Only independent campus staff may see them here after forwarding.
         query = query.Where(x => !dbContext.Contributions.Any(c => c.Id == x.Id && c.ClubReviewStatus != null)
             || staff && (admin || x.CampusCode == actorCampus) && dbContext.Contributions.Any(c => c.Id == x.Id
@@ -196,12 +202,6 @@ public static class DeclarationEndpoints
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(status))
-        {
-            var normalizedStatus = status.Trim();
-            query = query.Where(x => x.Status == normalizedStatus);
-        }
-
         if (!string.IsNullOrWhiteSpace(category))
         {
             var normalizedCategory = category.Trim();
@@ -214,6 +214,82 @@ public static class DeclarationEndpoints
         }
         if (viaClub.HasValue)
             query = query.Where(x => dbContext.Contributions.Any(c => c.Id == x.Id && c.ClubReviewStatus != null) == viaClub.Value);
+
+        if (!string.IsNullOrEmpty(term))
+        {
+            var lowerTerm = term.ToLowerInvariant();
+            query = query.Where(x =>
+                x.StudentName.ToLower().Contains(lowerTerm) ||
+                x.StudentEmail.ToLower().Contains(lowerTerm) ||
+                x.Title.ToLower().Contains(lowerTerm) ||
+                x.OrganizationSource.ToLower().Contains(lowerTerm) ||
+                dbContext.Contributions.Any(c => c.Id == x.Id && c.Title.ToLower().Contains(lowerTerm)));
+        }
+
+        return new(query, null);
+    }
+
+    private static async Task<IResult> GetDeclarationsSummaryAsync(
+        string? category,
+        string? campus,
+        bool? isOutsideClub,
+        bool? viaClub,
+        string? search,
+        AdminDbContext dbContext,
+        ICurrentActor actor,
+        CancellationToken cancellationToken)
+    {
+        var build = await BuildQueueQueryAsync(category, campus, isOutsideClub, viaClub, search, dbContext, actor, cancellationToken);
+        if (build.Denied is not null) return build.Denied;
+
+        var grouped = await build.Query!
+            .GroupBy(x => x.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+
+        var total = grouped.Sum(x => x.Count);
+        var submitted = grouped.Where(x => string.Equals(x.Status, "Submitted", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Count);
+        var approved = grouped.Where(x => string.Equals(x.Status, "Approved", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Count);
+        var rejected = grouped.Where(x => string.Equals(x.Status, "Rejected", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Count);
+        var needClarification = grouped.Where(x =>
+            string.Equals(x.Status, "RevisionRequested", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(x.Status, "REVISION_REQUESTED", StringComparison.OrdinalIgnoreCase)).Sum(x => x.Count);
+
+        return Results.Ok(new
+        {
+            total,
+            submitted,
+            approved,
+            rejected,
+            needClarification
+        });
+    }
+
+    private static async Task<IResult> GetDeclarationsQueueAsync(
+        int? page,
+        int? pageSize,
+        string? status,
+        string? category,
+        string? campus,
+        bool? isOutsideClub,
+        bool? viaClub,
+        string? search,
+        AdminDbContext dbContext,
+        ICurrentActor actor,
+        CancellationToken cancellationToken)
+    {
+        var request = new PageRequest(page ?? 1, pageSize ?? 20);
+        request.Validate();
+
+        var build = await BuildQueueQueryAsync(category, campus, isOutsideClub, viaClub, search, dbContext, actor, cancellationToken);
+        if (build.Denied is not null) return build.Denied;
+        var query = build.Query!;
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normalizedStatus = status.Trim();
+            query = query.Where(x => x.Status == normalizedStatus);
+        }
 
         var total = await query.CountAsync(cancellationToken);
         var items = await query

@@ -20,12 +20,38 @@ public static class SchoolRosterEmail
 {
     public static bool IsAllowed(string email, IConfiguration configuration)
     {
-        if (!MailAddress.TryCreate(email, out var address) || address.Address != email)
+        if (string.IsNullOrWhiteSpace(email) || email.Length > 200 || email.Any(char.IsWhiteSpace))
             return false;
 
-        var domains = (configuration["Roster:SchoolEmailDomains"] ?? "fpt.edu.vn")
+        if (!MailAddress.TryCreate(email, out var address) || address.Address != email || !HasValidDomain(address.Host))
+            return false;
+
+        var configuredDomains = configuration["Roster:SchoolEmailDomains"];
+        if (string.IsNullOrWhiteSpace(configuredDomains))
+            return true;
+
+        var domains = configuredDomains
             .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (domains.Length == 0 || domains.Contains("*", StringComparer.Ordinal))
+            return true;
+
         return domains.Contains(address.Host, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool HasValidDomain(string host)
+    {
+        if (string.IsNullOrEmpty(host) || host.StartsWith('.') || host.EndsWith('.') || host.Contains(".."))
+            return false;
+
+        var labels = host.Split('.');
+        if (labels.Length < 2 || labels[^1].Length < 2)
+            return false;
+
+        return labels.All(label =>
+            label.Length > 0 &&
+            !label.StartsWith('-') &&
+            !label.EndsWith('-') &&
+            label.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
     }
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

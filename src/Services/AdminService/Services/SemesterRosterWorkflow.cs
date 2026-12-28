@@ -86,7 +86,7 @@ internal static class SemesterRosterWorkflow
             var email = row.Email.Trim().ToLowerInvariant(); var studentCode = row.StudentCode.Trim().ToUpperInvariant();
             if (!seenEmails.Add(email) || !seenCodes.Add(studentCode)) { Error("email", "DUPLICATE_IDENTITY", "Email and student code must be unique in one campus roster."); continue; }
             if (!accounts.IsSchoolEmail(email))
-            { Error("email", "SCHOOL_EMAIL_REQUIRED", "Use a valid email address on an approved school domain."); continue; }
+            { Error("email", "SCHOOL_EMAIL_REQUIRED", "Use a valid email address."); continue; }
             if (!profiles.TryGetValue(email, out var account))
             {
                 if (row.UserId.HasValue)
