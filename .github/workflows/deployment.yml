@@ -53,9 +53,9 @@ jobs:
                 result = subprocess.run(
                     ["docker", "exec", "-i", "clubreporthub-sqlserver", "sh", "-c",
                      'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001'],
-                    input="SET NOCOUNT ON; SET XACT_ABORT ON;\n"+query, text=True, capture_output=True, timeout=20)
+                    input="SET NOCOUNT ON; SET XACT_ABORT ON; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;\n"+query, text=True, capture_output=True, timeout=20)
                 if result.returncode:
-                    errors = [line[:230] for line in result.stdout.splitlines() if line.startswith(("Msg ", "QA refusal"))]
+                    errors = [line[:230] for line in result.stdout.splitlines() if line.startswith(("Msg ", "QA refusal", "UPDATE failed"))]
                     raise RuntimeError("QA SQL verification failed " + " ".join(errors))
                 return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
 
