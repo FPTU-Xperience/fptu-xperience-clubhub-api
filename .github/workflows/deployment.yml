@@ -47,7 +47,7 @@ jobs:
 
             reward = str(uuid.UUID(os.environ["QA_REWARD"]))
             target = "m.Id=5382 AND m.ClubId=1090 AND m.UserId=1017 AND m.Status=N'Approved' AND m.IsDeleted=0"
-            date = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+[+-][0-9]{2}:[0-9]{2}")
+            date = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+(?:Z| ?[+-][0-9]{2}:[0-9]{2})")
 
             def sql(query):
                 result = subprocess.run(
@@ -71,7 +71,7 @@ jobs:
                 raise RuntimeError("QA refusal: migration record missing.")
             print(json.dumps({"productionMigration":migrations[0]["MigrationId"]}), flush=True)
             baseline = sql(f"""
-            SELECT m.ReviewedAtUtc original, m.ConcurrencyToken version, DATEADD(day,-35,SYSUTCDATETIME()) shifted
+            SELECT CONVERT(varchar(40),m.ReviewedAtUtc,127) original, m.ConcurrencyToken version, CONVERT(varchar(40),TODATETIMEOFFSET(DATEADD(day,-35,SYSUTCDATETIME()),'+00:00'),127) shifted
             FROM ClubReportHub_Club.dbo.ClubMemberships m
             JOIN ClubReportHub_Club.dbo.Clubs c ON c.Id=m.ClubId AND c.Code=N'QA08HNCLB' AND c.IsActive=1 AND c.DeletedAtUtc IS NULL
             WHERE {target} AND m.ReviewedAtUtc IS NOT NULL FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
@@ -81,10 +81,10 @@ jobs:
             entry = baseline[0]
             original = entry["original"]
             shifted = entry["shifted"]
-            if not date.fullmatch(original) or not re.fullmatch(r"[0-9T:.-]+", shifted):
+            if not date.fullmatch(original) or not date.fullmatch(shifted):
                 raise RuntimeError("QA refusal: unexpected SQL datetime")
             original_value = f"CONVERT(datetimeoffset(7),N'{original}',127)"
-            shifted_value = f"CONVERT(datetimeoffset(7),N'{shifted}+00:00',127)"
+            shifted_value = f"CONVERT(datetimeoffset(7),N'{shifted}',127)"
             version = str(uuid.UUID(entry["version"]))
             print(json.dumps({"qaClubId":1090,"qaMembershipId":5382,"originalReviewTime":original}), flush=True)
             try:
