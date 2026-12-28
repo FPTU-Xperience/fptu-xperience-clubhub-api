@@ -83,6 +83,12 @@ public sealed class RawFundingWorkflowTests
             var effects = await db.ExperienceLedgerEffects.OrderBy(row => row.UserId).ToArrayAsync();
             Assert.Equal(spent == 0 ? [] : expected.Select(x => (decimal)x.Item2), effects.Select(x => x.Amount));
             Assert.All(effects, effect => Assert.Equal(202, effect.VerifiedByUserId));
+            foreach (var (userId, points, _) in expected)
+            {
+                var credits = await ClubCreditLedger.Source(db, userId, 1).ToListAsync();
+                if (spent == 0) Assert.Empty(credits);
+                else Assert.Equal((decimal)points, Assert.Single(credits).Amount);
+            }
             var allocations = await db.ExperienceLedgerAllocations.ToArrayAsync();
             Assert.Equal(effects.Select(x => x.Id).Order(), allocations.Select(x => x.EffectId).Order());
             var pool = await db.Set<RawFundingAccount>().SingleAsync();
@@ -236,6 +242,9 @@ public sealed class RawFundingWorkflowTests
         {
             var account = await db.Set<RawFundingAccount>().SingleAsync(); Assert.Equal(100, account.Available); Assert.Equal(0, account.Spent); Assert.Equal(0, account.Reserved);
             var effects = await db.ExperienceLedgerEffects.ToArrayAsync(); Assert.Equal(4, effects.Length); Assert.Equal(0, effects.Sum(x => x.Amount));
+            var dutyCredits = await ClubCreditLedger.Source(db, 101, 1).ToListAsync();
+            Assert.Equal(2, dutyCredits.Count);
+            Assert.Equal(0m, dutyCredits.Sum(x => x.Amount));
             Assert.Single(await db.Set<RawFundingEntry>().Where(x => x.Kind == "REFUND").ToArrayAsync());
         });
     }

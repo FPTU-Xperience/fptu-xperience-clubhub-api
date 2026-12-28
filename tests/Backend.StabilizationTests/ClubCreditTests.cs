@@ -87,6 +87,47 @@ public sealed class ClubCreditTests
         Assert.Equal("Asia/Ho_Chi_Minh", graph.GetProperty("timezone").GetString());
     }
 
+    [Theory]
+    [InlineData("CLOSING_ACTION")]
+    [InlineData("CLOSING_DUTY")]
+    public async Task HistoricalClosingAwardsAreSpendableOnceAndReversalsFollowTheSameLedger(string source)
+    {
+        await using var f = await Fixture.Create(awards: [
+            (1, source, 10m), (1, "CLOSING_ACTION", 5m), (2, source, 30m),
+            (1, "EXTERNAL", 999m), (1, "REAL_WORLD", 999m)
+        ]);
+        using var member = f.Client(200);
+        using var other = f.Client(201);
+        using var owner = f.Client(100);
+        const string path = "/api/clubs/1/wallet/me";
+        var wallet = await member.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(15m, wallet.GetProperty("balance").GetDecimal());
+        Assert.Equal(wallet.GetProperty("version").GetGuid(),
+            (await member.GetFromJsonAsync<JsonElement>(path)).GetProperty("version").GetGuid());
+        Assert.Equal(0m, (await other.GetFromJsonAsync<JsonElement>(path)).GetProperty("balance").GetDecimal());
+        Assert.Equal(30m, (await member.GetFromJsonAsync<JsonElement>("/api/clubs/2/wallet/me")).GetProperty("balance").GetDecimal());
+        var ledger = await member.GetFromJsonAsync<JsonElement>("/api/clubs/1/points/me/ledger");
+        Assert.Equal(2, ledger.GetProperty("totalItems").GetInt32());
+        var graph = await member.GetFromJsonAsync<JsonElement>($"{path}/graph?days=1");
+        Assert.Equal(15m, graph.GetProperty("points")[0].GetProperty("balance").GetDecimal());
+
+        var reward = await f.Reward(owner, 5);
+        var body = await f.RedeemBody(member, reward);
+        var url = $"/api/clubs/1/rewards/{reward.GetProperty("id").GetGuid()}/redeem";
+        var receipt = await Json(await Send(member, url, body, "closing-redeem"));
+        Assert.Equal(10m, receipt.GetProperty("balance").GetDecimal());
+        var replay = await Json(await Send(member, url, body, "closing-redeem"));
+        Assert.Equal(receipt.GetProperty("receiptId").GetGuid(), replay.GetProperty("receiptId").GetGuid());
+        await f.Db(async db => Assert.Equal(5, await db.ExperienceLedgerEffects.CountAsync()));
+
+        await f.Delta(-10);
+        var after = await member.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(15m, after.GetProperty("earnedTotal").GetDecimal());
+        Assert.Equal(10m, after.GetProperty("revokedTotal").GetDecimal());
+        Assert.Equal(5m, after.GetProperty("spentTotal").GetDecimal());
+        Assert.Equal(0m, after.GetProperty("balance").GetDecimal());
+    }
+
     [Fact]
     public async Task RedeemIsVersionedIdempotentAndKeepsXpAndOtherClubBalancesUntouched()
     {
@@ -339,7 +380,7 @@ public sealed class ClubCreditTests
     {
         internal Authority Authority => authority; internal Clock Clock => clock; internal Guid ClubContribution;
         private const string Key = "test-club-credit-only-signing-key-over-32-characters";
-        internal static async Task<Fixture> Create(bool sql = false)
+        internal static async Task<Fixture> Create(bool sql = false, (int Club, string Type, decimal Amount)[]? awards = null)
         {
             var sqlite = sql ? null : new SqliteConnection("Data Source=:memory:"); if (sqlite is not null) await sqlite.OpenAsync();
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" }); builder.WebHost.UseTestServer(); builder.Logging.ClearProviders();
@@ -365,13 +406,15 @@ public sealed class ClubCreditTests
             await fixture.Db(async db =>
             {
                 if (sql) await db.GetService<IMigrator>().MigrateAsync("20261022143753_AcademicCalendarBySemester"); else await db.Database.EnsureCreatedAsync();
-                foreach (var item in new[] { (Club: 1, Type: "CLUB", Amount: 100m), (Club: 2, Type: "CLUB", Amount: 200m), (Club: 1, Type: "EXTERNAL", Amount: 999m) })
+                awards ??= [(1, "CLUB", 100m), (2, "CLUB", 200m), (1, "EXTERNAL", 999m)];
+                foreach (var item in awards)
                 {
                     var row = new VerifiedContribution { UserId = 200, ClubId = item.Club, SourceType = item.Type, SourceKey = Guid.NewGuid().ToString(), SemesterId = "FALL2026", Status = "APPROVED", RawPoints = item.Amount, CreatedAtUtc = clock.Utc, UpdatedAtUtc = clock.Utc, OccurredAt = clock.Utc };
+                    if (item.Type is "CLOSING_ACTION" or "CLOSING_DUTY") row.ActivityId = 2526;
                     var revision = new ContributionRevision { ContributionId = row.Id, Ordinal = 1, Status = row.Status, CreatedAtUtc = clock.Utc };
                     row.CurrentRevisionId = revision.Id;
                     row.RevisionOrdinal = revision.Ordinal;
-                    if (item is { Club: 1, Type: "CLUB" }) fixture.ClubContribution = row.Id;
+                    if (item.Club == 1 && fixture.ClubContribution == Guid.Empty) fixture.ClubContribution = row.Id;
                     if (sql)
                     {
                         // Seed the historical schema, before applying newer migrations. The current EF entity
