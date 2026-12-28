@@ -1,8 +1,16 @@
-name: Stage 1 HCM activity scenarios
+name: Rotate confirmed demo student passwords
 
 on:
   workflow_dispatch:
     inputs:
+      sealed_batch:
+        type: string
+        description: Encrypted, scope-bound password rotation
+        required: false
+      key_session:
+        type: string
+        description: One-time encryption key session
+        required: false
       inventory_demo:
         description: Count accounts, clubs, assets and conflicting roster codes
         type: boolean
@@ -22,9 +30,11 @@ jobs:
     timeout-minutes: 6
     environment: production
     steps:
-      - name: Read the campus inventory
+      - name: Inventory or rotate the approved demo scope
         uses: appleboy/ssh-action@v1.0.3
         env:
+          SEALED_BATCH: ${{ inputs.sealed_batch }}
+          KEY_SESSION: ${{ inputs.key_session }}
           INVENTORY_DEMO: ${{ inputs.inventory_demo && 'true' || 'false' }}
         with:
           host: ${{ secrets.VPC_HOST }}
@@ -33,35 +43,84 @@ jobs:
           passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
           password: ${{ secrets.VPC_PASSWORD }}
           command_timeout: 4m
-          envs: INVENTORY_DEMO
+          envs: INVENTORY_DEMO,SEALED_BATCH,KEY_SESSION
           script: |
             set -eu
             python3 -B - <<'PY'
+            import base64
+            import hashlib
             import json
-            import collections
             import os
-            import platform
-            import shutil
+            import re
+            import secrets
+            import struct
             import subprocess
+            import tempfile
             import time
+            from pathlib import Path
 
-            def run(*args, **kwargs):
-                return subprocess.run(args, text=True, capture_output=True, timeout=195, **kwargs)
+            SCOPE = base64.b64decode('VVNFIENsdWJSZXBvcnRIdWJfQXV0aDsKU0VUIE5PQ09VTlQgT047ClNFVCBYQUNUX0FCT1JUIE9OOwpTRVQgTE9DS19USU1FT1VUIDgwMDA7ClNFVCBRVU9URURfSURFTlRJRklFUiBPTjsKU0VUIFRSQU5TQUNUSU9OIElTT0xBVElPTiBMRVZFTCBTRVJJQUxJWkFCTEU7CkJFR0lOIFRSQU5TQUNUSU9OOwoKU0VMRUNUIHUuSWQsdS5TZWN1cml0eVZlcnNpb24sdS5Jc0FjdGl2ZSx1LklzTG9ja2VkLHUuQ2FtcHVzQ29kZSx1LlVzZXJuYW1lLHUuRW1haWwsCiAgICBDQVNUKElJRih1Lkdvb2dsZVN1YmplY3QgSVMgTlVMTCwwLDEpIEFTIGJpdCkgSGFzR29vZ2xlLAogICAgQ0FTVChJSUYoTlVMTElGKHUuUGFzc3dvcmRIYXNoLCcnKSBJUyBOVUxMLDAsMSkgQVMgYml0KSBIYXNQYXNzd29yZCwKICAgIENBU0UKICAgICAgV0hFTiB1LklkIElOKDM2MzQsMzYzNSwzNjM2KSBBTkQgdS5FbWFpbD1DT05DQVQoJ2Z1bGxkZW1vLnhhdmFsbzAnLHUuSWQtMzYzMywnQGZwdC5lZHUudm4nKSBUSEVOICdxYTI1MjcnCiAgICAgIFdIRU4gdS5Vc2VybmFtZSBMSUtFIE4nZnVsbGRlbW8uJScgT1IgdS5FbWFpbCBMSUtFIE4nZnVsbGRlbW8uJScgVEhFTiAnZnVsbGRlbW8nCiAgICAgIFdIRU4gRVhJU1RTKFNFTEVDVCAxIEZST00gQ2x1YlJlcG9ydEh1Yl9BZG1pbi5kYm8uU2VtZXN0ZXJSb3N0ZXJSb3cgcnIKICAgICAgICAgIEpPSU4gQ2x1YlJlcG9ydEh1Yl9BZG1pbi5kYm8uU2VtZXN0ZXJSb3N0ZXIgcm9zdGVyIE9OIHJvc3Rlci5SZXZpc2lvbklkPXJyLlJldmlzaW9uSWQKICAgICAgICAgIFdIRVJFIHJyLlVzZXJJZD11LklkIEFORCByci5FbWFpbD11LkVtYWlsIEFORCByci5DYW1wdXNDb2RlPXUuQ2FtcHVzQ29kZSBBTkQgcnIuU3R1ZGVudENvZGUgTElLRSAnREVNTy0lJykgVEhFTiAnZGVtb1Jvc3RlcicKICAgICAgV0hFTiB1LkVtYWlsIExJS0UgTiclQGV4YW1wbGUuaW52YWxpZCcgVEhFTiAnc3ludGhldGljRG9tYWluJwogICAgRU5EIERlbW9NYXJrZXIsCiAgICBDQVNFIFdIRU4gKFNFTEVDVCBDT1VOVCgqKSBGUk9NIGRiby5Vc2VyUm9sZXMgdXIgV0hFUkUgdXIuVXNlcklkPXUuSWQpPD4xIE9SIE5PVCBFWElTVFMoCiAgICAgICAgU0VMRUNUIDEgRlJPTSBkYm8uVXNlclJvbGVzIHVyIEpPSU4gZGJvLlJvbGVzIHIgT04gci5JZD11ci5Sb2xlSWQgV0hFUkUgdXIuVXNlcklkPXUuSWQgQU5EIHIuTmFtZT0nQ0xVQl9NRU1CRVInKSBUSEVOICdzeXN0ZW1Sb2xlJwogICAgICBXSEVOIHUuSWQgTk9UIElOKDM2MzQsMzYzNSwzNjM2KSBBTkQgRVhJU1RTKFNFTEVDVCAxIEZST00gQ2x1YlJlcG9ydEh1Yl9DbHViLmRiby5DbHViTWFuYWdlckFzc2lnbm1lbnRzIGEKICAgICAgICBXSEVSRSBhLklzQWN0aXZlPTEgQU5EIGEuTWFuYWdlclVzZXJJZD11LklkKSBUSEVOICdjbHViTWFuYWdlcicKICAgICAgV0hFTiB1LklkIE5PVCBJTigzNjM0LDM2MzUsMzYzNikgQU5EIEVYSVNUUyhTRUxFQ1QgMSBGUk9NIENsdWJSZXBvcnRIdWJfQ2x1Yi5kYm8uQ2x1Yk1lbWJlcnNoaXBzIG0KICAgICAgICBXSEVSRSBtLlVzZXJJZD11LklkIEFORCBtLlN0YXR1cz0nQXBwcm92ZWQnIEFORCBtLklzRGVsZXRlZD0wIEFORCBtLlJvbGU8PidNRU1CRVInKSBUSEVOICdjbHViT2ZmaWNlcicKICAgICAgRUxTRSAnZWxpZ2libGUnIEVORCBEaXNwb3NpdGlvbgpJTlRPICNJbnZlbnRvcnkKRlJPTSBkYm8uVXNlcnMgdSBXSVRIKFVQRExPQ0ssSE9MRExPQ0spOwoKU0VMRUNUIElkLFNlY3VyaXR5VmVyc2lvbixDYW1wdXNDb2RlLFVzZXJuYW1lLEVtYWlsLERlbW9NYXJrZXIgSU5UTyAjU2NvcGUgRlJPTSAjSW52ZW50b3J5CldIRVJFIERpc3Bvc2l0aW9uPSdlbGlnaWJsZScgQU5EIERlbW9NYXJrZXIgSU4gKCdxYTI1MjcnLCdmdWxsZGVtbycsJ2RlbW9Sb3N0ZXInICwgJ3N5bnRoZXRpY0RvbWFpbicpOwoKSUYgKFNFTEVDVCBDT1VOVCgqKSBGUk9NICNTY29wZSBXSEVSRSBEZW1vTWFya2VyPSdxYTI1MjcnKTw+MwogIFRIUk9XIDUxMDAwLCdEZW1vIHNjb3BlOiB0aGUgdGhyZWUgZXhhY3QgUUEgYWNjb3VudHMgbXVzdCBiZSBlbGlnaWJsZScsMTsKREVDTEFSRSBAU2NvcGVTaXplIGludD0oU0VMRUNUIENPVU5UKCopIEZST00gI1Njb3BlKTsKREVDTEFSRSBAU2lnbmF0dXJlIHZhcmNoYXIoNjQpPUNPTlZFUlQodmFyY2hhcig2NCksSEFTSEJZVEVTKCdTSEEyXzI1NicsCiAgKFNFTEVDVCBTVFJJTkdfQUdHKENPTlZFUlQobnZhcmNoYXIobWF4KSxDT05DQVQoSWQsJ3wnLFNlY3VyaXR5VmVyc2lvbiwnfCcsQ2FtcHVzQ29kZSwnfCcsVXNlcm5hbWUsJ3wnLEVtYWlsLCd8JyxEZW1vTWFya2VyKSksTkNIQVIoMTApKQogICAgV0lUSElOIEdST1VQKE9SREVSIEJZIElkKSBGUk9NICNTY29wZSkpLDIpOwoKU0VMRUNUIChTRUxFQ1QgRGVtb01hcmtlciBtYXJrZXIsRGlzcG9zaXRpb24gZGlzcG9zaXRpb24sQ09VTlQoKikgY291bnQsCiAgICBTVU0oQ09OVkVSVChpbnQsSGFzR29vZ2xlKSkgZ29vZ2xlLFNVTShDT05WRVJUKGludCxIYXNQYXNzd29yZCkpIGFscmVhZHlIYXNQYXNzd29yZCwKICAgIFNVTShJSUYoSXNBY3RpdmU9MCBPUiBJc0xvY2tlZD0xLDEsMCkpIGluYWN0aXZlT3JMb2NrZWQKICBGUk9NICNJbnZlbnRvcnkgV0hFUkUgRGVtb01hcmtlciBJUyBOT1QgTlVMTCBHUk9VUCBCWSBEZW1vTWFya2VyLERpc3Bvc2l0aW9uIEZPUiBKU09OIFBBVEgsUk9PVCgnZGVtb1Bhc3N3b3JkSW52ZW50b3J5JykpOwpTRUxFQ1QgKFNFTEVDVCBAU2NvcGVTaXplIHNpemUsQFNpZ25hdHVyZSBbc2lnbmF0dXJlXSwoU0VMRUNUIElkIEFTIGlkIEZST00gI1Njb3BlIE9SREVSIEJZIElkIEZPUiBKU09OIFBBVEgpIHRhcmdldHMKICBGT1IgSlNPTiBQQVRILFdJVEhPVVRfQVJSQVlfV1JBUFBFUik7ClNFTEVDVCAoU0VMRUNUIFRPUCg4KSBVc2VybmFtZSB1c2VybmFtZSBGUk9NICNJbnZlbnRvcnkgV0hFUkUgRGVtb01hcmtlcj0nc3ludGhldGljRG9tYWluJyBPUkRFUiBCWSBJZAogIEZPUiBKU09OIFBBVEgsUk9PVCgnc3ludGhldGljU2FtcGxlcycpKTsK').decode()
+            WRITE = base64.b64decode('SUYgQFNjb3BlU2l6ZTw+IyNFWFBFQ1RFRF9DT1VOVCMjIE9SIEBTaWduYXR1cmU8PicjI0VYUEVDVEVEX1NJR05BVFVSRSMjJwogIFRIUk9XIDUxMDAwLCdEZW1vIHNjb3BlOiBpZGVudGl0aWVzIG9yIGFjY291bnQgdmVyc2lvbnMgY2hhbmdlZCBhZnRlciBpbnZlbnRvcnknLDE7CkNSRUFURSBUQUJMRSAjTmV3SGFzaGVzKElkIGludCBQUklNQVJZIEtFWSwgSGFzaFZhbHVlIG52YXJjaGFyKDEyOCkgQ09MTEFURSBMYXRpbjFfR2VuZXJhbF8xMDBfQklOMiBOT1QgTlVMTCBVTklRVUUpOwpJTlNFUlQgI05ld0hhc2hlcyhJZCxIYXNoVmFsdWUpIFZBTFVFUyAjI0hBU0hFUyMjOwpJRiAoU0VMRUNUIENPVU5UKCopIEZST00gI05ld0hhc2hlcyk8PkBTY29wZVNpemUgT1IgRVhJU1RTKFNFTEVDVCBJZCBGUk9NICNTY29wZSBFWENFUFQgU0VMRUNUIElkIEZST00gI05ld0hhc2hlcykKICBUSFJPVyA1MTAwMCwnRGVtbyBzY29wZTogaGFzaCBiYXRjaCBkb2VzIG5vdCBtYXRjaCB0aGUgY29uZmlybWVkIElEcycsMTsKClVQREFURSB1IFNFVCBQYXNzd29yZEhhc2g9aC5IYXNoVmFsdWUsU2VjdXJpdHlWZXJzaW9uPXUuU2VjdXJpdHlWZXJzaW9uKzEKRlJPTSBkYm8uVXNlcnMgdSBKT0lOICNOZXdIYXNoZXMgaCBPTiBoLklkPXUuSWQgSk9JTiAjU2NvcGUgcyBPTiBzLklkPXUuSWQgQU5EIHMuU2VjdXJpdHlWZXJzaW9uPXUuU2VjdXJpdHlWZXJzaW9uOwpERUNMQVJFIEBDaGFuZ2VkIGludD1AQFJPV0NPVU5UOwpJRiBAQ2hhbmdlZDw+QFNjb3BlU2l6ZSBUSFJPVyA1MTAwMCwnRGVtbyBzY29wZTogdW5leHBlY3RlZCBudW1iZXIgb2YgdXNlcnMgY2hhbmdlZCcsMTsKVVBEQVRFIHQgU0VUIFJldm9rZWRBdFV0Yz1TWVNVVENEQVRFVElNRSgpLFJldm9rZWRCeUlwPU5VTEwKRlJPTSBkYm8uUmVmcmVzaFRva2VucyB0IEpPSU4gI1Njb3BlIHMgT04gcy5JZD10LlVzZXJJZCBXSEVSRSB0LlJldm9rZWRBdFV0YyBJUyBOVUxMOwpERUNMQVJFIEBSZXZva2VkIGludD1AQFJPV0NPVU5UOwpJRiBFWElTVFMoU0VMRUNUIDEgRlJPTSAjU2NvcGUgcyBKT0lOIGRiby5Vc2VycyB1IE9OIHUuSWQ9cy5JZCBKT0lOICNOZXdIYXNoZXMgaCBPTiBoLklkPXUuSWQKICBXSEVSRSB1LlNlY3VyaXR5VmVyc2lvbjw+cy5TZWN1cml0eVZlcnNpb24rMSBPUiB1LlBhc3N3b3JkSGFzaCBDT0xMQVRFIExhdGluMV9HZW5lcmFsXzEwMF9CSU4yPD5oLkhhc2hWYWx1ZSkKICBUSFJPVyA1MTAwMCwnRGVtbyBzY29wZTogc2F2ZWQgY3JlZGVudGlhbHMgZGlkIG5vdCBtYXRjaCcsMTsKQ09NTUlUIFRSQU5TQUNUSU9OOwpTRUxFQ1QgKFNFTEVDVCBAQ2hhbmdlZCBjaGFuZ2VkLEBSZXZva2VkIHJldm9rZWRSZWZyZXNoVG9rZW5zLEBTY29wZVNpemUgZGlzdGluY3RIYXNoZXMKICBGT1IgSlNPTiBQQVRILFJPT1QoJ2RlbW9QYXNzd29yZENvbW1pdHRlZCcpKTsK').decode()
 
-            if os.environ.get('INVENTORY_DEMO')!='true':raise SystemExit(0)
-            query=r'''
-            USE ClubReportHub_Activity;
-            SET NOCOUNT ON;
-            SELECT (SELECT MigrationId migration, ProductVersion version, COL_LENGTH(N'dbo.ActivityContests',N'RequiresAttendance') columnBytes
-            FROM dbo.__EFMigrationsHistory WHERE MigrationId=N'20261224073640_ContestAttendanceMode' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
-            SELECT (SELECT a.Id activityId,a.Status status,a.PublicationStatus publication,c.RequiresAttendance requiresAttendance
-            FROM dbo.Activities a JOIN dbo.ActivityContests c ON c.ActivityId=a.Id
-            WHERE a.Id IN (2523,2524) AND a.Title LIKE N'[[]QA Cuộc thi 20261224] %' ORDER BY a.Id FOR JSON PATH,ROOT('verifiedFixtures'));
-            '''
-            result=run('docker','exec','-i','clubreporthub-sqlserver','sh','-c','SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001',input=query)
-            for line in result.stdout.splitlines():
-                line=line.strip()
-                if line.startswith('{'): print(json.dumps(json.loads(line),ensure_ascii=False))
-                elif line.startswith(('Msg ','Seed:','Invalid column','Invalid object','The INSERT','The UPDATE','Violation')):print(json.dumps(dict(error=line[:130])))
-            if result.returncode:raise SystemExit(1)
+            def query(statement):
+                result = subprocess.run(['docker','exec','-i','clubreporthub-sqlserver','sh','-c',
+                    'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -y 0 -w 65535 -x -f 65001'],
+                    input=statement, text=True, capture_output=True, timeout=55)
+                if result.returncode:
+                    for line in (result.stdout + result.stderr).splitlines():
+                        if line.startswith(('Msg ', 'Demo scope:', 'Invalid column', 'Invalid object')):
+                            print(line[:220], flush=True)
+                    raise SystemExit(result.returncode)
+                return [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+
+            def print_inventory(rows):
+                for row in rows:
+                    if 'targets' in row:
+                        print(json.dumps({'scopeSize': row['size'], 'scopeSignature': row['signature']}), flush=True)
+                    else:
+                        print(json.dumps(row), flush=True)
+
+            def identity_hash(password):
+                salt = secrets.token_bytes(16)
+                iterations = 100000
+                derived = hashlib.pbkdf2_hmac('sha512', password.encode('utf8'), salt, iterations, dklen=32)
+                return base64.b64encode(b'\x01' + struct.pack('>III', 2, iterations, len(salt)) + salt + derived).decode('ascii')
+
+            if os.environ.get('INVENTORY_DEMO') != 'true':
+                raise SystemExit(0)
+            rows = query(SCOPE + '\nROLLBACK TRANSACTION;')
+            scope = next(row for row in rows if 'targets' in row)
+            sealed = os.environ.get('SEALED_BATCH', '')
+            if not sealed:
+                print_inventory(rows)
+                os.umask(0o077)
+                folder = Path(tempfile.mkdtemp(prefix='demo-rotation-', dir='/tmp'))
+                key = folder / 'key.pem'
+                subprocess.run(['openssl','genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:3072','-out',str(key)],
+                    check=True, capture_output=True, timeout=20)
+                pub = subprocess.run(['openssl','pkey','-in',str(key),'-pubout'], check=True, capture_output=True, timeout=8).stdout
+                print(json.dumps({'keySession': folder.name, 'publicPem': base64.b64encode(pub).decode('ascii')}), flush=True)
+            else:
+                session = os.environ.get('KEY_SESSION', '')
+                if not re.fullmatch(r'demo-rotation-[a-zA-Z0-9_]{8}', session): raise SystemExit('Invalid key session')
+                folder = Path('/tmp',session)
+                key = folder / 'key.pem'
+                if folder.is_symlink() or key.is_symlink() or not key.is_file() or key.stat().st_uid != os.getuid() or time.time()-key.stat().st_mtime>1200:
+                    raise SystemExit('Rotation key is unavailable or expired')
+                decoded = subprocess.run(['openssl','pkeyutl','-decrypt','-inkey',str(key),'-pkeyopt','rsa_padding_mode:oaep',
+                    '-pkeyopt','rsa_oaep_md:sha256','-pkeyopt','rsa_mgf1_md:sha256'], input=base64.b64decode(sealed,validate=True),
+                    capture_output=True, check=True, timeout=8).stdout
+                payload = json.loads(decoded)
+                if payload['size'] != scope['size'] or payload['signature'] != scope['signature']:
+                    raise SystemExit('Demo scope or account versions changed after inventory')
+                password = payload['password']
+                if not isinstance(password,str) or not 12 <= len(password) <= 128 or not password.strip():
+                    raise SystemExit('Invalid demo password length')
+                values = ','.join(f"({int(row['id'])},N'{identity_hash(password)}')" for row in scope['targets'])
+                statement = WRITE.replace('##EXPECTED_COUNT##',str(int(scope['size']))).replace('##EXPECTED_SIGNATURE##',scope['signature']).replace('##HASHES##',values)
+                result = query(SCOPE + '\n' + statement)
+                key.unlink()
+                folder.rmdir()
+                for row in result:
+                    if 'demoPasswordCommitted' in row: print(json.dumps(row), flush=True)
             PY
