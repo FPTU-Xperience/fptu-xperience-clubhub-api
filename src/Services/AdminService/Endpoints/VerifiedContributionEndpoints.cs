@@ -145,8 +145,9 @@ public static class VerifiedContributionEndpoints
     }
 
     private static Task<IResult> ListSelfAsync(string? semesterId, string? status, string? pillar, int? page, int? pageSize,
-        AdminDbContext db, HttpContext http, CancellationToken cancellationToken)
-        => StudentContributionReadService.PageAsync(http.User.GetUserId(), semesterId, status, pillar, page, pageSize, db, cancellationToken);
+        bool? activitiesOnly, AdminDbContext db, HttpContext http, CancellationToken cancellationToken)
+        => StudentContributionReadService.PageAsync(http.User.GetUserId(), semesterId, status, pillar, page, pageSize, db,
+            cancellationToken, activitiesOnly: activitiesOnly == true);
 
     private static async Task<IResult> PageAsync(IQueryable<VerifiedContribution> query, int? page, int? pageSize, CancellationToken cancellationToken)
     {

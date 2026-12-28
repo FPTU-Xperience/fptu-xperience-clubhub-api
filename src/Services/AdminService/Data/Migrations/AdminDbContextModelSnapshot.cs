@@ -99,6 +99,24 @@ namespace AdminService.Data.Migrations
                     b.ToTable("AcademicCalendarRevisions", (string)null);
                 });
 
+            modelBuilder.Entity("AdminService.Data.ActivityClubReward", b =>
+                {
+                    b.Property<int>("ActivityId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("RewardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.HasKey("ActivityId", "RewardId");
+
+                    b.HasIndex("RewardId");
+
+                    b.ToTable("ActivityClubRewards", (string)null);
+                });
+
             modelBuilder.Entity("AdminService.Data.ActivityContestGrant", b =>
                 {
                     b.Property<Guid>("Id")
@@ -611,6 +629,27 @@ namespace AdminService.Data.Migrations
                     b.HasIndex("UserId", "ClubId", "CreatedAt");
 
                     b.ToTable("ClubRewardRedemptions", (string)null);
+                });
+
+            modelBuilder.Entity("AdminService.Data.ClubTenureReward", b =>
+                {
+                    b.Property<int>("ClubId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("RewardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Months")
+                        .HasColumnType("int");
+
+                    b.HasKey("ClubId", "RewardId");
+
+                    b.HasIndex("RewardId");
+
+                    b.ToTable("ClubTenureRewards", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ClubTenureReward_Months", "[Months] BETWEEN 1 AND 120");
+                        });
                 });
 
             modelBuilder.Entity("AdminService.Data.ContributionDecision", b =>
@@ -2482,6 +2521,15 @@ namespace AdminService.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AdminService.Data.ActivityClubReward", b =>
+                {
+                    b.HasOne("AdminService.Data.ClubReward", null)
+                        .WithMany()
+                        .HasForeignKey("RewardId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AdminService.Data.ActivityContestGrant", b =>
                 {
                     b.HasOne("AdminService.Data.ClubRewardRedemption", null)
@@ -2554,6 +2602,15 @@ namespace AdminService.Data.Migrations
                         .WithMany()
                         .HasForeignKey("RewardId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AdminService.Data.ClubTenureReward", b =>
+                {
+                    b.HasOne("AdminService.Data.ClubReward", null)
+                        .WithMany()
+                        .HasForeignKey("RewardId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

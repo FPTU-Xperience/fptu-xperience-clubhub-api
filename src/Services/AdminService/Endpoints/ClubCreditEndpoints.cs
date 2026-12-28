@@ -25,12 +25,13 @@ public sealed record RewardRedeemInput(Guid ExpectedRewardVersion, Guid Expected
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AvatarFrameInput(string FrameId, Guid ExpectedVersion);
 
-public static class ClubCreditEndpoints
+public static partial class ClubCreditEndpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static void MapClubCreditEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/clubs/{clubId:int}").AddEndpointFilter<RosterExceptionFilter>().WithTags("Club credit and rewards");
+        MapRewardPlacements(group);
         group.MapGet("/wallet/me", Wallet).RequireAuthorization(AdminPolicies.AnyActor);
         group.MapGet("/points/me", Wallet).RequireAuthorization(AdminPolicies.AnyActor);
         group.MapGet("/wallet/me/graph", Graph).RequireAuthorization(AdminPolicies.AnyActor);

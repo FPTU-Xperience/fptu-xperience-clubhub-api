@@ -31,6 +31,8 @@ public static class DeclarationEndpoints
             .WithName("GetMyDeclarations")
             .Produces<StudentContributionPage>();
 
+        declarations.MapGet("/me/summary", GetMyDeclarationSummaryAsync);
+
         declarations.MapGet("/{id:guid}", GetDeclarationByIdAsync)
             .WithName("GetDeclarationById")
             .Produces<DeclarationResponse>();
@@ -76,6 +78,28 @@ public static class DeclarationEndpoints
 
         return await StudentContributionReadService.PageAsync(actor.UserId.Value, semesterId, status, pillar,
             page, pageSize, dbContext, cancellationToken, declarationsOnly: true);
+    }
+
+    private static async Task<IResult> GetMyDeclarationSummaryAsync(
+        HttpContext http, AdminDbContext db, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var userId = http.User.GetUserId();
+        var semesters = await db.Semesters.AsNoTracking().Where(x => x.IsActive)
+            .Select(x => x.SemesterCode).Take(2).ToArrayAsync(ct);
+        if (semesters.Length != 1)
+            return ApiOperations.Error(409, "DECLARATION_SEMESTER_UNAVAILABLE", "Chưa xác định được học kỳ hiện tại.");
+        var semesterId = semesters[0];
+        var points = await StudentContributionReadService.ExternalDeclarations(db.Contributions.AsNoTracking())
+            .Where(x => x.UserId == userId && x.SemesterId == semesterId && x.Status == "APPROVED")
+            .Select(x => x.RawPoints).ToArrayAsync(ct);
+        return Results.Ok(new
+        {
+            userId,
+            semesterId,
+            recognizedContributionCount = points.Length,
+            rawExperiencePoints = points.Sum()
+        });
     }
 
     private static async Task<IResult> GetDeclarationByIdAsync(

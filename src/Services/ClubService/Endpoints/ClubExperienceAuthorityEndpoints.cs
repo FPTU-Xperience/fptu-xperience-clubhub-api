@@ -11,6 +11,20 @@ public static class ClubExperienceAuthorityEndpoints
 {
     public static void MapClubExperienceAuthorityEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/api/internal/experience/clubs/{clubId:int}/tenure-members", async (
+            int clubId, int afterUserId, ClubDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct) =>
+        {
+            if (!VerifiedExperienceRules.InternalRequest(http, configuration)) return Results.Forbid();
+            if (clubId <= 0 || afterUserId < 0) return Results.BadRequest();
+            var rows = await db.ClubMemberships.AsNoTracking()
+                .Where(x => x.ClubId == clubId && x.UserId > afterUserId &&
+                    x.Status == ClubMembershipStatuses.Approved && x.Club.IsActive && x.Club.DeletedAtUtc == null)
+                .OrderBy(x => x.UserId).Take(100)
+                .Select(x => new { x.UserId, JoinedAt = x.ReviewedAtUtc ?? x.RequestedAtUtc })
+                .ToArrayAsync(ct);
+            return Results.Ok(rows);
+        }).AllowAnonymous().ExcludeFromDescription();
+
         app.MapPost("/api/internal/experience/clubs/{clubId:int}/members-at", async (int clubId, ClubMembersAtRequest input,
             ClubDbContext db, HttpContext http, IConfiguration configuration, CancellationToken ct) =>
         {
