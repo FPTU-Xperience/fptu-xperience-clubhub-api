@@ -128,7 +128,7 @@ public sealed class CampusRewardTests
         using var original = new AdminApiFactory();
         using var f = Configure(original, new Authority());
         await f.EnsureStudentPolicyAsync();
-        var id = await Seed(f, "QUEST_COMPLETED");
+        var id = await Seed(f, "QUEST_COMPLETED", stock: 1);
         await Db(f, async db =>
         {
             var rule = await db.Set<CampusReward>().SingleAsync(); var quest = new Quest { Title = "Verified quest", SemesterCode = "FA26", CampusCode = "HAN" }; var version = Guid.NewGuid();
@@ -136,9 +136,26 @@ public sealed class CampusRewardTests
             rule.QuestId = quest.Id; db.AddRange(quest, p, new QuestCompletionRecord { ParticipantId = p.Id, CriteriaVersion = version, RecordedAt = DateTimeOffset.UtcNow }); await db.SaveChangesAsync(); return 0;
         });
         Assert.Equal(0, await Run(f, id));
+        await Db(f, async db =>
+        {
+            var reward = await db.Set<ClubReward>().SingleAsync(x => x.Id == id);
+            var receipt = new ClubRewardRedemption
+            {
+                RewardId = id, UserId = 303, RewardLabel = reward.Label, RewardVersion = reward.Version,
+                GrantIdsJson = reward.GrantIdsJson, PolicyVersion = "CAMPUS_CONDITION_V1", CreatedAt = DateTimeOffset.UtcNow
+            };
+            db.AddRange(receipt, new CampusRewardGrant { RewardId = id, UserId = 303, ReceiptId = receipt.Id, AwardedAt = receipt.CreatedAt });
+            return await db.SaveChangesAsync();
+        });
         await f.SeedStudentQuestProofAsync();
         Assert.Equal(1, await Run(f, id));
         Assert.Equal(0, await Run(f, id));
+        using var student = Client(f, "student");
+        var catalog = await student.GetFromJsonAsync<JsonElement>("/api/campus-rewards");
+        var gift = Assert.Single(catalog.GetProperty("items").EnumerateArray());
+        Assert.Equal(2, gift.GetProperty("granted").GetInt32());
+        Assert.Equal(JsonValueKind.Null, gift.GetProperty("stock").ValueKind);
+        Assert.Equal(JsonValueKind.Null, gift.GetProperty("remaining").ValueKind);
         var second = await Seed(f, "QUEST_COMPLETED");
         await Db(f, async db =>
         {
