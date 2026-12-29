@@ -8,7 +8,22 @@ using Microsoft.Extensions.Configuration;
 namespace ClubReportHub.Shared.Rosters;
 
 public sealed record SchoolAccount(int UserId, string Email, string FullName, string CampusCode,
-    bool IsActive, bool IsLocked, bool IsStudent, bool IsSchoolEmail);
+    bool IsActive, bool IsLocked, bool IsStudent, bool IsSchoolEmail, bool CanSetInitialPassword = false);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ManualStudentInput(string FullName, string Email, string StudentCode, string InitialPassword,
+    [property: JsonRequired] Guid ExpectedRosterVersion);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record InitialStudentPasswordInput(string InitialPassword);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ManualSchoolAccountInput(string CampusCode, string Email, string InitialPassword,
+    Guid EnrollmentId = default, string? FullName = null, int? UserId = null);
+public sealed record ManualSchoolAccountResult(SchoolAccount Account, bool InitialPasswordSet);
+
+public static class StudentInitialPassword
+{
+    public static bool IsValid(string? password) => password is { Length: 36 }
+        && Guid.TryParseExact(password, "D", out _) && password[14] == '4' && "89abAB".Contains(password[19]);
+}
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SchoolAccountQuery(string[]? Emails = null, int[]? UserIds = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

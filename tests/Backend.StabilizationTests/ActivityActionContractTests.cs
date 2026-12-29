@@ -508,6 +508,122 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
+    public async Task CampusRecruitmentCanBePostedAfterCreationAndApprovedIntoEditableDuties()
+    {
+        await using var f = await Fixture.Create(bookingDates: true);
+        using var reviewer = f.Client(202);
+        using var outsideCampus = f.Client(203);
+        using var student = f.Client(100);
+        using var otherStudent = f.Client(101);
+        var draft = await CreateCampusDraft(reviewer);
+        var id = draft.GetProperty("id").GetInt32();
+        var campus = $"/api/activities/campus/{id}";
+        var path = $"{campus}/recruitment";
+        var positionId = Guid.NewGuid();
+        object Plan(Guid version, string status) => new
+        {
+            expectedVersion = version, title = "Đón khách hội thảo", description = "Hướng dẫn diễn giả và sinh viên vào hội trường.", status,
+            positions = new[] { new { id = positionId, title = "Điều phối hội trường", role = "HOST", responsibility = "Đón diễn giả", capacity = 1 } }
+        };
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Put, path, Plan(Guid.Empty, "OPEN"), "early-recruitment")).StatusCode);
+        var recruitment = await Send(reviewer, HttpMethod.Put, path, Plan(Guid.Empty, "DRAFT"), "draft-recruitment");
+        Assert.Equal(HttpStatusCode.OK, recruitment.StatusCode);
+        var postVersion = (await Json(recruitment)).GetProperty("version").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{campus}/publish", new
+        {
+            expectedVersion = draft.GetProperty("version").GetGuid(),
+            registrationOpensAt = Instant.AddHours(1), registrationClosesAt = Instant.AddDays(3)
+        }, "publish-campus-recruitment")).StatusCode);
+        Assert.Empty((await student.GetFromJsonAsync<JsonElement>(path)).GetProperty("positions").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsideCampus, HttpMethod.Put, path, Plan(postVersion, "OPEN"), "other-campus-recruitment")).StatusCode);
+        var published = await Send(reviewer, HttpMethod.Put, path, Plan(postVersion, "OPEN"), "publish-recruitment");
+        Assert.Equal(HttpStatusCode.OK, published.StatusCode);
+        postVersion = (await Json(published)).GetProperty("version").GetGuid();
+        var directory = await student.GetFromJsonAsync<JsonElement>("/api/activities/recruitment-directory");
+        Assert.Contains(directory.GetProperty("items").EnumerateArray(), x => x.GetProperty("id").GetInt32() == id);
+
+        var join = $"{path}/positions/{positionId}/join";
+        var applied = await Send(student, HttpMethod.Post, join, new { }, "apply-campus-host");
+        Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(student, HttpMethod.Post, join, new { }, "apply-campus-host-again")).StatusCode);
+        Assert.Empty((await otherStudent.GetFromJsonAsync<JsonElement>(path)).GetProperty("applications").EnumerateArray());
+        var close = await Send(reviewer, HttpMethod.Put, path, Plan(postVersion, "CLOSED"), "close-recruitment");
+        Assert.Equal(HttpStatusCode.OK, close.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(otherStudent, HttpMethod.Post, join, new { }, "apply-closed-recruitment")).StatusCode);
+        var post = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        var application = Assert.Single(post.GetProperty("applications").EnumerateArray());
+        var decision = $"{path}/applications/{application.GetProperty("id").GetGuid()}/review";
+        var review = new { expectedVersion = application.GetProperty("version").GetGuid(), approve = true, note = "Hẹn gặp tại hội trường" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(student, HttpMethod.Post, decision, review, "self-review")).StatusCode);
+        var approved = await Send(reviewer, HttpMethod.Post, decision, review, "approve-campus-host");
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        var studentView = await student.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal("APPROVED", studentView.GetProperty("applications")[0].GetProperty("status").GetString());
+        Assert.Equal("HOST", studentView.GetProperty("duties")[0].GetProperty("role").GetString());
+
+        var operation = await reviewer.GetFromJsonAsync<JsonElement>($"{campus}/operations");
+        var duty = Assert.Single(operation.GetProperty("duties").EnumerateArray());
+        var edit = $"{campus}/duties/{duty.GetProperty("id").GetGuid()}";
+        var edited = await Send(reviewer, HttpMethod.Patch, edit, new
+        {
+            expectedVersion = duty.GetProperty("version").GetGuid(), userId = 100, role = "HOST", responsibility = "Đón khách tại cổng chính"
+        }, "edit-recruited-host");
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        studentView = await student.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal("Đón khách tại cổng chính", studentView.GetProperty("duties")[0].GetProperty("responsibility").GetString());
+        Assert.Equal(1, studentView.GetProperty("positions")[0].GetProperty("filled").GetInt32());
+    }
+
+    [Fact]
+    public async Task CampusDraftRegistrationWindowIsSavedWithoutPublishingAndSurvivesPlanEdits()
+    {
+        await using var f = await Fixture.Create();
+        using var reviewer = f.Client(202);
+        var draft = await CreateCampusDraft(reviewer);
+        var id = draft.GetProperty("id").GetInt32();
+        var path = $"/api/activities/campus/{id}";
+        var start = Instant.AddDays(3);
+        var opensAt = Instant.AddHours(1);
+        JsonObject Plan(Guid version) => new()
+        {
+            ["title"] = "Campus workshop",
+            ["description"] = "clubhub-rich-text:v1\n[{\"tag\":\"p\",\"children\":[{\"tag\":\"strong\",\"children\":[\"Workshop\"]}]}]",
+            ["location"] = "Hall",
+            ["semesterId"] = "FA2026",
+            ["startTimeUtc"] = start,
+            ["endTimeUtc"] = start.AddHours(2),
+            ["expectedVersion"] = version
+        };
+        var plan = Plan(draft.GetProperty("version").GetGuid());
+        plan["registrationWindow"] = new JsonObject { ["opensAt"] = opensAt, ["closesAt"] = start.AddMinutes(1) };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(reviewer, HttpMethod.Put, path, plan, "invalid-draft-window")).StatusCode);
+
+        plan["registrationWindow"] = new JsonObject { ["opensAt"] = opensAt, ["closesAt"] = start };
+        var saved = await Send(reviewer, HttpMethod.Put, path, plan, "save-draft-window");
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var view = await Json(saved);
+        Assert.Equal("DRAFT", view.GetProperty("publicationStatus").GetString());
+        Assert.Equal(opensAt, view.GetProperty("registrationOpensAt").GetDateTimeOffset());
+        Assert.Equal(start, view.GetProperty("registrationClosesAt").GetDateTimeOffset());
+        Assert.Equal(plan["description"]!.GetValue<string>(), view.GetProperty("description").GetString());
+
+        var read = await reviewer.GetFromJsonAsync<JsonElement>("/api/activities/campus");
+        Assert.Equal(opensAt, Assert.Single(read.EnumerateArray()).GetProperty("registrationOpensAt").GetDateTimeOffset());
+        var updated = await Send(reviewer, HttpMethod.Put, path,
+            Plan(view.GetProperty("version").GetGuid()), "update-draft-without-window");
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var updatedView = await Json(updated);
+        Assert.Equal(opensAt, updatedView.GetProperty("registrationOpensAt").GetDateTimeOffset());
+
+        var clear = Plan(updatedView.GetProperty("version").GetGuid());
+        clear["registrationWindow"] = new JsonObject { ["opensAt"] = null, ["closesAt"] = null };
+        var cleared = await Send(reviewer, HttpMethod.Put, path, clear, "clear-draft-window");
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await Json(cleared)).GetProperty("registrationOpensAt").ValueKind);
+    }
+
+    [Fact]
     public async Task CampusDraftStaysPrivateWhenPublicationIsScheduledAndCanBeCancelled()
     {
         await using var f = await Fixture.Create();
@@ -756,6 +872,12 @@ public sealed partial class ActivityActionContractTests
             modelBuilder.Entity<ClubActivity>().Property(x => x.StartTimeUtc)
                 .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
             modelBuilder.Entity<ClubActivity>().Property(x => x.EndTimeUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ActivitySession>().Property(x => x.StartTimeUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ActivitySession>().Property(x => x.EndTimeUtc)
+                .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
+            modelBuilder.Entity<ActivitySession>().Property(x => x.ClosesAt)
                 .HasConversion(x => x.UtcTicks, x => new DateTimeOffset(x, TimeSpan.Zero));
         }
     }
@@ -1884,6 +2006,8 @@ public sealed partial class ActivityActionContractTests
                     var ids = (await r.Content!.ReadFromJsonAsync<int[]>())!;
                     result = ids.Select(id => new InternalUserProfile(id, "User " + id, id + "@example.test", id == 203 ? "HCM" : clubCampus, id != 101 || f.ApplicantEligible, false, null)).ToArray();
                 }
+                else if (path == "/api/internal/experience/student/club-scope")
+                    result = new StudentClubScope([], Instant, "fixture");
                 else if (path == "/api/internal/experience/clubs/1/manager-ids")
                     result = new[] { 200 };
                 else if (path == "/api/internal/experience/clubs/1/members-at")
@@ -1966,6 +2090,7 @@ public sealed partial class ActivityActionContractTests
             var app = builder.Build(); f = new(connection, app, sqlConnection);
             app.UseAuthentication(); app.UseAuthorization(); app.MapActivityEndpoints(); app.MapActivityApplicationEndpoints(); app.MapActivityStaffingEndpoints(); app.MapActivityContestEndpoints();
             app.MapActivityBookingEndpoints();
+            app.MapStudentActivityEndpoints();
             try
             {
                 await f.WithDb(async db =>

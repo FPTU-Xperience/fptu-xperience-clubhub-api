@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AuthService.Endpoints;
 
-public static class SchoolAccountEndpoints
+public static partial class SchoolAccountEndpoints
 {
     public static void MapSchoolAccountEndpoints(this IEndpointRouteBuilder app)
     {
@@ -44,9 +44,11 @@ public static class SchoolAccountEndpoints
             return Results.Ok(users.Select(x => new SchoolAccount(x.Id, x.Email.Trim().ToLowerInvariant(),
                 profiles.TryGetValue(x.Id, out var profile) && !string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.DisplayName : x.FullName,
                 x.CampusCode, x.IsActive, x.IsLocked, IsRosterStudent(x),
-                SchoolRosterEmail.IsValid(x.Email.Trim()))));
+                SchoolRosterEmail.IsValid(x.Email.Trim()), CanSetInitialPassword(x))));
         }).AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
         app.MapPost("/api/internal/semester-roster/accounts/provision", Provision)
+            .AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
+        app.MapPost("/api/internal/semester-roster/accounts/manual", PrepareManual)
             .AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
     }
 

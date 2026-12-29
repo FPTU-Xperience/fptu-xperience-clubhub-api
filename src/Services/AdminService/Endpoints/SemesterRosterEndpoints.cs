@@ -23,6 +23,8 @@ public static partial class SemesterRosterEndpoints
         api.MapPost("/roster-imports/preview", Preview);
         api.MapPost("/roster-imports/{importId:guid}/commit", Commit);
         api.MapGet("/student-roster", Read);
+        api.MapPost("/student-roster", AddStudent);
+        api.MapPost("/student-roster/{userId:int}/initial-password", SetInitialStudentPassword);
         var internalApi = app.MapGroup("/api/internal/semester-roster").AllowAnonymous().ExcludeFromDescription().AddEndpointFilter<RosterExceptionFilter>();
         internalApi.MapPost("/student-access", StudentAccess);
         internalApi.MapPost("/lookup", Lookup);
@@ -225,7 +227,10 @@ public static partial class SemesterRosterEndpoints
                 x.CampusCode,
                 x.Active,
                 fullName = profiles.GetValueOrDefault(x.UserId)?.FullName,
-                accountAvailable = profiles.GetValueOrDefault(x.UserId) is { IsActive: true, IsLocked: false }
+                accountAvailable = profiles.GetValueOrDefault(x.UserId) is { IsActive: true, IsLocked: false },
+                canSetInitialPassword = semester.IsActive && x.Active
+                    && profiles.GetValueOrDefault(x.UserId) is { CanSetInitialPassword: true, IsSchoolEmail: true } account
+                    && account.Email == x.Email && account.CampusCode == campus
             }),
             page = p,
             pageSize = size,
