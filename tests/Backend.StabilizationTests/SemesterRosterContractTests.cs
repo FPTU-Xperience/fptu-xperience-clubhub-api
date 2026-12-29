@@ -283,6 +283,94 @@ public sealed class SemesterRosterContractTests
     }
 
     [Fact]
+    public async Task RosterManual_AddsOneStudentWithEmailLoginAndReplaysWithoutReplacingRoster()
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Admin();
+        using var auth = f.AuthApp.GetTestClient();
+        const string path = "/api/v1/semesters/FALL2026/student-roster";
+        const string email = "minh.anh@fpt.edu.vn";
+        var password = Guid.NewGuid().ToString();
+        var current = await f.Import(staff, "FALL2026", Guid.Empty, [Row()]);
+        var body = new
+        {
+            email, fullName = "Nguyễn Minh Anh", studentCode = "SE210081",
+            initialPassword = password, expectedRosterVersion = current.GetProperty("version").GetGuid()
+        };
+        var key = Guid.NewGuid().ToString();
+        var added = await Post(staff, path, body, key);
+        Assert.Equal(HttpStatusCode.OK, added.StatusCode);
+        var result = await Json(added);
+        Assert.True(result.GetProperty("initialPasswordSet").GetBoolean());
+        Assert.DoesNotContain(password, result.GetRawText());
+        var userId = result.GetProperty("userId").GetInt32();
+        var replay = await Json(await Post(staff, path, body, key));
+        Assert.Equal(result.GetProperty("version").GetGuid(), replay.GetProperty("version").GetGuid());
+        var roster = await Json(await staff.GetAsync(path));
+        Assert.Equal("MANUAL", roster.GetProperty("source").GetString());
+        var students = roster.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Contains(students, row => row.GetProperty("userId").GetInt32() == 100);
+        Assert.Contains(students, row => row.GetProperty("userId").GetInt32() == userId
+            && row.GetProperty("studentCode").GetString() == "SE210081"
+            && !row.GetProperty("canSetInitialPassword").GetBoolean());
+        Assert.Equal(2, students.Length);
+
+        var login = await auth.PostAsJsonAsync("/api/auth/email-login", new { email, password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var session = (await login.Content.ReadFromJsonAsync<AuthResponse>())!;
+        Assert.Equal(userId, session.User.Id);
+        Assert.Contains(AuthRoles.ClubMember, session.User.Roles);
+        await f.AuthDb(async db =>
+        {
+            var account = await db.Users.SingleAsync(x => x.Id == userId);
+            Assert.NotNull(account.PasswordHash);
+            Assert.NotEqual(password, account.PasswordHash);
+        });
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(staff, path,
+            new { email, body.fullName, body.studentCode, body.initialPassword,
+                expectedRosterVersion = result.GetProperty("version").GetGuid() },
+            Guid.NewGuid().ToString())).StatusCode);
+    }
+
+    [Fact]
+    public async Task RosterManual_SetsFirstPasswordForActiveStudentAndPreservesLinkedAndConfiguredAccounts()
+    {
+        await using var f = await Fixture.Create();
+        using var staff = f.Admin();
+        using var auth = f.AuthApp.GetTestClient();
+        const string rosterPath = "/api/v1/semesters/FALL2026/student-roster";
+        string PasswordPath(int id) => $"{rosterPath}/{id}/initial-password";
+        await f.Import(staff, "FALL2026", Guid.Empty, [Row(), Row(101)]);
+        var sso = await auth.PostAsJsonAsync("/api/auth/google", new { credential = "student101@fpt.edu.vn" });
+        Assert.Equal(HttpStatusCode.OK, sso.StatusCode);
+        var roster = await Json(await staff.GetAsync(rosterPath));
+        var students = roster.GetProperty("items").EnumerateArray().ToArray();
+        Assert.True(students.Single(row => row.GetProperty("userId").GetInt32() == 100).GetProperty("canSetInitialPassword").GetBoolean());
+        Assert.False(students.Single(row => row.GetProperty("userId").GetInt32() == 101).GetProperty("canSetInitialPassword").GetBoolean());
+
+        var password = Guid.NewGuid().ToString();
+        var body = new { initialPassword = password };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(staff, PasswordPath(100) + "?campusCode=HCM", body,
+            Guid.NewGuid().ToString())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(staff, PasswordPath(101), body, Guid.NewGuid().ToString())).StatusCode);
+        var key = Guid.NewGuid().ToString();
+        var first = await Post(staff, PasswordPath(100), body, key);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.DoesNotContain(password, (await Json(first)).GetRawText());
+        Assert.Equal(HttpStatusCode.OK, (await Post(staff, PasswordPath(100), body, key)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(staff, PasswordPath(100),
+            new { initialPassword = Guid.NewGuid().ToString() }, Guid.NewGuid().ToString())).StatusCode);
+        var login = await auth.PostAsJsonAsync("/api/auth/email-login", new { email = "student100@fpt.edu.vn", password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        await f.AuthDb(async db =>
+        {
+            var linked = await db.Users.SingleAsync(x => x.Id == 101);
+            Assert.NotNull(linked.GoogleSubject);
+            Assert.Null(linked.PasswordHash);
+        });
+    }
+
+    [Fact]
     public async Task RosterCsv_AcceptsPersonalEmailWithSchoolDomainsConfiguredAndProvisionsOnlyOnCommit()
     {
         await using var f = await Fixture.Create();

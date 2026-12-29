@@ -106,7 +106,9 @@ public static class StudentActivityEndpoints
             try
             {
                 var openIds = await OpenRecruitmentIds(query, campusIds, memberIds, user.CampusCode, now, db, http, ct);
-                query = query.Where(x => openIds.Contains(x.Id));
+                var campusOpenIds = await CampusActivityRecruitmentEndpoints.OpenActivityIds(query, db, now, ct);
+                var eligibleIds = openIds.Concat(campusOpenIds).ToArray();
+                query = query.Where(x => eligibleIds.Contains(x.Id));
             }
             catch (HttpRequestException)
             {

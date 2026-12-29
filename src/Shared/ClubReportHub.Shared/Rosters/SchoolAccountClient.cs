@@ -5,6 +5,23 @@ namespace ClubReportHub.Shared.Rosters;
 
 public sealed class SchoolAccountClient(HttpClient client, IConfiguration configuration)
 {
+    public bool IsSchoolEmail(string email) => SchoolRosterEmail.IsValid(email);
+
+    public async Task<ManualSchoolAccountResult> PrepareManualAsync(ManualSchoolAccountInput input, CancellationToken ct)
+    {
+        var secret = configuration["Security:InternalWorkflowToken"];
+        if (string.IsNullOrWhiteSpace(secret)) throw new HttpRequestException("School account authority is unconfigured.");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/internal/semester-roster/accounts/manual")
+        { Content = JsonContent.Create(input) };
+        request.Headers.Add("X-Internal-Workflow-Token", secret);
+        using var response = await client.SendAsync(request, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            throw new RosterException(409, "STUDENT_ACCOUNT_CONFLICT", "Tài khoản đã thay đổi hoặc không đủ điều kiện cấp mật khẩu lần đầu.");
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<ManualSchoolAccountResult>(ct)
+            ?? throw new HttpRequestException("Invalid account response.");
+    }
+
     public async Task<IReadOnlyList<SchoolAccount>> ProvisionAsync(IEnumerable<string> emails, string campus, CancellationToken ct)
     {
         var result = new List<SchoolAccount>();

@@ -1395,7 +1395,7 @@
     "label": "Xem thang điểm và chính sách",
     "text": "Mở Thang điểm & chính sách để kiểm tra phiên bản đang có hiệu lực. Chọn Lịch sử phiên bản khi cần đối chiếu thay đổi.",
     "steps": [
-      "Chọn chính sách đang áp dụng và xem phiên bản, đối tượng, thang mức độ đóng góp T1–T5 và quy tắc tính. Mã T là mức đóng góp theo thang trong chính sách của hệ thống.",
+      "Chọn chính sách đang áp dụng để xem đối tượng, các mức đóng góp theo thời lượng và số điểm nền của từng mức.",
       "Đối chiếu vai trò, phạm vi, kết quả và cách phân bổ trụ cột với nguồn cần xét. Dùng phiên bản gắn với giao dịch khi đối soát, vì chính sách có thể đã đổi.",
       "Trong quy tắc theo thang, A = B(T) × min(R × Q, 8) × (1 + K), với R là hệ số vai trò, Q là phạm vi và K là phần thưởng theo kết quả. Nếu hồ sơ dùng raw tường minh đã được duyệt, dùng trực tiếp A đó. Đối chiếu trọng số các trụ cột và hệ số của chính sách khi xét XP ghi nhận.",
       "Nếu cần chỉnh, chỉ dùng thao tác cấp cho CTSV. Lấy con số từ chính sách và nguồn thực tế trước khi xác nhận."
@@ -1410,7 +1410,7 @@
       "mức độ đóng góp",
       "rubric"
     ],
-    "coverage": "Ý nghĩa T1–T5, trụ cột, vai trò và hệ số, phiên bản áp dụng; cấu hình thuộc CTSV."
+    "coverage": "Mức đóng góp, điểm nền, trụ cột, vai trò, hệ số và phiên bản chính sách do CTSV quản lý."
   },
   {
     "id": "affairs-quests",
@@ -1793,12 +1793,12 @@
     "audience": "clubhub",
     "screen": "profile",
     "label": "Hiểu cách tính XP trải nghiệm",
-    "coverage": "Cách tính XP, mức T1–T5, vai trò, phạm vi, kết quả, raw A, XP ghi nhận theo trọng số và hệ số trụ cột. Phân biệt dự toán/giữ quỹ, XP, ERI, credit đổi quà và VND.",
+    "coverage": "Cách tính XP theo mức đóng góp, vai trò, phạm vi, kết quả và hệ số trụ cột. Phân biệt điểm dự toán, điểm trải nghiệm, ERI, credit đổi quà và VND.",
     "text": "XP trải nghiệm dựa trên nguồn đủ điều kiện đã được xác nhận, mức độ đóng góp, vai trò, phạm vi, kết quả và quy tắc của chính sách áp dụng.",
     "steps": [
       "Kiểm tra xem nguồn là đóng góp CLB, hoạt động hay hồ sơ tự khai đã được xét. Đăng ký, đi điểm danh hoặc nộp minh chứng riêng lẻ chưa chắc đã đủ điều kiện có XP.",
-      "T1 đến T5 là các mức độ đóng góp với mức cơ sở lần lượt 10, 25, 60, 150 và 400. Điểm thô A tính theo thang là B(T) × min(R × Q, 8) × (1 + K), với R là hệ số vai trò, Q là hệ số phạm vi và K là thưởng theo kết quả. Nếu hồ sơ dùng raw tường minh đã được duyệt, dùng trực tiếp giá trị đó.",
-      "Ví dụ T2, vai trò người tham gia, phạm vi campus và không có thưởng kết quả cho 25 × 1 × 1,3 = 32,5 raw. Khi chia 60% Học tập và 40% Nghiên cứu với hệ số 1, ví dụ này ghi 19,5 XP và 13 XP. Nếu quỹ ví dụ là 100 raw thì còn 67,5 sau đúng một lần ghi.",
+      "Điểm nền lần lượt là 10 cho mức tối đa 2 giờ, 25 cho khoảng nửa ngày, 60 cho 8–30 giờ, 150 cho 30–100 giờ và 400 cho dự án cả học kỳ. Điểm thô tính bằng điểm nền × min(R × Q, 8) × (1 + K), với R là hệ số vai trò, Q là hệ số phạm vi và K là thưởng theo kết quả. Nếu hồ sơ đã được duyệt một số điểm thô cụ thể thì dùng trực tiếp số điểm đó.",
+      "Ví dụ, mức khoảng nửa ngày với vai trò người tham gia, phạm vi cơ sở và không có thưởng kết quả cho 25 × 1 × 1,3 = 32,5 điểm thô. Khi chia 60% Học tập và 40% Nghiên cứu với hệ số 1, người tham gia nhận 19,5 XP và 13 XP tương ứng. Nếu quỹ có 100 điểm thô, số dư sau giao dịch là 67,5.",
       "Raw là cơ sở tính hoặc hạn mức quỹ. XP là điểm trải nghiệm đã ghi theo từng trụ cột. ERI tổng hợp hồ sơ trên thang 0–130. Credit là số dư đổi quà từ nguồn đủ điều kiện của cùng CLB. Tài chính VND theo dõi tiền. XP không thay thế tín chỉ học tập, điểm rèn luyện hay điều kiện OJT.",
       "Mở Hồ sơ, xem lịch sử XP và Radar đúng học kỳ. Nếu nguồn hiện là chờ duyệt, theo dõi ở hồ sơ tương ứng. Nếu kết quả đã ghi khác số liệu của hồ sơ, liên hệ người phụ trách hoặc CTSV để đối chiếu."
     ],

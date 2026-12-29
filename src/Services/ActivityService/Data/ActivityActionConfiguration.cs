@@ -72,6 +72,25 @@ internal static class ActivityActionConfiguration
             e.Property(x => x.Responsibility).HasMaxLength(500);
             e.HasIndex(x => new { x.ActivityId, x.UserId, x.Role }).IsUnique();
         });
+        model.Entity<CampusActivityRecruitment>(e =>
+        {
+            e.HasKey(x => x.ActivityId);
+            e.HasOne<ClubActivity>().WithOne().HasForeignKey<CampusActivityRecruitment>(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.Property(x => x.Title).HasMaxLength(200);
+            e.Property(x => x.Description).HasMaxLength(2000);
+            e.Property(x => x.Status).HasMaxLength(16);
+        });
+        model.Entity<CampusActivityRecruitmentApplication>(e =>
+        {
+            e.HasOne<CampusActivityRecruitment>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<CampusActivityDuty>().WithMany().HasForeignKey(x => x.DutyId).OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(x => new { x.ActivityId, x.PositionId, x.UserId }).IsUnique();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.Property(x => x.DisplayName).HasMaxLength(200);
+            e.Property(x => x.Status).HasMaxLength(16);
+            e.Property(x => x.DecisionNote).HasMaxLength(500);
+        });
         model.Entity<ActivityHandover>(e =>
         {
             e.HasKey(x => x.ActivityId);

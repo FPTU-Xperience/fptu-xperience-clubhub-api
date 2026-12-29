@@ -38,6 +38,7 @@ internal static class CampusActivityEndpoints
         routes.MapPost("/campus/{id:int}/duties/{dutyId:guid}/remove", RemoveDuty);
         routes.MapPut("/campus/{id:int}/duties/staff-capacity", SetStaffCapacity);
         routes.MapPost("/campus/{id:int}/duties/{dutyId:guid}/confirm", ConfirmDuty);
+        routes.MapCampusRecruitmentEndpoints();
     }
 
     internal static async Task<InternalUserProfile> CampusReviewer(HttpContext http, CancellationToken ct)
@@ -401,7 +402,7 @@ internal static class CampusActivityEndpoints
             CanConfigureQr = ActivitySessionEndpoints.CreationBlock(row) is null });
     }
 
-    private static bool CanManageDuties(ClubActivity activity, HttpContext http) =>
+    internal static bool CanManageDuties(ClubActivity activity, HttpContext http) =>
         activity.Status == ActivityStatuses.Scheduled && Now(http) < activity.EndTimeUtc;
 
     private static void RequireEditableDuties(ClubActivity activity, Scope scope, HttpContext http) =>
@@ -430,32 +431,47 @@ internal static class CampusActivityEndpoints
         {
             await db.Entry(activity).ReloadAsync(ct);
             RequireEditableDuties(activity, scope, http);
-            var duties = db.Set<CampusActivityDuty>();
-            var duty = dutyId is Guid existingId ? await EditableDuty(id, existingId, input.ExpectedVersion, db, ct) : null;
-            if (duty?.Role == "HOST" && input.Role != "HOST") await RequireOtherHost(id, duty.Id, db, ct);
-            Require(!await duties.AnyAsync(x => x.ActivityId == id && x.Id != dutyId && x.UserId == input.UserId && x.Role == input.Role, ct),
-                409, "DUTY_ALREADY_ASSIGNED", "This student already has this role.");
-            if (input.Role == "STAFF" && duty?.Role != "STAFF")
-            {
-                if (duty is null) await RequireOtherHost(id, null, db, ct);
-                if (activity.CampusStaffCapacity is int capacity)
-                    Require(await duties.CountAsync(x => x.ActivityId == id && x.Role == "STAFF", ct) < capacity,
-                        409, "STAFF_CAPACITY_REACHED", "Increase the number of staff slots before adding another staff member.");
-            }
-            if (duty is null)
-            {
-                duty = new CampusActivityDuty { Id = Guid.NewGuid(), ActivityId = id };
-                duties.Add(duty);
-            }
-            duty.Version = Guid.NewGuid();
-            duty.UserId = input.UserId;
-            duty.Role = input.Role!;
-            duty.DisplayName = user!.DisplayName;
-            duty.Responsibility = responsibility!;
-            duty.AssignedBy = scope.Account.Id;
-            duty.AssignedAtUtc = Now(http);
+            var duty = await SaveDutyAssignment(activity, dutyId, input.ExpectedVersion, input.UserId, input.Role!,
+                user!.DisplayName, responsibility!, scope.Account.Id, http, db, ct);
             return Results.Ok(new { duty.Id, duty.Version });
         }, ct);
+    }
+
+    internal static async Task<CampusActivityDuty> SaveDutyAssignment(ClubActivity activity, Guid? dutyId, Guid? version,
+        int userId, string role, string displayName, string responsibility, int assignedBy, HttpContext http,
+        ActivityDbContext db, CancellationToken ct)
+    {
+        var id = activity.Id;
+        var duties = db.Set<CampusActivityDuty>();
+        var duty = dutyId is Guid existingId ? await EditableDuty(id, existingId, version, db, ct) : null;
+        if (duty?.Role == "HOST" && role != "HOST") await RequireOtherHost(id, duty.Id, db, ct);
+        Require(!await duties.AnyAsync(x => x.ActivityId == id && x.Id != dutyId && x.UserId == userId && x.Role == role, ct),
+            409, "DUTY_ALREADY_ASSIGNED", "This student already has this role.");
+        if (role == "STAFF" && duty?.Role != "STAFF")
+        {
+            if (duty is null) await RequireOtherHost(id, null, db, ct);
+            if (activity.CampusStaffCapacity is int capacity)
+                Require(await duties.CountAsync(x => x.ActivityId == id && x.Role == "STAFF", ct) < capacity,
+                    409, "STAFF_CAPACITY_REACHED", "Increase the number of staff slots before adding another staff member.");
+        }
+        if (duty is null)
+        {
+            duty = new CampusActivityDuty { Id = Guid.NewGuid(), ActivityId = id };
+            duties.Add(duty);
+        }
+        else if (duty.UserId != userId || duty.Role != role)
+        {
+            var applications = await db.Set<CampusActivityRecruitmentApplication>().Where(x => x.DutyId == duty.Id).ToListAsync(ct);
+            foreach (var application in applications) application.DutyId = null;
+        }
+        duty.Version = Guid.NewGuid();
+        duty.UserId = userId;
+        duty.Role = role;
+        duty.DisplayName = displayName;
+        duty.Responsibility = responsibility;
+        duty.AssignedBy = assignedBy;
+        duty.AssignedAtUtc = Now(http);
+        return duty;
     }
 
     private static async Task<CampusActivityDuty> EditableDuty(int id, Guid dutyId, Guid? version, ActivityDbContext db, CancellationToken ct)
@@ -739,12 +755,20 @@ internal static class CampusActivityEndpoints
 
     private static void Apply(ClubActivity row, Plan plan, DateTimeOffset now)
     {
+        var (opensAt, closesAt) = plan.RegistrationWindow is { } window
+            ? (window.OpensAt, window.ClosesAt)
+            : (row.RegistrationOpensAt, row.RegistrationClosesAt);
+        Require((opensAt is null && closesAt is null)
+            || (opensAt.HasValue && closesAt.HasValue && opensAt < closesAt && closesAt <= plan.StartTimeUtc),
+            400, "INVALID_REGISTRATION_WINDOW", "Mở đăng ký phải trước khi đóng đăng ký, và đóng đăng ký phải trước hoặc đúng lúc hoạt động bắt đầu.");
         row.Title = plan.Title!.Trim();
         row.Description = plan.Description!.Trim();
         row.Location = plan.Location!.Trim();
         row.SemesterId = plan.SemesterId!.Trim();
         row.StartTimeUtc = plan.StartTimeUtc;
         row.EndTimeUtc = plan.EndTimeUtc;
+        row.RegistrationOpensAt = opensAt;
+        row.RegistrationClosesAt = closesAt;
         row.Capacity = plan.Capacity;
         row.RawBudget = plan.RawBudget;
         row.Version = Guid.NewGuid();
@@ -780,7 +804,8 @@ internal static class CampusActivityEndpoints
     private static object Report(ActivityClosingReport r) => new { r.Version, r.Status, r.Summary, r.ReviewedAtUtc };
     private sealed record Plan(string? Title, string? Description, string? Location, string? SemesterId,
         DateTimeOffset StartTimeUtc, DateTimeOffset EndTimeUtc, int? Capacity, Guid? ExpectedVersion,
-        DiscoveryTagSelection? TagSelection = null, decimal? RawBudget = null);
+        DiscoveryTagSelection? TagSelection = null, decimal? RawBudget = null, RegistrationWindow? RegistrationWindow = null);
+    private sealed record RegistrationWindow(DateTimeOffset? OpensAt, DateTimeOffset? ClosesAt);
     private sealed record PublishInput(Guid ExpectedVersion, DateTimeOffset RegistrationOpensAt, DateTimeOffset RegistrationClosesAt,
         DateTimeOffset? PublishAtUtc);
     private sealed record OfferInput(Guid ExpectedVersion, int ClubId);
