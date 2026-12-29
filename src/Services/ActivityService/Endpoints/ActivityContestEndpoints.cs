@@ -12,7 +12,8 @@ using static ActivityService.Endpoints.ActivityActionHelpers;
 namespace ActivityService.Endpoints;
 
 public sealed record ContestConfigurationInput(Guid ExpectedVersion, bool Enabled, decimal AttendancePoints,
-    decimal VerifiedActionPoints, decimal MaxJudgePoints, IReadOnlyList<ContestPrize> Prizes);
+    decimal VerifiedActionPoints, decimal MaxJudgePoints, IReadOnlyList<ContestPrize> Prizes,
+    bool? RequiresAttendance = null, string? SubmissionUrl = null);
 public sealed record ContestScoreInput(Guid ExpectedVersion, int UserId, string ActionKey, string Kind,
     decimal Score, string Reason, string Evidence, Guid? SubmissionId = null);
 
@@ -20,6 +21,10 @@ public static partial class ActivityContestEndpoints
 {
     private static bool CanManage(ActivityResourceEndpoints.ResourceScope scope, HttpContext http) =>
         scope.Manager || http.User.IsInRole(AuthRoles.Admin) || http.User.IsInRole(AuthRoles.StudentAffairsAdmin);
+    private static bool CanSetContestType(ClubActivity activity, DateTimeOffset now) =>
+        IsCampusActivity(activity) && activity.Status == ActivityStatuses.Scheduled
+        && activity.PublicationStatus == "DRAFT" && activity.StartTimeUtc > now;
+    private static bool IsCampusActivity(ClubActivity activity) => activity.ClubId == 0 && activity.OrganizerCampusCode is not null;
     public static void MapActivityContestEndpoints(this IEndpointRouteBuilder app)
     {
         var group = SafeGroup(app, "/api/activities/{activityId:int}/contest").WithTags("Activity contests");
@@ -37,6 +42,8 @@ public static partial class ActivityContestEndpoints
         var scope = await ActivityResourceEndpoints.Access(activityId, db, http, ct);
         var row = await db.Set<ActivityContest>().AsNoTracking().SingleOrDefaultAsync(x => x.ActivityId == activityId, ct);
         var canManage = CanManage(scope, http) && scope.Activity.Status != ActivityStatuses.Cancelled;
+        var canSetContestType = canManage && CanSetContestType(scope.Activity, Now(http)) && row?.FinalizedAt is null
+            && !await db.Set<ActivityHandover>().AnyAsync(x => x.ActivityId == activityId && x.Status == "PENDING", ct);
         if (row is null || !row.Enabled)
             return Results.Ok(new
             {
@@ -44,7 +51,8 @@ public static partial class ActivityContestEndpoints
                 enabled = false,
                 version = row?.Version ?? Guid.Empty,
                 canManage,
-                canConfigure = false
+                canConfigure = canSetContestType,
+                canSetContestType
             });
         var standings = await ActivityContestStandings.Read(db, row, ct);
         var now = Now(http);
@@ -74,6 +82,7 @@ public static partial class ActivityContestEndpoints
             canManage,
             canScore = canManage && row.FinalizedAt is null && scope.Activity.EndTimeUtc > Now(http),
             canConfigure = canManage && row.FinalizedAt is null && scope.Activity.StartTimeUtc > Now(http),
+            canSetContestType,
             submissionsAvailable = true,
             pendingVerifications = pending,
             prizes,
@@ -90,7 +99,10 @@ public static partial class ActivityContestEndpoints
         var scope = await ActivityResourceEndpoints.Access(activityId, db, http, ct);
         Require(CanManage(scope, http), 403, "CONTEST_MANAGEMENT_REQUIRED", "Current activity management is required.");
         var input = await Body<ContestConfigurationInput>(http, ct);
-        Require(input.Enabled, 409, "CONTEST_TYPE_LOCKED", "Contest status is declared in the activity application.");
+        var submissionUrl = input.SubmissionUrl?.Trim();
+        Require(string.IsNullOrEmpty(submissionUrl) || submissionUrl.Length <= 1000
+            && Uri.TryCreate(submissionUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            && string.IsNullOrEmpty(uri.UserInfo), 400, "INVALID_CONTEST_SUBMISSION_URL", "Đường dẫn nộp bài phải bắt đầu bằng https://.");
         Require(input.AttendancePoints is >= 0 and <= 10000 && input.VerifiedActionPoints is >= 0 and <= 10000
             && input.MaxJudgePoints is > 0 and <= 100000 && input.Prizes is { Count: <= 20 }
             && new[] { input.AttendancePoints, input.VerifiedActionPoints, input.MaxJudgePoints }.All(x => decimal.Round(x, 4) == x),
@@ -112,9 +124,27 @@ public static partial class ActivityContestEndpoints
             var row = await db.Set<ActivityContest>().SingleOrDefaultAsync(x => x.ActivityId == activityId, ct);
             Require(activity.Status != ActivityStatuses.Cancelled && activity.EndTimeUtc > Now(http)
                 && row?.FinalizedAt is null, 409, "CONTEST_LOCKED", "Ended, cancelled or finalized contests cannot change rules.");
-            Require(row is { Enabled: true }, 409, "CONTEST_TYPE_LOCKED", "Contest status is declared in the activity application.");
-            Require(row!.Version == input.ExpectedVersion, 409, "STALE_CONTEST", "Reload the current contest version.");
+            var canSetType = CanSetContestType(activity, Now(http));
+            if (IsCampusActivity(activity))
+                Require(!await db.Set<ActivityHandover>().AnyAsync(x => x.ActivityId == activityId && x.Status == "PENDING", ct),
+                    409, "HANDOVER_PENDING", "Hãy đợi CLB phản hồi đề nghị bàn giao trước khi chỉnh cuộc thi.");
+            Require(canSetType || row is { Enabled: true } && input.Enabled, 409, "CONTEST_TYPE_LOCKED",
+                "Chỉ có thể bật hoặc tắt cuộc thi cấp trường khi hoạt động còn là bản nháp và chưa bắt đầu.");
+            Require((row?.Version ?? Guid.Empty) == input.ExpectedVersion, 409, "STALE_CONTEST", "Tải lại để lấy cấu hình cuộc thi mới nhất.");
             Require(activity.StartTimeUtc > Now(http), 409, "CONTEST_RULES_LOCKED", "Rules and prizes are locked once the contest starts.");
+            Require(canSetType || (input.RequiresAttendance is null && input.SubmissionUrl is null),
+                409, "CONTEST_FORMAT_LOCKED", "Hình thức cuộc thi đã được xác định và không thể thay đổi ở bước này.");
+            if (row is null)
+            {
+                row = new ActivityContest { ActivityId = activityId };
+                db.Add(row);
+            }
+            if (canSetType)
+            {
+                row.Enabled = input.Enabled;
+                row.RequiresAttendance = input.RequiresAttendance ?? row.RequiresAttendance ?? false;
+                if (input.SubmissionUrl is not null) row.SubmissionUrl = string.IsNullOrEmpty(submissionUrl) ? null : submissionUrl;
+            }
             Require(row.RequiresAttendance != false || input.AttendancePoints == 0,
                 400, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi này không tính điểm từ điểm danh.");
             row.AttendancePoints = input.AttendancePoints;

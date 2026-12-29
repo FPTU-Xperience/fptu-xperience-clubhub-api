@@ -397,6 +397,7 @@ internal static class CampusActivityEndpoints
             .Select(x => new { x.Id, x.UserId, x.DisplayName, x.Role, x.Responsibility, x.Version, x.ConfirmedAtUtc }).ToListAsync(ct);
         return Results.Ok(new { row.Version, row.Status, row.PublicationStatus, sessions, participants, verified, duties,
             CanManageDuties = CanManageDuties(row, http), StaffCapacity = row.CampusStaffCapacity,
+            AttendanceRequired = !await ActivitySessionEndpoints.NoContestAttendanceAsync(db, id, ct),
             CanConfigureQr = ActivitySessionEndpoints.CreationBlock(row) is null });
     }
 
@@ -552,6 +553,8 @@ internal static class CampusActivityEndpoints
         {
             await db.Entry(row).ReloadAsync(ct);
             var now = Now(http);
+            Require(!await ActivitySessionEndpoints.NoContestAttendanceAsync(db, id, ct),
+                409, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi này không yêu cầu điểm danh.");
             Require(row.Version == input.ExpectedVersion && row.Status == ActivityStatuses.Scheduled
                 && row.PublicationStatus is "DRAFT" or "PUBLISHED", 409, "CAMPUS_ACTIVITY_LOCKED", "Reload the current activity.");
             Require(now < input.StartTimeUtc && input.StartTimeUtc >= row.StartTimeUtc && input.EndTimeUtc <= row.EndTimeUtc
@@ -603,6 +606,8 @@ internal static class CampusActivityEndpoints
         return await ApiOperations.ExecuteAsync(http, db, input, async () =>
         {
             await db.Entry(activity).ReloadAsync(ct);
+            Require(!await ActivitySessionEndpoints.NoContestAttendanceAsync(db, id, ct),
+                409, "CONTEST_ATTENDANCE_NOT_REQUIRED", "Cuộc thi này không yêu cầu điểm danh.");
             var session = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == sessionId && x.ActivityId == id, ct);
             if (session is null) return Results.NotFound();
             var now = Now(http);

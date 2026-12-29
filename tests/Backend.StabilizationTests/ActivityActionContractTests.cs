@@ -454,6 +454,60 @@ public sealed partial class ActivityActionContractTests
     }
 
     [Fact]
+    public async Task CampusContestCanBeEnabledByItsReviewerBeforePublication()
+    {
+        await using var f = await Fixture.Create();
+        using var reviewer = f.Client(202);
+        using var outsider = f.Client(203);
+        var draft = await CreateCampusDraft(reviewer);
+        var id = draft.GetProperty("id").GetInt32();
+        var path = $"/api/activities/{id}/contest";
+        var inactive = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(inactive.GetProperty("enabled").GetBoolean());
+        Assert.True(inactive.GetProperty("canConfigure").GetBoolean());
+        Assert.True(inactive.GetProperty("canSetContestType").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
+
+        ContestConfigurationInput Plan(Guid version, bool enabled, bool requiresAttendance, decimal attendancePoints = 0) =>
+            new(version, enabled, attendancePoints, 0, 100, [], requiresAttendance, "https://example.com/bai-thi");
+        var onlinePlan = Plan(Guid.Empty, true, false);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(reviewer, HttpMethod.Put, path,
+            onlinePlan with { AttendancePoints = 1 }, "online-attendance-points")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, path, onlinePlan, "online-contest")).StatusCode);
+        var online = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        Assert.True(online.GetProperty("enabled").GetBoolean());
+        Assert.False(online.GetProperty("requiresAttendance").GetBoolean());
+        Assert.Equal(0m, online.GetProperty("attendancePoints").GetDecimal());
+        Assert.True(online.GetProperty("hasSubmissionLink").GetBoolean());
+        var campus = $"/api/activities/campus/{id}";
+        var operations = await reviewer.GetFromJsonAsync<JsonElement>($"{campus}/operations");
+        Assert.False(operations.GetProperty("attendanceRequired").GetBoolean());
+        var session = await Send(reviewer, HttpMethod.Post, $"{campus}/sessions", new
+        {
+            expectedVersion = draft.GetProperty("version").GetGuid(), location = "Hall", startTimeUtc = Instant.AddDays(3),
+            endTimeUtc = Instant.AddDays(3).AddHours(1), opensAt = Instant.AddDays(3), closesAt = Instant.AddDays(3).AddHours(1)
+        }, "online-qr-session");
+        Assert.Equal(HttpStatusCode.Conflict, session.StatusCode);
+        Assert.Equal("CONTEST_ATTENDANCE_NOT_REQUIRED", (await Json(session)).GetProperty("code").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Put, path,
+            Plan(online.GetProperty("version").GetGuid(), true, true), "offline-contest")).StatusCode);
+        var offline = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        Assert.True(offline.GetProperty("requiresAttendance").GetBoolean());
+        Assert.Equal(0m, offline.GetProperty("attendancePoints").GetDecimal());
+        Assert.True((await reviewer.GetFromJsonAsync<JsonElement>($"{campus}/operations")).GetProperty("attendanceRequired").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await Send(reviewer, HttpMethod.Post, $"{campus}/publish", new
+        {
+            expectedVersion = draft.GetProperty("version").GetGuid(),
+            registrationOpensAt = Instant.AddHours(1), registrationClosesAt = Instant.AddDays(3)
+        }, "publish-contest")).StatusCode);
+        var published = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(published.GetProperty("canSetContestType").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(reviewer, HttpMethod.Put, path,
+            Plan(published.GetProperty("version").GetGuid(), false, true), "disable-published-contest")).StatusCode);
+    }
+
+    [Fact]
     public async Task CampusDraftStaysPrivateWhenPublicationIsScheduledAndCanBeCancelled()
     {
         await using var f = await Fixture.Create();
