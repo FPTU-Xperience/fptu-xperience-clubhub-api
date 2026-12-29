@@ -101,8 +101,8 @@ public static class ActivitySessionEndpoints
         });
     }
 
-    private static Task<bool> NoContestAttendanceAsync(ActivityDbContext db, int activityId, CancellationToken ct) =>
-        db.Set<ActivityContest>().AnyAsync(contest => contest.ActivityId == activityId && contest.RequiresAttendance == false, ct);
+    internal static Task<bool> NoContestAttendanceAsync(ActivityDbContext db, int activityId, CancellationToken ct) =>
+        db.Set<ActivityContest>().AnyAsync(contest => contest.ActivityId == activityId && contest.Enabled && contest.RequiresAttendance == false, ct);
 
     internal static string? CreationBlock(ClubActivity activity)
     {
