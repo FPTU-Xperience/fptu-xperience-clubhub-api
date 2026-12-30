@@ -6,14 +6,38 @@ namespace AdminService.Services;
 
 public sealed class RecommendationWakeSignal
 {
+    private static readonly TimeSpan ClickWindow = TimeSpan.FromSeconds(5);
     private readonly Channel<bool> channel = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    private readonly Dictionary<int, DateTimeOffset> clickRefreshes = [];
+
+    internal void ScheduleClickRefresh(int userId, DateTimeOffset now)
+    {
+        // Keep the deadline from the first click so continued browsing cannot postpone a refresh indefinitely.
+        lock (clickRefreshes)
+            clickRefreshes.TryAdd(userId, now + ClickWindow);
+    }
+
+    internal int? TakeDueClickRefresh(DateTimeOffset now)
+    {
+        lock (clickRefreshes)
+        {
+            foreach (var (userId, dueAt) in clickRefreshes)
+            {
+                if (dueAt > now) continue;
+                clickRefreshes.Remove(userId);
+                return userId;
+            }
+        }
+        return null;
+    }
+
     public void Wake() => channel.Writer.TryWrite(true);
-    public async Task WaitAsync(TimeSpan interval, CancellationToken ct)
+    public async Task<bool> WaitAsync(TimeSpan interval, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(interval);
-        try { await channel.Reader.ReadAsync(timeout.Token); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        try { return await channel.Reader.ReadAsync(timeout.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 }
 
