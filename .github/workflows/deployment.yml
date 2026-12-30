@@ -156,17 +156,13 @@ jobs:
             bash "${DEPLOY_ROOT}/releases/${RELEASE_SHA}/ops/deploy.sh"
 
       - name: Copy source into versioned release directory
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          source: "."
-          target: ${{ env.RELEASE_DIR }}
-          # A rerun can target the active release; never delete it before validation.
-          rm: false
+        env:
+          DEPLOY_HOST: ${{ secrets.VPC_HOST }}
+          DEPLOY_USER: ${{ secrets.VPC_USERNAME }}
+          DEPLOY_KEY: ${{ secrets.VPC_SSH_KEY }}
+          DEPLOY_PASSPHRASE: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          DEPLOY_PASSWORD: ${{ secrets.VPC_PASSWORD }}
+        run: bash ops/transfer_release.sh source
 
       - name: Build immutable application images on the runner
         if: ${{ !inputs.reuse_built_images }}
@@ -194,16 +190,13 @@ jobs:
 
       - name: Copy checksummed immutable application images
         if: ${{ !inputs.reuse_built_images }}
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPC_HOST }}
-          username: ${{ secrets.VPC_USERNAME }}
-          key: ${{ secrets.VPC_SSH_KEY }}
-          passphrase: ${{ secrets.VPC_SSH_PASSPHRASE }}
-          password: ${{ secrets.VPC_PASSWORD }}
-          source: release-images.tar.gz,release-images.json,docker-compose.override.yml
-          target: ${{ env.RELEASE_DIR }}
-          rm: false
+        env:
+          DEPLOY_HOST: ${{ secrets.VPC_HOST }}
+          DEPLOY_USER: ${{ secrets.VPC_USERNAME }}
+          DEPLOY_KEY: ${{ secrets.VPC_SSH_KEY }}
+          DEPLOY_PASSPHRASE: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          DEPLOY_PASSWORD: ${{ secrets.VPC_PASSWORD }}
+        run: bash ops/transfer_release.sh images
 
       - name: Install, start, and verify production stack
         uses: appleboy/ssh-action@v1.0.3
