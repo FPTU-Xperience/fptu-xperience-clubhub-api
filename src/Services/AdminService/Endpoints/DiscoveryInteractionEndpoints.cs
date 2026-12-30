@@ -33,7 +33,7 @@ public static class DiscoveryInteractionEndpoints
     }
 
     private static async Task<IResult> RecordAsync(Input input, AdminDbContext db, IHttpClientFactory clients,
-        HttpContext http, CancellationToken ct)
+        HttpContext http, IConfiguration configuration, RecommendationWakeSignal signal, CancellationToken ct)
     {
         var userId = http.User.GetUserId();
         if (userId <= 0) return Results.Forbid();
@@ -88,7 +88,11 @@ public static class DiscoveryInteractionEndpoints
         {
             db.Entry(row).State = EntityState.Detached;
             if (!await events.AnyAsync(ct)) throw;
+            return Results.NoContent();
         }
+        if (input.Action == "click" && configuration.GetValue<bool>("Recommendation:Enabled")
+            && tags.Any(tag => DiscoveryTags.IsAffinityTag(tag.Id)))
+            signal.ScheduleClickRefresh(userId, DateTimeOffset.UtcNow);
         return Results.NoContent();
     }
 }
