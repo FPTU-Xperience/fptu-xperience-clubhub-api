@@ -76,6 +76,31 @@ jobs:
       - name: Checkout validated revision
         uses: actions/checkout@v4
 
+      # The production path accepts small SSH exchanges but stalls on bulk
+      # packets with the hosted runner's default route MTU. Scope this setting
+      # to the SSH destination on this ephemeral runner, for all transfer steps.
+      - name: Configure scoped production SSH packet path
+        env:
+          DEPLOY_HOST: ${{ secrets.VPC_HOST }}
+        run: |
+          python3 - <<'PY'
+          import json, os, socket, subprocess
+          targets = {entry[4][0] for entry in socket.getaddrinfo(os.environ['DEPLOY_HOST'], 22, socket.AF_INET, socket.SOCK_STREAM)}
+          if not targets or len(targets) > 8:
+              raise SystemExit('Unexpected SSH destination resolution; no route changed.')
+          for target in sorted(targets):
+              previous = json.loads(subprocess.check_output(['ip', '-j', 'route', 'show', 'exact', target + '/32']))
+              if previous:
+                  raise SystemExit('An existing SSH host route requires review; refusing to replace it.')
+              route = json.loads(subprocess.check_output(['ip', '-j', 'route', 'get', target]))[0]
+              command = ['sudo', 'ip', 'route', 'add', target + '/32']
+              if route.get('gateway'):
+                  command += ['via', route['gateway']]
+              command += ['dev', route['dev'], 'mtu', '1280']
+              subprocess.run(command, check=True)
+          print('Configured destination-only SSH route MTU 1280 on the ephemeral runner.')
+          PY
+
       - name: Check Help Chat model configuration
         if: vars.HELP_CHAT_ENABLED == 'true' && vars.HELP_CHAT_ALLOW_EXTERNAL == 'true'
         env:
