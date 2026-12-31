@@ -31,7 +31,7 @@ jobs:
   diagnose-ssh:
     if: inputs.check_ssh_only
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     environment: production
     steps:
       - name: Compare configured target and probe SSH transport
@@ -87,7 +87,7 @@ jobs:
                   key.write_text(os.environ['DEPLOY_KEY'].replace('\r', '') + '\n')
                   key.chmod(0o600)
                   options += ['-i', str(key)]
-              for label, extra in [('standard', []), ('pinned-host-key-type', ['-o', 'HostKeyAlgorithms=ssh-ed25519'])]:
+              for label, extra in [('pinned-host-key-type', ['-o', 'HostKeyAlgorithms=ssh-ed25519'])]:
                   result = {'readOnlyAuthenticationProbe': label}
                   try:
                       probe = subprocess.run(['ssh', *options, *extra, '--', os.environ['DEPLOY_USER'] + '@' + configured, 'true'], input='', capture_output=True, text=True, env=environment, timeout=40)
@@ -96,6 +96,36 @@ jobs:
                   except subprocess.TimeoutExpired:
                       result['errorType'] = 'TimeoutExpired'
                   print(json.dumps(result))
+              def transfer_probe(label, size):
+                  result = {'syntheticTransfer': label, 'bytes': size, 'countMatched': False}
+                  try:
+                      probe = subprocess.run(['ssh', *options, '-o', 'HostKeyAlgorithms=ssh-ed25519', '--', os.environ['DEPLOY_USER'] + '@' + configured, 'wc -c'], input=b'x' * size, capture_output=True, env=environment, timeout=40)
+                      result.update(exitCode=probe.returncode, countMatched=probe.stdout.strip() == str(size).encode())
+                  except subprocess.TimeoutExpired:
+                      result['errorType'] = 'TimeoutExpired'
+                  print(json.dumps(result))
+              transfer_probe('small-default-route', 128)
+              transfer_probe('large-default-route', 524288)
+              target = next(iter(configured_ips & expected_ips))
+              previous = json.loads(subprocess.check_output(['ip', '-j', 'route', 'show', 'exact', target + '/32']))
+              route_added = False
+              try:
+                  if previous:
+                      print(json.dumps({'temporaryRunnerRoute': 'skipped-existing-host-route'}))
+                  else:
+                      route = json.loads(subprocess.check_output(['ip', '-j', 'route', 'get', target]))[0]
+                      command = ['sudo', 'ip', 'route', 'add', target + '/32']
+                      if route.get('gateway'):
+                          command += ['via', route['gateway']]
+                      command += ['dev', route['dev'], 'mtu', '1280']
+                      subprocess.run(command, check=True, capture_output=True)
+                      route_added = True
+                      print(json.dumps({'temporaryRunnerRoute': 'applied', 'mtu': 1280}))
+                      transfer_probe('large-runner-mtu1280', 524288)
+              finally:
+                  if route_added:
+                      subprocess.run(['sudo', 'ip', 'route', 'del', target + '/32'], check=True, capture_output=True)
+                      print(json.dumps({'temporaryRunnerRoute': 'restored'}))
           PY
 
   validate:
