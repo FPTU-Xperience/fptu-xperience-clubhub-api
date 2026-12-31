@@ -21,7 +21,7 @@ chmod 700 "$transfer_dir/askpass"
 export SSH_ASKPASS="$transfer_dir/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=deploy
 ssh_options=(-T -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3
   -o "UserKnownHostsFile=$transfer_dir/known_hosts" -o HostKeyAlias=fptux-production-api
-  -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o NumberOfPasswordPrompts=1)
+  -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o NumberOfPasswordPrompts=1)
 if [[ -n "${DEPLOY_KEY:-}" ]]; then
   printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$transfer_dir/identity"
   ssh_options+=(-i "$transfer_dir/identity")
