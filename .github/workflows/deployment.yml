@@ -37,9 +37,13 @@ jobs:
       - name: Compare configured target and probe SSH transport
         env:
           DEPLOY_HOST: ${{ secrets.VPC_HOST }}
+          DEPLOY_USER: ${{ secrets.VPC_USERNAME }}
+          DEPLOY_KEY: ${{ secrets.VPC_SSH_KEY }}
+          DEPLOY_PASSPHRASE: ${{ secrets.VPC_SSH_PASSPHRASE }}
+          DEPLOY_PASSWORD: ${{ secrets.VPC_PASSWORD }}
         run: |
           python3 - <<'PY'
-          import os, socket, json, subprocess
+          import os, socket, json, subprocess, tempfile, pathlib
           configured = os.environ.get('DEPLOY_HOST', '')
           expected = 'clubreporthub.duckdns.org'
           def addresses(host):
@@ -69,6 +73,28 @@ jobs:
               except subprocess.TimeoutExpired:
                   result['errorType'] = 'TimeoutExpired'
               print(json.dumps(result))
+          with tempfile.TemporaryDirectory() as directory:
+              directory = pathlib.Path(directory)
+              known = directory / 'known_hosts'
+              known.write_text('fptux-production-api ssh-ed25519 ' + expected_key + '\n')
+              askpass = directory / 'askpass'
+              askpass.write_text('#!/usr/bin/env bash\ncase "$1" in\n*passphrase*) printf "%s\\n" "${DEPLOY_PASSPHRASE:-}";;\n*password*) printf "%s\\n" "${DEPLOY_PASSWORD:-}";;\n*) exit 1;;\nesac\n')
+              askpass.chmod(0o700)
+              environment = dict(os.environ, SSH_ASKPASS=str(askpass), SSH_ASKPASS_REQUIRE='force', DISPLAY='deploy')
+              options = ['-v', '-T', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2', '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=fptux-production-api', '-o', 'UserKnownHostsFile=' + str(known), '-o', 'IdentitiesOnly=yes', '-o', 'NumberOfPasswordPrompts=1']
+              if os.environ.get('DEPLOY_KEY'):
+                  key = directory / 'identity'
+                  key.write_text(os.environ['DEPLOY_KEY'].replace('\r', '') + '\n')
+                  key.chmod(0o600)
+                  options += ['-i', str(key)]
+              for label, extra in [('standard', []), ('without-packet-priority', ['-o', 'IPQoS=none'])]:
+                  result = {'readOnlyAuthenticationProbe': label}
+                  try:
+                      probe = subprocess.run(['ssh', *options, *extra, '--', os.environ['DEPLOY_USER'] + '@' + configured, 'true'], input='', capture_output=True, text=True, env=environment, timeout=40)
+                      result.update(exitCode=probe.returncode, authenticated='Authenticated to ' in probe.stderr, newKeysReceived='SSH2_MSG_NEWKEYS received' in probe.stderr, permissionDenied='Permission denied' in probe.stderr, transportTimedOut='timed out' in probe.stderr.lower())
+                  except subprocess.TimeoutExpired:
+                      result['errorType'] = 'TimeoutExpired'
+                  print(json.dumps(result))
           PY
 
   validate:
