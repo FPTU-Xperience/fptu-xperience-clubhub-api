@@ -87,11 +87,12 @@ jobs:
                   key.write_text(os.environ['DEPLOY_KEY'].replace('\r', '') + '\n')
                   key.chmod(0o600)
                   options += ['-i', str(key)]
-              for label, extra in [('standard', []), ('without-packet-priority', ['-o', 'IPQoS=none'])]:
+              for label, extra in [('standard', []), ('pinned-host-key-type', ['-o', 'HostKeyAlgorithms=ssh-ed25519'])]:
                   result = {'readOnlyAuthenticationProbe': label}
                   try:
                       probe = subprocess.run(['ssh', *options, *extra, '--', os.environ['DEPLOY_USER'] + '@' + configured, 'true'], input='', capture_output=True, text=True, env=environment, timeout=40)
                       result.update(exitCode=probe.returncode, authenticated='Authenticated to ' in probe.stderr, newKeysReceived='SSH2_MSG_NEWKEYS received' in probe.stderr, permissionDenied='Permission denied' in probe.stderr, transportTimedOut='timed out' in probe.stderr.lower())
+                      result['publicProtocolPhases'] = [line.strip() for line in probe.stderr.splitlines() if any(marker in line for marker in ['kex: algorithm:', 'kex: host key algorithm:', 'expecting SSH2_MSG_KEX', 'SSH2_MSG_KEX_ECDH_REPLY received', 'SSH2_MSG_NEWKEYS', 'known and matches'])]
                   except subprocess.TimeoutExpired:
                       result['errorType'] = 'TimeoutExpired'
                   print(json.dumps(result))
