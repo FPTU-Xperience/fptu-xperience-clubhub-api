@@ -33,6 +33,36 @@ public sealed class SelfProfileMediaContractTests
     private const string Secret = "self-media-internal-test-only";
     private const string Profile = "/api/users/me/profile";
 
+    [Fact]
+    public async Task Artwork_AtomicOwnedPublishReloadBindingAndLegacyClear()
+    {
+        await using var f = await Fixture.Create(); using var actor = f.Client();
+        var intent = await f.Intent(actor, "student-cover"); f.Storage.Upload(intent);
+        var url = intent.GetProperty("publicUrl").GetString();
+        var artwork = new { schemaVersion = 1, cover = new { publishedUrl = url, sourceUrl = (string?)null, editor = new { client = "web", state = new { title = "Arez." } } } };
+        var saved = await Send(actor, HttpMethod.Patch, Profile, new { expectedVersion = Guid.Empty, profile = new { artwork, coverImageUrl = url } }, "publish-art");
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var response = await Json(saved);
+        var canonical = response.GetProperty("profile").GetProperty("coverImageUrl").GetString();
+        Assert.Equal(canonical, response.GetProperty("profile").GetProperty("artwork").GetProperty("cover").GetProperty("publishedUrl").GetString());
+        using var cleanDevice = f.Client();
+        var fresh = await Json(await cleanDevice.GetAsync(Profile));
+        Assert.Equal("Arez.", fresh.GetProperty("profile").GetProperty("artwork").GetProperty("cover").GetProperty("editor").GetProperty("state").GetProperty("title").GetString());
+        actor.DefaultRequestHeaders.Add("X-Internal-Workflow-Token", Secret);
+        var projected = await Json(await actor.PostAsJsonAsync("/api/internal/experience/user-profiles", new[] { 100 }));
+        Assert.False(projected[0].GetProperty("profile").GetProperty("profile").TryGetProperty("artwork", out _));
+        var unowned = await Send(actor, HttpMethod.Patch, Profile, new { expectedVersion = fresh.GetProperty("version").GetGuid(), profile = new { artwork = new { schemaVersion = 1, cover = new { publishedUrl = canonical, sourceUrl = "https://unissued.example/photo.png", editor = new { client = "web", state = new { } } } } } }, "unowned-art");
+        Assert.Equal(HttpStatusCode.Conflict, unowned.StatusCode);
+        var second = await f.Intent(actor, "student-cover"); f.Storage.Upload(second);
+        var mismatch = await Send(actor, HttpMethod.Patch, Profile, new { expectedVersion = fresh.GetProperty("version").GetGuid(), profile = new { artwork = new { schemaVersion = 1, cover = new { publishedUrl = second.GetProperty("publicUrl").GetString(), editor = new { client = "mobile", state = new { } } } } } }, "mismatch-art");
+        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        fresh = await Json(await cleanDevice.GetAsync(Profile));
+        Assert.Equal(canonical, fresh.GetProperty("profile").GetProperty("coverImageUrl").GetString());
+        var cleared = await Send(actor, HttpMethod.Patch, Profile, Patch(fresh.GetProperty("version").GetGuid(), "coverImageUrl", null), "clear-art");
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.False((await Json(cleared)).GetProperty("profile").GetProperty("artwork").TryGetProperty("cover", out _));
+    }
+
     [Theory]
     [InlineData("student-avatar", "avatarUrl")]
     [InlineData("student-cover", "coverImageUrl")]

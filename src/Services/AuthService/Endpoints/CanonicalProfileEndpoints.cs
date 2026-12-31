@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Globalization;
 using AuthService.Data;
 using AuthService.Models;
@@ -68,8 +69,9 @@ public static class CanonicalProfileEndpoints
         {
             text["headline"] = profile?.Headline ?? "";
             text["avatarUrl"] = profile?.AvatarUrl; text["coverImageUrl"] = profile?.CoverImageUrl;
+            text["artwork"] = ProfileArtworkRules.ReadStored(profile?.ArtworkJson);
             personal["dateOfBirth"] = profile?.DateOfBirth; personal["address"] = profile?.Address;
-            editable.AddRange(["profile.headline", "personal.dateOfBirth", "personal.address", "profile.avatarUrl", "profile.coverImageUrl"]);
+            editable.AddRange(["profile.headline", "personal.dateOfBirth", "personal.address", "profile.avatarUrl", "profile.coverImageUrl", "profile.artwork"]);
             editable.AddRange(["academic.major", "onboarding.completed", "onboarding.version", "onboarding.syncTimetable"]);
         }
         var response = new Dictionary<string, object?>
@@ -115,6 +117,8 @@ public static class CanonicalProfileEndpoints
             if (row is null) { row = new CanonicalUserProfile { UserId = user.Id, DisplayName = user.FullName }; db.UserProfiles.Add(row); }
             var changed = false;
             var completeOnboarding = false;
+            var artwork = ProfileArtworkRules.ReadStored(row.ArtworkJson);
+            var explicitArtwork = false;
             foreach (var section in request.EnumerateObject().Where(x => x.Name != "expectedVersion"))
             {
                 if (section.Value.ValueKind != JsonValueKind.Object || section.Value.EnumerateObject().GroupBy(x => x.Name).Any(x => x.Count() > 1)) return Results.BadRequest();
@@ -149,7 +153,14 @@ public static class CanonicalProfileEndpoints
                         changed = true;
                         continue;
                     }
-                    if (path is "profile.skills" or "profile.interests")
+                    if (path == "profile.artwork")
+                    {
+                        try { artwork = ProfileArtworkRules.Normalize(field.Value); }
+                        catch (Exception e) when (e is ArgumentException or InvalidOperationException or KeyNotFoundException or JsonException)
+                        { return ApiOperations.Error(400, "INVALID_PROFILE_ARTWORK", "Use a supported artwork document."); }
+                        explicitArtwork = true;
+                    }
+                    else if (path is "profile.skills" or "profile.interests")
                     {
                         if (field.Value.ValueKind != JsonValueKind.Array || field.Value.GetArrayLength() > 30
                             || field.Value.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(x.GetString()) || x.GetString()!.Length > 100)) return Results.BadRequest();
@@ -186,6 +197,27 @@ public static class CanonicalProfileEndpoints
                 }
             }
             if (!changed) return ApiOperations.Error(400, "EMPTY_PATCH", "Provide an editable field.");
+            if (artwork is not null)
+            {
+                if (explicitArtwork)
+                {
+                    foreach (var kind in new[] { "avatar", "cover" })
+                    {
+                        if (artwork[kind] is not JsonObject entry) continue;
+                        var imageField = kind == "avatar" ? "profile.avatarUrl" : "profile.coverImageUrl";
+                        foreach (var key in new[] { "publishedUrl", "sourceUrl" })
+                            if (entry[key] is JsonValue value) entry[key] = await SelfProfileMediaVerifier.Resolve(imageField, value.GetValue<string>(), db, http, ct);
+                        if (entry["frameOverlay"] is JsonObject overlay)
+                            overlay["url"] = await SelfProfileMediaVerifier.Resolve("profile.avatarUrl", overlay["url"]!.GetValue<string>(), db, http, ct);
+                        if (entry["publishedUrl"]!.GetValue<string>() != (kind == "avatar" ? row.AvatarUrl : row.CoverImageUrl))
+                            return ApiOperations.Error(400, "ARTWORK_IMAGE_MISMATCH", "Artwork must bind the saved profile image.");
+                    }
+                }
+                else ProfileArtworkRules.PruneUnboundEntries(artwork, row.AvatarUrl, row.CoverImageUrl);
+            }
+            // Verified URLs can be longer than staging URLs. Bound the stored form too.
+            try { row.ArtworkJson = artwork is null ? null : ProfileArtworkRules.Normalize(JsonSerializer.SerializeToElement(artwork))!.ToJsonString(); }
+            catch (ArgumentException) { return ApiOperations.Error(400, "INVALID_PROFILE_ARTWORK", "The saved artwork document is too large."); }
             if (completeOnboarding)
             {
                 if (row.OnboardingVersion != 1 || !StudentOnboardingRules.IsMajor(row.DeclaredMajor)
