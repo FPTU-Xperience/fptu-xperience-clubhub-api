@@ -3,6 +3,10 @@ name: Deploy to Ubuntu VPC
 on:
   workflow_dispatch:
     inputs:
+      check_ssh_only:
+        description: Diagnose production SSH reachability without authentication or deployment
+        type: boolean
+        default: false
       deploy_rcm:
         description: Deploy and enable the recommendation service on the API Docker network
         type: boolean
@@ -24,11 +28,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  diagnose-ssh:
+    if: inputs.check_ssh_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: production
+    steps:
+      - name: Compare configured target and probe SSH transport
+        env:
+          DEPLOY_HOST: ${{ secrets.VPC_HOST }}
+        run: |
+          python3 - <<'PY'
+          import os, socket, json
+          configured = os.environ.get('DEPLOY_HOST', '')
+          expected = 'clubreporthub.duckdns.org'
+          def addresses(host):
+              try:
+                  return {entry[4][0] for entry in socket.getaddrinfo(host, 22, socket.AF_INET, socket.SOCK_STREAM)}
+              except OSError:
+                  return set()
+          configured_ips, expected_ips = addresses(configured), addresses(expected)
+          print(json.dumps({'configuredHostPresent': bool(configured), 'hasOuterWhitespace': configured != configured.strip(), 'configuredResolvesIPv4': bool(configured_ips), 'publicResolvesIPv4': bool(expected_ips), 'configuredMatchesPublicIPv4': bool(configured_ips & expected_ips)}))
+          for label, host in [('configured', configured), ('public', expected)]:
+              result = {'target': label, 'tcpConnected': False, 'sshBannerReceived': False}
+              try:
+                  with socket.create_connection((host, 22), timeout=12) as connection:
+                      result['tcpConnected'] = True
+                      connection.settimeout(12)
+                      result['sshBannerReceived'] = connection.recv(256).startswith(b'SSH-')
+              except (OSError, ValueError) as error:
+                  result['errorType'] = type(error).__name__
+              print(json.dumps(result))
+          PY
+
   validate:
+    if: ${{ !inputs.check_ssh_only }}
     uses: ./.github/workflows/backend-validate.yml
 
   validate-rcm:
-    if: inputs.deploy_rcm
+    if: inputs.deploy_rcm && !inputs.check_ssh_only
     # MongoDB 8.0 rejects the newer kernel on ubuntu-latest (SERVER-121912).
     # The Ubuntu 22.04 runner uses the compatible 6.8 kernel family.
     runs-on: ubuntu-22.04
