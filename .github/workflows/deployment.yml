@@ -39,7 +39,7 @@ jobs:
           DEPLOY_HOST: ${{ secrets.VPC_HOST }}
         run: |
           python3 - <<'PY'
-          import os, socket, json
+          import os, socket, json, subprocess
           configured = os.environ.get('DEPLOY_HOST', '')
           expected = 'clubreporthub.duckdns.org'
           def addresses(host):
@@ -58,6 +58,16 @@ jobs:
                       result['sshBannerReceived'] = connection.recv(256).startswith(b'SSH-')
               except (OSError, ValueError) as error:
                   result['errorType'] = type(error).__name__
+              print(json.dumps(result))
+          expected_key = 'AAAAC3NzaC1lZDI1NTE5AAAAIMsr8HPTWrwba+Pp9OSrQ2wYRSdbbv+rNonIyP0LlUH0'
+          for label, extra in [('default', []), ('ipv4', ['-4'])]:
+              result = {'hostKeyProbe': label, 'matchesPinnedHostKey': False}
+              try:
+                  scan = subprocess.run(['ssh-keyscan', *extra, '-T', '12', '-t', 'ed25519', configured], capture_output=True, text=True, timeout=30)
+                  result['exitCode'] = scan.returncode
+                  result['matchesPinnedHostKey'] = any(line.split()[-1:] == [expected_key] for line in scan.stdout.splitlines() if not line.startswith('#'))
+              except subprocess.TimeoutExpired:
+                  result['errorType'] = 'TimeoutExpired'
               print(json.dumps(result))
           PY
 
